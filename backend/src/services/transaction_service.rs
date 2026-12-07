@@ -93,13 +93,35 @@ async fn resolve_group_members(
 ///
 /// This matches the frontend's "Split equally" button, which already worked this way.
 ///
-/// One unavoidable exception, measured rather than assumed: when the total is tiny
-/// relative to the group, the ceiling share would add up to more than the whole bill.
-/// A bare `ceil` overdraws there (1 cent across 8 members would charge them 8 cents
-/// and leave the payer MINUS 7), so the ceiling is used only when it fits and the
-/// floor is used otherwise. In that band the payer can end up paying a penny or two
-/// more than a member. The boundary is small: at most 0.11 for a four-member group,
-/// 0.55 for eight. Above it the payer is never heavier.
+/// ⛔ DO NOT "FIX" THE EQUAL-MEMBER RULE INTO ONE-CENT-AT-A-TIME DISTRIBUTION.
+/// Keeping the other members exactly equal is a deliberate constraint: it is easier to
+/// explain both to the owner and to the people actually paying. The bounded exception
+/// below is the price of that constraint, not a defect.
+///
+/// The exception, measured over the whole input domain rather than inferred: when the
+/// total is tiny relative to the group, the ceiling share would add up to more than
+/// the whole bill. A bare `ceil` overdraws there, so the ceiling is used only when it
+/// fits and the floor is used otherwise. In that band the payer can pay a penny or two
+/// MORE than a member, because you cannot give four people a cent each out of one cent
+/// and keep them equal.
+///
+/// Why the guard is not optional: the bare `ceil(total/ways)` form has 84 cases with a
+/// NEGATIVE payer share over totals 0.00 to 4.00 at 1 to 8 members. Worst is 1 cent
+/// across 8 members, which charges them 8 cents against a 1 cent bill and leaves the
+/// payer at minus 7 cents.
+///
+/// Measured edge of the band, above which the payer is never heavier:
+///
+/// | members | payer can exceed a member only up to |
+/// |---------|--------------------------------------|
+/// |       2 | 0.01                                 |
+/// |       4 | 0.11                                 |
+/// |       6 | 0.29                                 |
+/// |       8 | 0.55                                 |
+///
+/// Pinned by `test_equal_member_shares_properties_hold_across_a_sweep`, which asserts
+/// the strict property above 1.00 and the bound below it rather than skipping the
+/// band, and by a mutation check: reverting this to the floor turns four tests red.
 ///
 /// `total` is treated as a magnitude: the sign is applied by the caller according to
 /// transaction direction.

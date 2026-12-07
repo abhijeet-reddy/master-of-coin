@@ -868,24 +868,51 @@ pub async fn update_transaction(
 
         // Attach each surviving pointer to a row that will still exist.
         for (provider_id, expense_ids) in outgoing {
-            let already_held = {
-                let mut held = false;
-                for split in &result_splits {
-                    if SplitSyncRecordRepository::find_by_split_and_provider(
-                        pool,
-                        split.id,
-                        provider_id,
-                    )?
-                    .is_some()
-                    {
-                        held = true;
+            // What, if anything, do the SURVIVING rows already point at for this
+            // provider? This has to be the expense id and not merely "yes or no".
+            //
+            // With a bare boolean, a surviving row holding expense X while a doomed row
+            // holds a different expense Y looks like "already linked", the carry is
+            // skipped, the doomed row is deleted, its record cascades, and **Y is
+            // orphaned silently with a 200** — the same defect this block exists to
+            // prevent, reached through a narrower door. The ambiguity check above
+            // cannot catch it either, because it is built only from the doomed rows, so
+            // it sees {Y} alone and finds nothing to disagree with.
+            let mut held: Option<String> = None;
+            for split in &result_splits {
+                if let Some(record) = SplitSyncRecordRepository::find_by_split_and_provider(
+                    pool,
+                    split.id,
+                    provider_id,
+                )? {
+                    if let Some(expense_id) = record.external_expense_id {
+                        held = Some(expense_id);
                         break;
                     }
                 }
-                held
-            };
-            if already_held {
-                continue;
+            }
+
+            let outgoing_id = expense_ids.into_iter().next();
+
+            if let Some(held_id) = held {
+                match &outgoing_id {
+                    // The surviving row already holds the very expense we were going
+                    // to carry. Nothing to do.
+                    Some(outgoing) if outgoing == &held_id => continue,
+                    // Two different expenses, one of which is about to lose its only
+                    // anchor. There is no single answer to which one this transaction
+                    // still owns, so refuse rather than silently dropping one.
+                    Some(outgoing) => {
+                        return Err(ApiError::Validation(format!(
+                            "This transaction's splits point at two different expenses on \
+                             the same provider ({} and {}), and this edit would leave one \
+                             of them with nothing linking it. Send `splits` explicitly, or \
+                             unlink one of the expenses first.",
+                            held_id, outgoing
+                        )));
+                    }
+                    None => continue,
+                }
             }
 
             let Some(anchor) = result_splits.first() else {
@@ -894,7 +921,7 @@ pub async fn update_transaction(
             let Some(source) = template.get(&provider_id) else {
                 continue;
             };
-            let expense_id = expense_ids.into_iter().next();
+            let expense_id = outgoing_id;
 
             tracing::info!(
                 "Carrying expense {:?} forward onto split {} so transaction {} keeps its \

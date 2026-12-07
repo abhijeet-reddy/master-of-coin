@@ -662,6 +662,66 @@ impl GroupFixture {
         (group.id, person_ids)
     }
 
+    /// Create a group from people who already exist in this fixture.
+    ///
+    /// Distinct from `add_disjoint_group`, which mints new people: here the overlap
+    /// with the original group is the point.
+    fn add_group_of(&self, members: &[Uuid]) -> Uuid {
+        let mut conn = self.pool.get().expect("Failed to get DB connection");
+        let group = diesel::insert_into(split_groups::table)
+            .values(&NewSplitGroup {
+                user_id: self.user_id,
+                name: format!("Subset {}", Uuid::new_v4()),
+            })
+            .get_result::<master_of_coin_backend::models::SplitGroup>(&mut conn)
+            .expect("Failed to create subset group");
+        for person_id in members {
+            diesel::insert_into(split_group_members::table)
+                .values(&NewSplitGroupMember {
+                    split_group_id: group.id,
+                    person_id: *person_id,
+                })
+                .execute(&mut conn)
+                .expect("Failed to add subset member");
+        }
+        diesel::insert_into(split_group_configs::table)
+            .values(&NewSplitGroupConfig {
+                split_group_id: group.id,
+                split_provider_id: self.provider_id,
+                external_group_id: EXTERNAL_GROUP_ID.to_string(),
+            })
+            .execute(&mut conn)
+            .expect("Failed to map subset group");
+        group.id
+    }
+
+    /// Point one split row at a specific external expense, so a test can build a
+    /// transaction whose rows reference two different expenses on one provider.
+    fn link_split_to_expense(&self, person_id: Uuid, transaction_id: Uuid, expense_id: &str) {
+        let split_id = {
+            let mut conn = self.pool.get().expect("Failed to get DB connection");
+            transaction_splits::table
+                .filter(transaction_splits::transaction_id.eq(transaction_id))
+                .filter(transaction_splits::person_id.eq(person_id))
+                .select(transaction_splits::id)
+                .first::<Uuid>(&mut conn)
+                .expect("That person should have a split row")
+        };
+        SplitSyncRecordRepository::create(
+            &self.pool,
+            master_of_coin_backend::models::split_sync_record::NewSplitSyncRecord {
+                transaction_split_id: split_id,
+                split_provider_id: self.provider_id,
+                external_expense_id: Some(expense_id.to_string()),
+                sync_status: "synced".to_string(),
+                last_sync_at: Some(Utc::now()),
+                last_error: None,
+                retry_count: 0,
+            },
+        )
+        .expect("Failed to link split to expense");
+    }
+
     /// Switch a transaction to a different group THROUGH THE REAL UPDATE PATH.
     ///
     /// Deliberately calls `transaction_service::update_transaction` with a
@@ -1364,6 +1424,62 @@ async fn test_switching_to_a_disjoint_group_keeps_the_same_expense() {
         !claimed_by_others.contains(&expense_id),
         "A transaction's own carried-forward expense must never look like another \
          transaction's claim"
+    );
+}
+
+/// When a surviving row and a departing row point at DIFFERENT expenses on the same
+/// provider, the edit is refused rather than orphaning one of them.
+///
+/// The carry-forward logic skipped this case: its ambiguity check is built only from
+/// the DEPARTING rows, so it saw one expense and found nothing to disagree with, and
+/// the "is it already linked?" test was a bare boolean, so a surviving row holding a
+/// different expense counted as "already handled". The departing row was then deleted,
+/// its sync record cascaded, and its expense was orphaned silently with a 200.
+///
+/// Not reachable from today's data (no transaction currently has splits pointing at
+/// two expenses on one provider), which is exactly why it needs a test: "not currently
+/// in the data" is how the first orphan class survived.
+#[tokio::test]
+async fn test_two_expenses_on_one_provider_refuses_rather_than_orphaning_one() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+
+    let transaction = fx.add_group_transaction("Two expenses", "-100.00", "2026-12-01T12:00:00Z");
+
+    // Member 0 is linked to expense X, member 1 to a DIFFERENT expense Y.
+    fx.link_split_to_expense(fx.person_ids[0], transaction, "expense-X");
+    fx.link_split_to_expense(fx.person_ids[1], transaction, "expense-Y");
+
+    // Switch to a group holding only member 0: member 0 survives (holding X) and
+    // member 1 departs (holding Y, which would lose its only anchor).
+    let subset = fx.add_group_of(&[fx.person_ids[0]]);
+    let error = fx
+        .switch_group_via_update(transaction, subset)
+        .await
+        .expect_err("Dropping a row that is the only anchor for a second expense must be refused");
+
+    let message = error.to_string();
+    assert!(
+        message.contains("expense-X") && message.contains("expense-Y"),
+        "The error must name BOTH expenses so the owner can see what is in conflict, got: {}",
+        message
+    );
+
+    // And nothing was destroyed: both expenses are still anchored.
+    let records = SplitSyncRecordRepository::find_by_transaction_id(&fx.pool, transaction)
+        .expect("Failed to load sync records");
+    let ids: std::collections::HashSet<String> = records
+        .iter()
+        .filter_map(|record| record.external_expense_id.clone())
+        .collect();
+    assert!(
+        ids.contains("expense-X") && ids.contains("expense-Y"),
+        "A refused edit must leave both expenses linked, found {:?}",
+        ids
+    );
+    assert_eq!(
+        stored_splits(&fx.pool, transaction).len(),
+        4,
+        "A refused edit must not have deleted any split row"
     );
 }
 

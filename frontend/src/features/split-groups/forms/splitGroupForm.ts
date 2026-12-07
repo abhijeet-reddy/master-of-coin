@@ -13,7 +13,7 @@ export const splitGroupSchema = z.object({
    * longer matches the resolver's output type and breaks `useForm`'s inference. The
    * form always supplies an array, so the default bought nothing.
    */
-  person_ids: z.array(z.string()),
+  person_ids: z.array(z.string().min(1, 'Pick a person')),
 });
 
 export type SplitGroupFormValues = z.infer<typeof splitGroupSchema>;

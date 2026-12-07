@@ -264,6 +264,31 @@ pub async fn create_transaction(
         (None, None) => None,
     };
 
+    // The create path needs the same rule as the update path: a split for someone
+    // outside the chosen group makes the group label a lie. Create had no such check,
+    // so it could STORE a state that every later update then refused with a 422.
+    // There is no history on a create, so nothing is grandfathered.
+    if let (Some(member_ids), Some(pairs)) = (&group_member_ids, &split_pairs) {
+        let member_set: HashSet<Uuid> = member_ids.iter().copied().collect();
+        let mut strangers = Vec::new();
+        for (person_id, _) in pairs {
+            if !member_set.contains(person_id) {
+                let name = repositories::person::find_by_id(pool, *person_id)
+                    .await
+                    .map(|person| person.name)
+                    .unwrap_or_else(|_| person_id.to_string());
+                strangers.push(name);
+            }
+        }
+        if !strangers.is_empty() {
+            return Err(ApiError::Validation(format!(
+                "These people are not members of the split group: {}. Add them to the \
+                 group, or omit the group, before splitting with them.",
+                strangers.join(", ")
+            )));
+        }
+    }
+
     let splits = if let Some(split_pairs) = split_pairs {
         let mut created_splits = Vec::new();
         for (person_id, split_amount) in split_pairs {
@@ -596,12 +621,27 @@ pub async fn update_transaction(
 
     // A split for someone outside the group would make the group label describe a
     // split it does not match. Refuse, naming the people, rather than storing it.
+    //
+    // People who ALREADY have a split row on this transaction are grandfathered. Group
+    // membership is edited independently of history, and removing someone from a group
+    // deliberately leaves past transactions alone, so their rows legitimately outlive
+    // their membership. Without this exemption, removing one member made every past
+    // transaction that used the group permanently un-editable: the UI resends the
+    // preserved rows on every edit, so changing just the title returned 422 and named
+    // a person the owner had not mentioned. That is two of this feature's own rules
+    // colliding, and the newly-added person is the only one worth policing.
     if let (Some(members), Some(split_inputs)) = (&effective_members, &request.splits) {
         let member_set: HashSet<Uuid> = members.iter().copied().collect();
+        let grandfathered: HashSet<Uuid> = existing_split_rows
+            .iter()
+            .map(|row| row.person_id)
+            .collect();
         let strangers: Vec<Uuid> = split_inputs
             .iter()
             .map(|input| input.person_id)
-            .filter(|person_id| !member_set.contains(person_id))
+            .filter(|person_id| {
+                !member_set.contains(person_id) && !grandfathered.contains(person_id)
+            })
             .collect();
         if !strangers.is_empty() {
             let mut names = Vec::with_capacity(strangers.len());

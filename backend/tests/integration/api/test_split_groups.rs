@@ -1129,6 +1129,84 @@ async fn test_group_without_a_provider_mapping_pushes_ungrouped() {
     );
 }
 
+/// A group with NO provider mapping pushes fine even when a member is unmapped.
+///
+/// Regression: the member-mapping check used to run BEFORE the group-mapping check, so
+/// labelling a transaction with a convenience-only group made it refuse to sync if any
+/// member happened to be unmapped. The same people and the same splits sync fine with
+/// no group label, so adding one must not take sync away. It also disagreed with the
+/// frontend, which shows no warning for an unmapped group.
+#[tokio::test]
+async fn test_unmapped_group_with_an_unmapped_member_still_pushes() {
+    let fx = setup_group_fixture(GroupFixtureOptions {
+        map_group: false,
+        unmapped_members: vec![2],
+        ..Default::default()
+    });
+
+    let transaction =
+        fx.add_group_transaction("Convenience group", "-100.00", "2026-12-01T12:00:00Z");
+    let result = fx
+        .service
+        .sync_transaction(transaction)
+        .await
+        .expect("A group with no provider mapping must sync like a free-form split");
+
+    assert_eq!(result["status"], "created");
+    assert_eq!(
+        fx.stub.created_group_ids(),
+        vec![None],
+        "With no mapping the expense must be pushed with no group id"
+    );
+}
+
+/// Clearing the split group does NOT pull the expense out of its provider group.
+///
+/// Deliberate and worth stating, because it is the less obvious choice. MOC does not
+/// own the remote grouping: an expense may have been put in a Splitwise group by hand,
+/// and a transaction that carries no MOC group is not a statement that the expense
+/// belongs nowhere. Splitwise treats an omitted `group_id` as "leave it alone" and
+/// `group_id=0` as "move it to non-group expenses"; MOC only ever omits it.
+///
+/// ⚠️ The cost is that clearing a group in MOC has no remote effect, which may surprise.
+/// Flagged for a product decision rather than decided here.
+#[tokio::test]
+async fn test_clearing_the_group_does_not_ungroup_the_remote_expense() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+
+    let transaction = fx.add_group_transaction("Thai massage", "-100.00", "2026-12-01T12:00:00Z");
+    fx.service
+        .sync_transaction(transaction)
+        .await
+        .expect("Initial sync should succeed");
+    assert_eq!(fx.stub.created_group_ids(), vec![Some(103_140_176_i64)]);
+
+    // Clear the label, then re-push the way the update handler does.
+    {
+        let mut conn = fx.pool.get().expect("Failed to get DB connection");
+        diesel::update(transactions::table.find(transaction))
+            .set(transactions::split_group_id.eq(None::<Uuid>))
+            .execute(&mut conn)
+            .expect("Failed to clear the group");
+    }
+    fx.service
+        .sync_on_update(transaction)
+        .await
+        .expect("Re-push should succeed");
+
+    assert_eq!(
+        fx.stub.updated_group_ids(),
+        vec![None],
+        "The update carries no group id, which Splitwise reads as 'leave the group \
+         alone' rather than 'remove it'"
+    );
+    assert_eq!(
+        fx.stub.created_count(),
+        1,
+        "And clearing a label must not create a second expense"
+    );
+}
+
 /// A group split on a GBP account produces a GBP expense.
 ///
 /// `currency_code` comes from the ACCOUNT (`split_sync_service.rs:353`), and the first
@@ -2383,6 +2461,126 @@ async fn test_deleting_a_group_keeps_the_transaction_and_its_splits() {
         stored_splits(&ctx.pool, transaction_id),
         splits_before,
         "Deleting a group must never touch the ledger"
+    );
+}
+
+/// Removing a member from a group leaves past transactions EDITABLE.
+///
+/// Regression, and it was two of this feature's own rules colliding: membership edits
+/// deliberately leave history alone, so a removed member's split row survives, and the
+/// stranger check refused any split naming a non-member. Since the UI resends the
+/// preserved rows on every edit, changing just the title returned 422 and named a
+/// person the owner had not touched. Nothing could be edited again until they manually
+/// deleted the row or cleared the group.
+#[tokio::test]
+async fn test_removing_a_member_leaves_past_transactions_editable() {
+    let ctx = setup_api_group_ctx("editable").await;
+
+    let created: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/transactions",
+            &ctx.token,
+            &json!({
+                "account_id": ctx.account_id,
+                "category_id": ctx.category_id,
+                "title": "Before the member left",
+                "amount": -90.00,
+                "date": "2026-12-01T12:00:00Z",
+                "split_group_id": ctx.group_a,
+                "skip_split_sync": true,
+            }),
+        )
+        .await,
+    );
+    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+    let splits_before = stored_splits(&ctx.pool, transaction_id);
+    assert_eq!(splits_before.len(), 3);
+
+    // Drop one member from the group.
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/split-groups/{}/members", ctx.group_a),
+        &ctx.token,
+        &json!({"person_ids": [ctx.person_ids[0], ctx.person_ids[1]]}),
+    )
+    .await;
+    assert_status(&response, 200);
+
+    // The UI resends every preserved row plus the group on any edit. Change only the
+    // title.
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({
+            "title": "Renamed after the member left",
+            "split_group_id": ctx.group_a,
+            "splits": [
+                {"person_id": ctx.person_ids[0], "amount": 22.50},
+                {"person_id": ctx.person_ids[1], "amount": 22.50},
+                {"person_id": ctx.person_ids[2], "amount": 22.50},
+            ],
+        }),
+    )
+    .await;
+    assert_eq!(
+        response.status_code().as_u16(),
+        200,
+        "A former member's surviving row must not block editing. Body: {:?}",
+        response.text()
+    );
+
+    // But a brand-new non-member is still refused: only history is grandfathered.
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({
+            "splits": [{"person_id": ctx.person_ids[3], "amount": 10.00}],
+        }),
+    )
+    .await;
+    assert_eq!(
+        response.status_code().as_u16(),
+        422,
+        "Adding someone who was never on this transaction and is not a member must \
+         still be refused. Body: {:?}",
+        response.text()
+    );
+}
+
+/// Create refuses a split for a non-member, matching the update path.
+///
+/// Create had no such check, so it could STORE a transaction whose splits name someone
+/// outside its group, and every later update then refused that stored state with a 422.
+#[tokio::test]
+async fn test_create_refuses_a_split_for_a_non_member() {
+    let ctx = setup_api_group_ctx("createstranger").await;
+
+    // person_ids[3] is in group B only.
+    let response = post_authenticated(
+        &ctx.server,
+        "/api/v1/transactions",
+        &ctx.token,
+        &json!({
+            "account_id": ctx.account_id,
+            "category_id": ctx.category_id,
+            "title": "Group plus a stranger at create",
+            "amount": -60.00,
+            "date": "2026-12-01T12:00:00Z",
+            "split_group_id": ctx.group_a,
+            "splits": [{"person_id": ctx.person_ids[3], "amount": 15.00}],
+            "skip_split_sync": true,
+        }),
+    )
+    .await;
+
+    assert_eq!(
+        response.status_code().as_u16(),
+        422,
+        "Create must not store a state that update would reject. Body: {:?}",
+        response.text()
     );
 }
 

@@ -51,8 +51,16 @@ pub async fn list_by_group(
     })?;
 
     tokio::task::spawn_blocking(move || {
+        // Ordered so a group mapped on BOTH providers resolves deterministically.
+        // Callers that take the first row (the group response, and the config
+        // get/delete endpoints) were otherwise acting on whichever row Postgres
+        // happened to return, which made "unlink provider group" nondeterministic.
         split_group_configs::table
             .filter(split_group_configs::split_group_id.eq(split_group_id))
+            .order((
+                split_group_configs::created_at.asc(),
+                split_group_configs::id.asc(),
+            ))
             .load::<SplitGroupConfig>(&mut conn)
     })
     .await

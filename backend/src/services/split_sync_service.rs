@@ -277,17 +277,41 @@ impl SplitSyncService {
         // Who is supposed to be in this expense.
         let members = repositories::split_group::list_members(&self.pool, split_group_id).await?;
 
-        // 1. Every member must be mapped to this provider, or their share would be
+        // 1. No mapping for this provider means "no group", not "fail".
+        //
+        // THIS CHECK COMES FIRST, deliberately. It used to run after the member-mapping
+        // check below, which made a group with no provider mapping REFUSE to sync if any
+        // member happened to be unmapped. That contradicted this function's own
+        // contract, broke behaviour that worked before groups existed (the same people
+        // and the same splits sync fine without a group label), and disagreed with the
+        // frontend, which shows no warning for an unmapped group. A group with no
+        // mapping is a convenience-only group: it pre-fills split rows and nothing more,
+        // so it must push exactly as a free-form split does.
+        let Some(config) = repositories::split_group_config::find_by_group_and_provider(
+            &self.pool,
+            split_group_id,
+            provider_id,
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
+
+        // 2. Every member must be mapped to this provider, or their share would be
         //    silently absorbed by the payer.
+        //
+        //    Only reached once we know the expense is actually going into a group, so
+        //    this refusal is about honouring a mapping the owner set up, not about
+        //    policing membership in general.
         let mut unmapped = Vec::new();
         let mut member_external_ids = Vec::with_capacity(members.len());
         for member in &members {
-            let config =
+            let person_config =
                 repositories::person_split_config::find_by_person_id(&self.pool, member.person_id)
                     .await?
-                    .filter(|config| config.split_provider_id == provider_id);
-            match config {
-                Some(config) => member_external_ids.push(config.external_user_id),
+                    .filter(|person_config| person_config.split_provider_id == provider_id);
+            match person_config {
+                Some(person_config) => member_external_ids.push(person_config.external_user_id),
                 None => {
                     let name = repositories::person::find_by_id(&self.pool, member.person_id)
                         .await
@@ -304,17 +328,6 @@ impl SplitSyncService {
                 unmapped.join(", ")
             )));
         }
-
-        // 2. No mapping for this provider means "no group", not "fail".
-        let Some(config) = repositories::split_group_config::find_by_group_and_provider(
-            &self.pool,
-            split_group_id,
-            provider_id,
-        )
-        .await?
-        else {
-            return Ok(None);
-        };
 
         // 3. The stored id has to be a number the provider will accept. A value that
         //    does not parse is a hard error naming the group, never a silent `None`

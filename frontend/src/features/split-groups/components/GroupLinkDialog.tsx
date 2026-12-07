@@ -53,10 +53,19 @@ export function GroupLinkDialog({ open, onOpenChange, group }: Props) {
 
   // The member check the backend will run at push time, shown up front so the owner
   // can fix it here rather than discovering it when a sync is refused.
+  //
+  // `has_provider_mapping` is computed against the group's STORED config, so it is
+  // false for every member while the group has no mapping yet. Reading it directly
+  // meant the first-time link flow warned "X and Y have no provider link" about a
+  // perfectly good group, on the primary happy path. So it is only meaningful once a
+  // mapping exists AND the provider being picked is the one it was computed against.
   const picked = groupsQ.data?.find((g) => g.external_group_id === externalGroupId);
-  const missingFromProvider = picked
-    ? group.members.filter((m) => !m.has_provider_mapping).map((m) => m.person_name)
-    : [];
+  const mappingIsForPickedProvider =
+    !!group.config && group.config.split_provider_id === providerId;
+  const missingFromProvider =
+    picked && mappingIsForPickedProvider
+      ? group.members.filter((m) => !m.has_provider_mapping).map((m) => m.person_name)
+      : [];
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();

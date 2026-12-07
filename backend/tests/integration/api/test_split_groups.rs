@@ -200,6 +200,15 @@ async fn test_equal_member_shares_always_sums_to_the_total() {
                 total,
                 member_count
             );
+            // The direction is policy: the owner is never LIGHTER than a member.
+            assert!(
+                &owner_share >= shares.first().unwrap(),
+                "Owner must never pay less than a member ({} vs {}) for {} over {} members",
+                owner_share,
+                shares[0],
+                total,
+                member_count
+            );
             // Every member share is equal, so the owner can be at most
             // `member_count` cents heavier.
             let spread = &owner_share - shares.first().unwrap();
@@ -249,6 +258,9 @@ enum ProviderGroupShape {
     MissingMember(usize),
     /// Group exists but the owner is not in it.
     MissingOwner,
+    /// Group exists, contains the owner and every member, AND an extra person who is
+    /// in no MOC group. The membership check must tolerate this.
+    WithStranger,
     /// The provider cannot list groups at all (the SplitPro shape).
     NotSupported,
 }
@@ -396,6 +408,13 @@ fn setup_group_fixture(options: GroupFixtureOptions) -> GroupFixture {
                     external_user_id: external_user_id.clone(),
                     first_name: "Group".to_string(),
                     last_name: format!("Member{}", index + 1),
+                });
+            }
+            if matches!(shape, ProviderGroupShape::WithStranger) {
+                members.push(ExternalGroupMember {
+                    external_user_id: "999999".to_string(),
+                    first_name: "Someone".to_string(),
+                    last_name: "Else".to_string(),
                 });
             }
             stub.seed_group(ExternalGroup {
@@ -716,6 +735,96 @@ async fn test_provider_without_group_listing_blocks_a_mapped_group() {
         error
     );
     assert_eq!(fx.stub.created_count(), 0);
+}
+
+/// The membership check is ONE-DIRECTIONAL: the provider group may contain people the
+/// MOC group does not.
+///
+/// This is load-bearing rather than incidental. The owner is an implicit member of
+/// every MOC group and is never stored as a member row, so a MOC group of four people
+/// legitimately maps onto a Splitwise group of FIVE. If the check were symmetric it
+/// would reject the real "Thai Massaaaaa" group for having that fifth member. It must
+/// also tolerate an unrelated extra person, because a shared Splitwise group is not
+/// owned by MOC and anyone can be added to it.
+#[tokio::test]
+async fn test_provider_group_may_contain_people_the_moc_group_does_not() {
+    let fx = setup_group_fixture(GroupFixtureOptions {
+        shape: ProviderGroupShape::WithStranger,
+        ..Default::default()
+    });
+
+    let transaction = fx.add_group_transaction("Extra member", "-100.00", "2026-12-01T12:00:00Z");
+    let result = fx
+        .service
+        .sync_transaction(transaction)
+        .await
+        .expect("An extra person in the provider group must not block the push");
+
+    assert_eq!(result["status"], "created");
+    assert_eq!(
+        fx.stub.created_group_ids(),
+        vec![Some(103_140_176_i64)],
+        "The expense must still land in the mapped group"
+    );
+
+    let created = fx.stub.created();
+    let pushed = created.first().expect("One expense should be pushed");
+    assert_eq!(
+        pushed.users.len(),
+        5,
+        "The expense carries the four members plus the payer, NOT the provider group's \
+         extra person: membership of the split comes from MOC, not from the provider"
+    );
+    assert!(
+        !pushed
+            .users
+            .iter()
+            .any(|user| user.external_user_id == "999999"),
+        "The provider group's extra person must not be billed"
+    );
+}
+
+/// On an odd total the PAYER takes the larger share, and the members stay equal.
+///
+/// The worked case: EUR 618.79 split five ways is 123.758 each. The four members each
+/// get floor(61879/5) = 123.75, summing to 495.00, and the payer's derived share is
+/// 618.79 - 495.00 = **123.79**. So the payer absorbs all four spare cents and pays
+/// MORE than anyone else.
+///
+/// Pinned by a test rather than left to emerge from a subtraction, because the
+/// direction is a policy choice and the opposite choice also reconciles to the total.
+#[tokio::test]
+async fn test_odd_total_gives_the_payer_the_larger_share() {
+    let shares = equal_member_shares(&dec("618.79"), 4);
+
+    for share in &shares {
+        assert_eq!(
+            share,
+            &dec("123.75"),
+            "Every member gets the floor share, and all members are equal"
+        );
+    }
+
+    let members_total: BigDecimal = shares.iter().sum();
+    assert_eq!(members_total, dec("495.00"));
+
+    let payer_share = dec("618.79") - &members_total;
+    assert_eq!(
+        payer_share,
+        dec("123.79"),
+        "The payer absorbs the remainder, so the payer pays the LARGER share"
+    );
+    assert!(
+        payer_share > shares[0],
+        "The direction is the point: payer {} must exceed a member share {}",
+        payer_share,
+        shares[0]
+    );
+    assert_eq!(
+        &payer_share - &shares[0],
+        dec("0.04"),
+        "Four members plus the payer means at most four spare cents, all on the payer"
+    );
 }
 
 /// A group with NO provider mapping pushes normally, ungrouped.

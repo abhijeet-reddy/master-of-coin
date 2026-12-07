@@ -31,6 +31,10 @@ release that ships this has the known boot race. No backfill, no table rewrite, 
 - [x] Migration 2: `transactions.split_group_id` nullable FK `ON DELETE SET NULL` + partial index
 - [x] `schema.rs` regenerated with `diesel print-schema` pinned to the project's 2.3.6
 - [x] Migrations applied and verified against the throwaway `moc-test-db`
+- [x] **Reversibility tested**: both migrations revert and re-apply cleanly, in order
+- [x] FK delete rules verified in `pg_constraint`, not assumed from the SQL:
+      `transactions_split_group_id_fkey` = **SET NULL** (`confdeltype` `n`), the three
+      child FKs = CASCADE. Deleting a group cannot destroy ledger rows.
 
 ## Phase 3 — Models
 
@@ -71,7 +75,7 @@ release that ships this has the known boot race. No backfill, no table rewrite, 
 
 - [x] `tests/integration/api/test_split_groups.rs`
 - [x] Registered in `tests/integration/api/mod.rs`
-- [ ] Whole suite green against `moc-test-db` on :55432
+- [x] Whole suite green against `moc-test-db` on :55432 (488 API + 79 database, 0 failures)
 
 Coverage, against the brief's matrix:
 
@@ -99,20 +103,29 @@ Coverage, against the brief's matrix:
 
 ## Phase 8 — Frontend
 
-- [ ] `src/api/groups.ts`, `src/api/keys.ts`, `src/api/types/models.ts`
-- [ ] `src/features/split-groups/` (forms, hooks, lib, components, pages, `index.ts`)
-- [ ] `src/app/router.tsx`, `src/app/shell/navItems.ts`
-- [ ] `SplitFields.tsx` group picker; `transactionForm.ts` carries `split_group_id`
-- [ ] `tests/unit/splitGroups.test.ts`
+- [x] `src/api/splitGroups.ts`, `src/api/keys.ts`, `src/api/types/splitGroup.ts`, `models.ts`
+- [x] `src/features/split-groups/` (forms, hooks, lib, components, pages, `index.ts`)
+- [x] `src/app/router.tsx`, `src/app/shell/navItems.ts`
+- [x] `SplitFields.tsx` group picker; `transactionForm.ts` carries `split_group_id`
+- [x] `tests/unit/splitGroups.test.ts` (15 tests)
+- [x] `npm run lint`, `tsc -b` and `npm run build` clean; 275 unit tests pass
+
+Note: `planSubmit` sends an explicit `null` on EDIT when the picker is empty. An
+absent field means "leave it alone" to the server, so sending `undefined` would make
+clearing a group silently impossible. Same asymmetry the existing code already applies
+to `splits: []`.
 
 Note: the design system is **Radix + cmdk + CSS Modules in `src/ui/`**, not Chakra.
 The picker reuses the existing `Combobox`.
 
 ## Phase 9 — Ship
 
-- [ ] `cargo fmt`, `cargo clippy`
-- [ ] Open the PR. **No merge, no release, no deploy.**
-- [ ] Independent review in a SEPARATE session, given the diff and the brief but NOT
-      the design reasoning
+- [x] `cargo fmt` applied; `cargo clippy` adds no new warnings in `src/`
+- [x] Opened **PR #107**. **Not merged, not released, not deployed.**
+- [~] Independent review by a **zero-context subagent**: it was given only the
+      repository and a code-only diff, asked open questions only, and seeded with no
+      rationale and no hazard list. `.agents/features/split-groups/**` was excluded
+      from its diff, because those documents are the framing that was to be withheld
+      even though they are part of the commit.
 - [ ] Report to varys: issue, PR, schema rationale, tests, reviewer findings verbatim,
       migration notice

@@ -129,3 +129,61 @@ The picker reuses the existing `Combobox`.
       even though they are part of the commit.
 - [ ] Report to varys: issue, PR, schema rationale, tests, reviewer findings verbatim,
       migration notice
+
+## Phase 10 — Blocker fixes after the first cold review
+
+The first zero-context review found 11 defects. Fixed here in the order the owner set:
+the three data-loss / silent-incorrectness blockers only. The remaining eight are
+tracked and deliberately NOT bundled in.
+
+- [x] **Blocker 1 — a group switch no longer orphans the remote expense.**
+      `split_sync_records.transaction_split_id` is `ON DELETE CASCADE`, so deleting the
+      last split row that carried a pointer destroyed the only link to the expense: it
+      kept billing the old people upstream and the re-push created a SECOND one. The
+      update path now captures the sync records of rows about to be deleted and
+      re-anchors any pointer that would be lost onto a surviving row, so the re-push
+      UPDATES the same expense. If no row survives while a link exists, the edit is
+      refused rather than orphaning it.
+- [x] **Blocker 2 — re-derive only when a derivation INPUT changed.**
+      `group_changed || request.amount.is_some()` was too broad twice over: a PUT
+      restating the current amount is not a change, and an amount change must not
+      replace hand-set shares. Now gated on the amount actually moving, and on the
+      existing rows matching what derivation would have produced (so derived rows
+      re-derive and hand-tuned rows survive).
+- [x] **Blocker 5 — a refusal is now visible.** Validation refuses before the provider
+      call, which is the only place failures were recorded, so a refused push was a
+      201/200 plus a log line. Both call sites now write a `Failed` sync record with
+      the reason before propagating. The doc comment that claimed this already happened
+      has been corrected; it previously stated the opposite of what the code did.
+
+### Test-quality fixes, which were the sharper half of the review
+
+- [x] **Disjoint-group regression test.** The old switch test used groups overlapping on
+      one person, so a sync record always survived and it passed for an incidental
+      reason. The new test uses groups sharing NO members, and goes through
+      `transaction_service::update_transaction` rather than writing rows directly.
+- [x] **Verified by negative control**: with the re-anchoring disabled the new test
+      FAILS, and with it restored it passes. The test genuinely covers the fix.
+- [x] **The odd-cent sweep now pins the property it claimed to.** It previously built
+      totals as `cents / 100`, so the truncation branch never ran, and its
+      `spread < (member_count+1)/100` bound was unfalsifiable. It now feeds sub-cent
+      remainders and asserts: members all equal, owner never lighter than a member,
+      owner never negative, and exact reconciliation. Plus a dedicated test that a
+      fractional cent is truncated and never rounded up.
+- [x] **A refusal writes a Failed record** is asserted, including that the reason names
+      the person who cannot be pushed.
+
+### Still open from the review, in the owner's order
+
+- [ ] Correctness: 3 (clearing a group never un-groups the remote expense; the two
+      providers behave oppositely), 4 (the unmapped-member refusal fires even for
+      groups with no provider mapping, contradicting its own contract and a frontend
+      test), 8 (create has no stranger check while update does), 9 (dual-mapped group
+      config endpoints act on an arbitrary row)
+- [ ] Then: 6 (duplicate name 500s instead of 409), 7 (removing a member bricks editing
+      every past transaction that used the group), 10 (false warning on the first-time
+      link happy path), 11 (empty member combobox 422s with a raw serde message)
+- [ ] Reviewer's own follow-up correction: `CreateTransactionRequest.amount` is a bare
+      `f64` with no decimal-place validation, so shares can be derived from a finer
+      value than the `DECIMAL(19,2)` column stores. Self-consistent, but the "at most
+      two decimal places" premise in the comment is not true of the create path.

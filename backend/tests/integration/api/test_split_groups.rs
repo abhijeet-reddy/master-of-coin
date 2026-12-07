@@ -139,87 +139,169 @@ async fn test_equal_member_shares_divides_by_members_plus_the_owner() {
     );
 }
 
-/// Odd cents reconcile exactly, with the remainder falling to the owner.
-///
-/// The brief's rule is "smaller share to the others". Note this is deliberately the
-/// OPPOSITE of the frontend's `equalSplits` (`lib/ledger.ts`), which hands spare
-/// cents to the others; that function serves free-form splitting and is untouched.
+/// Odd cents reconcile exactly, with the payer keeping the lighter share.
 #[tokio::test]
-async fn test_equal_member_shares_reconciles_odd_cents_to_the_owner() {
-    // 100.01 over 5 ways: 20.00 each, 1 cent left over.
+async fn test_equal_member_shares_leaves_the_payer_lightest_on_odd_cents() {
+    // 100.01 over 5 ways is 20.002 each; members take 20.01, payer keeps 19.97.
     let shares = equal_member_shares(&dec("100.01"), 4);
+    assert!(shares.iter().all(|s| s == &dec("20.01")));
     let members_total: BigDecimal = shares.iter().sum();
-    assert_eq!(members_total, dec("80.00"));
+    assert_eq!(members_total, dec("80.04"));
     assert_eq!(
         dec("100.01") - &members_total,
-        dec("20.01"),
-        "The spare cent goes to the owner, not to a member"
+        dec("19.97"),
+        "The payer absorbs the shortfall, never the surplus"
     );
 
-    // The worst case: 4 spare cents over 5 ways.
+    // 100.04 over 5 ways is 20.008 each; members take 20.01, payer keeps 20.00.
     let shares = equal_member_shares(&dec("100.04"), 4);
-    for share in &shares {
-        assert_eq!(share, &dec("20.00"), "Members stay exactly equal");
-    }
+    assert!(shares.iter().all(|s| s == &dec("20.01")));
     let members_total: BigDecimal = shares.iter().sum();
-    assert_eq!(
-        dec("100.04") - &members_total,
-        dec("20.04"),
-        "All four spare cents fall to the owner"
-    );
+    assert_eq!(dec("100.04") - &members_total, dec("20.00"));
 }
 
-/// Shares sum to the total for every amount in a sweep, at several group sizes.
+/// The rounding PROPERTIES hold across a sweep, rather than a bound that cannot fail.
 ///
-/// A rounding rule that is right on round numbers and wrong on one input in a
-/// hundred is the kind of defect a handful of examples misses.
+/// Four things this pins that an example cannot: members are exactly equal to each
+/// other, the payer is never heavier than a member, nobody's share goes negative, and
+/// the shares reconcile to the total exactly.
+///
+/// Two loops on purpose, because the strict property is only true at cent
+/// granularity. Stored amounts are `DECIMAL(19,2)`, so the first loop sweeps exact-cent
+/// totals and asserts the rule strictly. The create path accepts `amount` as a bare
+/// `f64` with no decimal-place validation, so the second loop feeds sub-cent values
+/// and allows the payer to be heavier by exactly the truncated tail: that tail has to
+/// land somewhere, and the payer is the only safe place for it (charging members for
+/// precision the ledger will not store would be worse).
 #[tokio::test]
-async fn test_equal_member_shares_always_sums_to_the_total() {
+async fn test_equal_member_shares_properties_hold_across_a_sweep() {
     let zero = dec("0");
+
+    // ---- Exact cents: the rule holds strictly ----------------------------------
     for member_count in 1..=8usize {
         for cents in 0..400i64 {
             let total = BigDecimal::from(cents) / BigDecimal::from(100);
             let shares = equal_member_shares(&total, member_count);
-
             assert_eq!(shares.len(), member_count);
 
             let members_total: BigDecimal = shares.iter().sum();
-            let owner_share = &total - &members_total;
+            let payer_share = &total - &members_total;
 
+            for share in &shares {
+                assert_eq!(
+                    share, &shares[0],
+                    "Members must be equal for {} over {} members",
+                    total, member_count
+                );
+            }
             assert!(
-                owner_share >= zero,
-                "Owner share went negative for {} over {} members: {}",
+                payer_share >= zero,
+                "Payer share went negative for {} over {} members: {}",
                 total,
                 member_count,
-                owner_share
+                payer_share
             );
             assert_eq!(
-                members_total + &owner_share,
+                &members_total + &payer_share,
                 total,
                 "Shares must reconcile exactly for {} over {} members",
                 total,
                 member_count
             );
-            // The direction is policy: the owner is never LIGHTER than a member.
-            assert!(
-                &owner_share >= shares.first().unwrap(),
-                "Owner must never pay less than a member ({} vs {}) for {} over {} members",
-                owner_share,
-                shares[0],
-                total,
-                member_count
-            );
-            // Every member share is equal, so the owner can be at most
-            // `member_count` cents heavier.
-            let spread = &owner_share - shares.first().unwrap();
-            assert!(
-                spread < BigDecimal::from(member_count as i64 + 1) / BigDecimal::from(100),
-                "Owner share drifted too far from a member share: {} vs {}",
-                owner_share,
-                shares[0]
-            );
+
+            // The policy direction: the person who logs pays the LEAST.
+            //
+            // Exempt below 1.00, where the ceiling share would exceed the whole bill
+            // so the floor is used and the payer can be pennies heavier. You cannot
+            // give nine people a penny each out of one penny AND keep them equal.
+            // Measured boundary: 0.11 at four members, 0.55 at eight.
+            if total >= dec("1.00") {
+                assert!(
+                    payer_share <= shares[0],
+                    "Payer must never pay more than a member ({} vs {}) for {} over {} members",
+                    payer_share,
+                    shares[0],
+                    total,
+                    member_count
+                );
+            } else {
+                assert!(
+                    &payer_share - &shares[0] <= dec("0.08"),
+                    "Even in the degenerate band the payer may only be pennies heavier \
+                     ({} vs {}) for {} over {} members",
+                    payer_share,
+                    shares[0],
+                    total,
+                    member_count
+                );
+            }
         }
     }
+
+    // ---- Sub-cent input: the tail falls to the payer, and only the tail ---------
+    let tails = [4i64, 5, 6, 900, 999];
+    for member_count in 1..=8usize {
+        for cents in 100..400i64 {
+            for tail in tails {
+                let total = BigDecimal::from(cents * 1000 + tail) / BigDecimal::from(100_000);
+                let shares = equal_member_shares(&total, member_count);
+
+                let members_total: BigDecimal = shares.iter().sum();
+                let payer_share = &total - &members_total;
+
+                for share in &shares {
+                    assert_eq!(share, &shares[0], "Members must be equal for {}", total);
+                }
+                assert!(
+                    payer_share >= zero,
+                    "Payer share went negative for {}: {}",
+                    total,
+                    payer_share
+                );
+                assert_eq!(
+                    &members_total + &payer_share,
+                    total,
+                    "Shares must reconcile exactly for {}",
+                    total
+                );
+                // The payer may exceed a member share ONLY by the sub-cent tail that
+                // truncation moved onto them, never by a whole penny.
+                assert!(
+                    &payer_share - &shares[0] < dec("0.01"),
+                    "The payer may only absorb the sub-cent tail ({} vs {}) for {}",
+                    payer_share,
+                    shares[0],
+                    total
+                );
+            }
+        }
+    }
+}
+
+/// A sub-cent tail is truncated into whole cents before the split, so it cannot be
+/// invented into a member's share.
+///
+/// Reachable despite the column being `DECIMAL(19,2)`: `CreateTransactionRequest.amount`
+/// is a bare `f64` with no decimal-place validation, so a request can carry 1.00999.
+/// The tail falls to the payer, which is the safe direction: the alternative inflates
+/// what the others are billed based on precision the ledger will not even store.
+#[tokio::test]
+async fn test_equal_member_shares_truncates_sub_cent_input() {
+    // 1.00999 -> 100 whole cents, over 5 ways is 20 each.
+    let shares = equal_member_shares(&dec("1.00999"), 4);
+    for share in &shares {
+        assert_eq!(
+            share,
+            &dec("0.20"),
+            "The fractional cent must be truncated, not rounded into a member's share"
+        );
+    }
+    let members_total: BigDecimal = shares.iter().sum();
+    assert_eq!(members_total, dec("0.80"));
+    assert!(
+        members_total <= dec("1.00999"),
+        "Members must never be charged more than the total"
+    );
 }
 
 /// A group with no members yields no rows rather than an error or a divide by zero.
@@ -243,6 +325,7 @@ struct GroupFixture {
     person_ids: Vec<Uuid>,
     payer_external_id: String,
     member_external_ids: Vec<String>,
+    provider_id: Uuid,
     service: SplitSyncService,
     stub: Arc<StubSplitProvider>,
     user_id: Uuid,
@@ -437,6 +520,7 @@ fn setup_group_fixture(options: GroupFixtureOptions) -> GroupFixture {
         person_ids,
         payer_external_id,
         member_external_ids,
+        provider_id: provider.id,
         service: SplitSyncService::with_providers(pool.clone(), providers),
         stub,
         user_id: user.id,
@@ -507,6 +591,103 @@ impl GroupFixture {
     }
 
     /// Remove a person from the group, leaving every transaction alone.
+    /// Create a second split group whose members are entirely different people, all
+    /// mapped to the same provider and all present in the same provider group.
+    ///
+    /// Returns (group_id, person_ids).
+    fn add_disjoint_group(&self, member_count: usize) -> (Uuid, Vec<Uuid>) {
+        let mut conn = self.pool.get().expect("Failed to get DB connection");
+
+        let group = diesel::insert_into(split_groups::table)
+            .values(&NewSplitGroup {
+                user_id: self.user_id,
+                name: format!("Disjoint {}", Uuid::new_v4()),
+            })
+            .get_result::<master_of_coin_backend::models::SplitGroup>(&mut conn)
+            .expect("Failed to create disjoint split group");
+
+        let mut person_ids = Vec::with_capacity(member_count);
+        let mut externals = Vec::with_capacity(member_count);
+        for index in 0..member_count {
+            let person = PersonFactory::new(self.user_id)
+                .name(&format!("Disjoint Member {}", index + 1))
+                .build(&mut conn);
+            let external_user_id = format!("disjoint-{}-{}", index, Uuid::new_v4());
+
+            diesel::insert_into(split_group_members::table)
+                .values(&NewSplitGroupMember {
+                    split_group_id: group.id,
+                    person_id: person.id,
+                })
+                .execute(&mut conn)
+                .expect("Failed to add disjoint member");
+            diesel::insert_into(person_split_configs::table)
+                .values(&NewPersonSplitConfig {
+                    person_id: person.id,
+                    split_provider_id: self.provider_id,
+                    external_user_id: external_user_id.clone(),
+                })
+                .execute(&mut conn)
+                .expect("Failed to map disjoint member");
+
+            person_ids.push(person.id);
+            externals.push(external_user_id);
+        }
+
+        diesel::insert_into(split_group_configs::table)
+            .values(&NewSplitGroupConfig {
+                split_group_id: group.id,
+                split_provider_id: self.provider_id,
+                external_group_id: EXTERNAL_GROUP_ID.to_string(),
+            })
+            .execute(&mut conn)
+            .expect("Failed to map disjoint group");
+        drop(conn);
+
+        // The provider group must contain them too, or the push is refused for an
+        // unrelated reason and the test would prove nothing.
+        self.stub.add_members_to_group(
+            EXTERNAL_GROUP_ID,
+            externals
+                .iter()
+                .enumerate()
+                .map(|(index, id)| ExternalGroupMember {
+                    external_user_id: id.clone(),
+                    first_name: "Disjoint".to_string(),
+                    last_name: format!("Member{}", index + 1),
+                })
+                .collect(),
+        );
+
+        (group.id, person_ids)
+    }
+
+    /// Switch a transaction to a different group THROUGH THE REAL UPDATE PATH.
+    ///
+    /// Deliberately calls `transaction_service::update_transaction` with a
+    /// JSON-deserialised request rather than writing rows directly. An earlier version
+    /// of this helper did raw Diesel inserts and deletes, which bypassed the service
+    /// entirely, so it exercised none of the logic it was meant to test and would have
+    /// reported a fix as working when the fix was never reached.
+    async fn switch_group_via_update(
+        &self,
+        transaction_id: Uuid,
+        group_id: Uuid,
+    ) -> Result<(), master_of_coin_backend::errors::ApiError> {
+        let request: master_of_coin_backend::models::UpdateTransactionRequest =
+            serde_json::from_value(json!({ "split_group_id": group_id }))
+                .expect("Update request must deserialize");
+
+        master_of_coin_backend::services::transaction_service::update_transaction(
+            &self.pool,
+            transaction_id,
+            self.user_id,
+            request,
+        )
+        .await
+        .map(|_| ())
+    }
+
     fn remove_member(&self, person_id: Uuid) {
         let mut conn = self.pool.get().expect("Failed to get DB connection");
         diesel::delete(
@@ -611,10 +792,19 @@ async fn test_group_split_reconciles_odd_cents_in_the_pushed_expense() {
         .iter()
         .find(|user| user.external_user_id == fx.payer_external_id)
         .expect("The payer must be present");
+    // 100.03 over five ways: members take the ceiling 20.01 each (80.04) and the payer
+    // keeps 19.99, the smallest share.
     assert_eq!(
-        payer.owed_share, "20.03",
-        "The payer absorbs the spare cents; the others stay equal"
+        payer.owed_share, "19.99",
+        "The payer keeps the smallest share; the others stay equal to each other"
     );
+    for user in pushed
+        .users
+        .iter()
+        .filter(|user| user.external_user_id != fx.payer_external_id)
+    {
+        assert_eq!(user.owed_share, "20.01", "Members must be equal");
+    }
 }
 
 /// A member with no provider mapping REFUSES the push instead of silently dropping
@@ -784,47 +974,73 @@ async fn test_provider_group_may_contain_people_the_moc_group_does_not() {
     );
 }
 
-/// On an odd total the PAYER takes the larger share, and the members stay equal.
+/// On an odd total the PAYER takes the SMALLEST share, and the members stay equal.
 ///
-/// The worked case: EUR 618.79 split five ways is 123.758 each. The four members each
-/// get floor(61879/5) = 123.75, summing to 495.00, and the payer's derived share is
-/// 618.79 - 495.00 = **123.79**. So the payer absorbs all four spare cents and pays
-/// MORE than anyone else.
+/// The rule: the person who logs the transaction pays the least. Worked case, EUR
+/// 618.79 split five ways, is 123.758 each. The four members each take the ceiling,
+/// 123.76, summing to 495.04, and the payer keeps 618.79 - 495.04 = **123.75**.
 ///
-/// Pinned by a test rather than left to emerge from a subtraction, because the
-/// direction is a policy choice and the opposite choice also reconciles to the total.
+/// This replaces an earlier version of this test that asserted the exact opposite and
+/// was therefore pinning the defect. Members take the ceiling rather than the spare
+/// pennies being handed out one at a time, so the four others stay equal to each other.
 #[tokio::test]
-async fn test_odd_total_gives_the_payer_the_larger_share() {
+async fn test_odd_total_gives_the_payer_the_smallest_share() {
     let shares = equal_member_shares(&dec("618.79"), 4);
 
     for share in &shares {
         assert_eq!(
             share,
-            &dec("123.75"),
-            "Every member gets the floor share, and all members are equal"
+            &dec("123.76"),
+            "Every member takes the ceiling share, and all members are equal"
         );
     }
 
     let members_total: BigDecimal = shares.iter().sum();
-    assert_eq!(members_total, dec("495.00"));
+    assert_eq!(members_total, dec("495.04"));
 
     let payer_share = dec("618.79") - &members_total;
     assert_eq!(
         payer_share,
-        dec("123.79"),
-        "The payer absorbs the remainder, so the payer pays the LARGER share"
+        dec("123.75"),
+        "The payer keeps the remainder, which is the SMALLEST share"
     );
     assert!(
-        payer_share > shares[0],
-        "The direction is the point: payer {} must exceed a member share {}",
+        payer_share < shares[0],
+        "The direction is the point: payer {} must be below a member share {}",
         payer_share,
         shares[0]
     );
     assert_eq!(
-        &payer_share - &shares[0],
-        dec("0.04"),
-        "Four members plus the payer means at most four spare cents, all on the payer"
+        &shares[0] - &payer_share,
+        dec("0.01"),
+        "And the gap is a single penny on this total"
     );
+}
+
+/// The backend generator and the frontend "Split equally" button now agree.
+///
+/// They disagreed in the first version of this feature, which is how the wrong
+/// direction survived review: each side looked right on its own. `equalSplits`
+/// (`frontend/src/features/transactions/lib/ledger.ts`) keeps the floor for the payer
+/// and hands the spare pennies to the others; these are the values it produces.
+#[tokio::test]
+async fn test_generator_agrees_with_the_frontend_split_equally_button() {
+    // equalSplits(17.43, 1) -> others ["8.72"], payer 8.71.
+    let shares = equal_member_shares(&dec("17.43"), 1);
+    assert_eq!(shares, vec![dec("8.72")]);
+    assert_eq!(dec("17.43") - &shares[0], dec("8.71"));
+
+    // equalSplits(618.79, 4) -> others ["123.76" x4], payer 123.75.
+    let shares = equal_member_shares(&dec("618.79"), 4);
+    let members_total: BigDecimal = shares.iter().sum();
+    assert!(shares.iter().all(|s| s == &dec("123.76")));
+    assert_eq!(dec("618.79") - members_total, dec("123.75"));
+
+    // An exact division leaves everyone equal.
+    let shares = equal_member_shares(&dec("100.00"), 4);
+    let members_total: BigDecimal = shares.iter().sum();
+    assert!(shares.iter().all(|s| s == &dec("20.00")));
+    assert_eq!(dec("100.00") - members_total, dec("20.00"));
 }
 
 /// A group with NO provider mapping pushes normally, ungrouped.
@@ -1016,6 +1232,188 @@ async fn test_editing_a_synced_group_transaction_keeps_the_group_on_the_same_exp
         Some(expense_id),
         "The link must not move"
     );
+}
+
+/// Switching to a group that shares NO members keeps the same remote expense.
+///
+/// This is the regression the first version of this feature shipped with, and the
+/// reason the earlier test was not coverage: that test used two groups overlapping on
+/// one person, so one split row always survived carrying the sync record, and it
+/// passed for an incidental reason.
+///
+/// With DISJOINT groups every original row is deleted. Because
+/// `split_sync_records.transaction_split_id` is `ON DELETE CASCADE`, that used to
+/// destroy the only pointer to the remote expense: the expense stayed upstream still
+/// billing the old people, and the re-push created a SECOND one. Exactly the defect
+/// class the v1.0.5 collision fix exists to prevent.
+#[tokio::test]
+async fn test_switching_to_a_disjoint_group_keeps_the_same_expense() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+
+    let transaction = fx.add_group_transaction("Thai massage", "-100.00", "2026-12-01T12:00:00Z");
+    fx.service
+        .sync_transaction(transaction)
+        .await
+        .expect("Initial sync should succeed");
+    let expense_id = fx
+        .linked_expense_id(transaction)
+        .expect("Should be linked after the first sync");
+    assert_eq!(fx.stub.created_count(), 1);
+
+    // A second group with four entirely different people. No overlap at all.
+    let (other_group, other_members) = fx.add_disjoint_group(4);
+    for person in &other_members {
+        assert!(
+            !fx.person_ids.contains(person),
+            "The groups must be disjoint for this test to mean anything"
+        );
+    }
+
+    fx.switch_group_via_update(transaction, other_group)
+        .await
+        .expect("Switching to a disjoint group should succeed");
+
+    // The pointer must have survived the wholesale row replacement.
+    assert_eq!(
+        fx.linked_expense_id(transaction).as_deref(),
+        Some(expense_id.as_str()),
+        "The link to the remote expense must survive a disjoint group switch; losing \
+         it orphans the expense upstream"
+    );
+
+    fx.service
+        .sync_on_update(transaction)
+        .await
+        .expect("Re-push after the switch should succeed");
+
+    assert_eq!(
+        fx.stub.created_count(),
+        1,
+        "A group switch must UPDATE the existing expense, never create a second one"
+    );
+    assert_eq!(
+        fx.stub.updated_expense_ids(),
+        vec![expense_id.clone()],
+        "The update must target the expense this transaction already owned"
+    );
+
+    // And the expense now bills the NEW people, not the old ones.
+    let expenses = fx.stub.expenses();
+    let expense = expenses
+        .iter()
+        .find(|e| e.external_expense_id == expense_id)
+        .expect("The expense should still exist");
+    for old_external in &fx.member_external_ids {
+        assert!(
+            !expense
+                .users
+                .iter()
+                .any(|user| &user.external_user_id == old_external),
+            "The old group's members must no longer be billed on this expense"
+        );
+    }
+    assert_eq!(expense.users.len(), 5, "Four new members plus the payer");
+
+    // The new members ARE billed on it.
+    let expense_user_ids: Vec<&str> = expense
+        .users
+        .iter()
+        .map(|user| user.external_user_id.as_str())
+        .collect();
+    for person_id in &other_members {
+        let external = {
+            let mut conn = fx.pool.get().expect("Failed to get DB connection");
+            person_split_configs::table
+                .filter(person_split_configs::person_id.eq(person_id))
+                .select(person_split_configs::external_user_id)
+                .first::<String>(&mut conn)
+                .expect("New member should be mapped")
+        };
+        assert!(
+            expense_user_ids.contains(&external.as_str()),
+            "New member {} must be billed on the carried-forward expense",
+            external
+        );
+    }
+
+    // Exactly ONE expense belongs to this transaction.
+    let records = SplitSyncRecordRepository::find_by_transaction_id(&fx.pool, transaction)
+        .expect("Failed to load sync records");
+    let distinct: std::collections::HashSet<String> = records
+        .iter()
+        .filter_map(|record| record.external_expense_id.clone())
+        .collect();
+    assert_eq!(
+        distinct.len(),
+        1,
+        "The transaction must own exactly one expense after the switch, found {:?}",
+        distinct
+    );
+
+    // And the v1.0.5 predicate must still regard that expense as THIS transaction's,
+    // which is what makes carrying it forward legitimate: the guard excludes expenses
+    // claimed by ANOTHER transaction, never a transaction's own.
+    let claimed_by_others =
+        SplitSyncRecordRepository::find_expense_ids_linked_to_other_transactions(
+            &fx.pool,
+            transaction,
+            fx.provider_id,
+        )
+        .expect("Predicate should run");
+    assert!(
+        !claimed_by_others.contains(&expense_id),
+        "A transaction's own carried-forward expense must never look like another \
+         transaction's claim"
+    );
+}
+
+/// A refusal writes a Failed sync record, so blocking is visible rather than a 200
+/// and a log line.
+///
+/// The validation refuses before the provider call, which is the only place failures
+/// are normally recorded, so without explicit bookkeeping a refused push is
+/// indistinguishable from a successful one from the outside.
+#[tokio::test]
+async fn test_a_refused_group_push_records_a_failed_sync_record() {
+    let fx = setup_group_fixture(GroupFixtureOptions {
+        unmapped_members: vec![2],
+        ..Default::default()
+    });
+
+    let transaction =
+        fx.add_group_transaction("Unmapped member", "-100.00", "2026-12-01T12:00:00Z");
+    let error = fx
+        .service
+        .sync_transaction(transaction)
+        .await
+        .expect_err("The push must be refused");
+
+    let records = SplitSyncRecordRepository::find_by_transaction_id(&fx.pool, transaction)
+        .expect("Failed to load sync records");
+
+    assert!(
+        !records.is_empty(),
+        "A refusal must leave a sync record; otherwise it is silent"
+    );
+    assert!(
+        records.iter().all(|record| record.sync_status == "failed"),
+        "The records must be marked failed, got {:?}",
+        records.iter().map(|r| &r.sync_status).collect::<Vec<_>>()
+    );
+    let reason = records
+        .iter()
+        .find_map(|record| record.last_error.clone())
+        .expect("The reason must be recorded, not just the status");
+    assert!(
+        reason.contains("Group Member 3"),
+        "The recorded reason must name who cannot be pushed, got: {}",
+        reason
+    );
+    assert!(
+        error.to_string().contains("Group Member 3"),
+        "and the returned error should say the same thing"
+    );
+    assert_eq!(fx.stub.created_count(), 0, "Nothing may be pushed");
 }
 
 /// A re-push sends the identical date string, so an edit cannot shift the calendar day.
@@ -1675,16 +2073,17 @@ async fn test_changing_the_amount_re_derives_shares_that_sum_exactly() {
     for (_, amount) in &splits {
         assert_eq!(
             amount,
-            &dec("25.00"),
-            "Members must stay exactly equal to one another"
+            &dec("25.01"),
+            "Members take the ceiling and stay exactly equal to one another"
         );
     }
 
+    // 100.02 over four ways: members 25.01 each (75.03), payer keeps 24.99.
     let members_total: BigDecimal = splits.iter().map(|(_, amount)| amount.clone()).sum();
     assert_eq!(
         dec("100.02") - members_total,
-        dec("25.02"),
-        "The owner absorbs the spare cents and the total reconciles exactly"
+        dec("24.99"),
+        "The payer keeps the smallest share and the total reconciles exactly"
     );
 }
 
@@ -1868,6 +2267,78 @@ async fn test_deleting_a_group_keeps_the_transaction_and_its_splits() {
         stored_splits(&ctx.pool, transaction_id),
         splits_before,
         "Deleting a group must never touch the ledger"
+    );
+}
+
+/// A duplicate group name is a 409, not a 500.
+///
+/// Pins a claim a code comment used to make while being false: it said `ApiError::from`
+/// mapped a unique violation to a conflict, and no such mapping existed, so a second
+/// group with the same name returned "An internal database error occurred". Where a
+/// comment states a behaviour, a test has to hold it.
+#[tokio::test]
+async fn test_duplicate_group_name_is_a_conflict_not_a_server_error() {
+    let ctx = setup_api_group_ctx("dupname").await;
+
+    let response = post_authenticated(
+        &ctx.server,
+        "/api/v1/split-groups",
+        &ctx.token,
+        &json!({"name": "Group A"}),
+    )
+    .await;
+
+    assert_eq!(
+        response.status_code().as_u16(),
+        409,
+        "A duplicate name is the caller asking for something that exists, not a server \
+         fault. Body: {:?}",
+        response.text()
+    );
+
+    // Renaming onto another group's name is the same situation.
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/split-groups/{}", ctx.group_b),
+        &ctx.token,
+        &json!({"name": "Group A"}),
+    )
+    .await;
+    assert_eq!(
+        response.status_code().as_u16(),
+        409,
+        "Renaming onto an existing name must also conflict. Body: {:?}",
+        response.text()
+    );
+
+    // The same name under a DIFFERENT user is fine: uniqueness is per user.
+    //
+    // Uses a fresh name rather than "Group A", because every context's fixture already
+    // creates "Group A" for its own user, so reusing it would collide on the second
+    // user's OWN group and prove nothing about scoping.
+    let shared_name = format!("Shared {}", Uuid::new_v4());
+    let response = post_authenticated(
+        &ctx.server,
+        "/api/v1/split-groups",
+        &ctx.token,
+        &json!({"name": shared_name}),
+    )
+    .await;
+    assert_status(&response, 201);
+
+    let other = setup_api_group_ctx("dupname2").await;
+    let response = post_authenticated(
+        &other.server,
+        "/api/v1/split-groups",
+        &other.token,
+        &json!({"name": shared_name}),
+    )
+    .await;
+    assert_eq!(
+        response.status_code().as_u16(),
+        201,
+        "Uniqueness is scoped to the user, so another user may reuse the name. Body: {:?}",
+        response.text()
     );
 }
 

@@ -11,8 +11,10 @@ use crate::{
 /// Create a split group.
 ///
 /// `UNIQUE (user_id, name)` means a duplicate name surfaces as a Diesel unique
-/// violation, which `ApiError::from` maps to a 409, rather than silently creating a
-/// second group the owner cannot tell apart in the picker.
+/// violation rather than silently creating a second group the owner cannot tell apart
+/// in the picker. That becomes a 409 via the `UniqueViolation` arm in
+/// `ApiError::into_response`, which is pinned by
+/// `test_duplicate_group_name_is_a_conflict_not_a_server_error`.
 pub async fn create_group(pool: &DbPool, new_group: NewSplitGroup) -> Result<SplitGroup, ApiError> {
     let mut conn = pool.get().map_err(|e| {
         tracing::error!("Failed to get DB connection: {}", e);

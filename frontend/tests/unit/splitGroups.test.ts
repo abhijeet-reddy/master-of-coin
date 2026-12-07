@@ -15,6 +15,7 @@ import {
   wouldBlockSync,
 } from '@/features/split-groups/lib/splitGroupModel';
 import { planSubmit, txFormDefaults, TxFormMode } from '@/features/transactions/forms/transactionForm';
+import { equalGroupShares, equalSplits } from '@/features/transactions/lib/ledger';
 
 function group(overrides: Partial<SplitGroup> = {}): SplitGroup {
   return {
@@ -134,6 +135,38 @@ describe('splitGroupModel', () => {
       { value: '1', label: 'Alps', hint: '1 members' },
       { value: '2', label: 'Zurich', hint: '0 members' },
     ]);
+  });
+});
+
+describe('equalGroupShares', () => {
+  it('keeps members equal and leaves the payer the smallest share', () => {
+    // 618.79 over five ways: members take the ceiling 123.76, payer keeps 123.75.
+    const shares = equalGroupShares(618.79, 4);
+    expect(shares).toEqual(['123.76', '123.76', '123.76', '123.76']);
+    const payer = Math.round(618.79 * 100) - shares.reduce((a, b) => a + Math.round(Number(b) * 100), 0);
+    expect(payer / 100).toBe(123.75);
+  });
+
+  it('matches the backend rather than equalSplits, which leaves members a penny apart', () => {
+    // equalSplits hands the spare pennies out one at a time.
+    expect(equalSplits(100.01, 4)).toEqual(['20.01', '20.00', '20.00', '20.00']);
+    // equalGroupShares keeps the others identical.
+    expect(equalGroupShares(100.01, 4)).toEqual(['20.01', '20.01', '20.01', '20.01']);
+  });
+
+  it('is exact when the division comes out even', () => {
+    expect(equalGroupShares(100, 4)).toEqual(['20.00', '20.00', '20.00', '20.00']);
+  });
+
+  it('never charges the members more than the whole bill', () => {
+    for (let people = 1; people <= 8; people++) {
+      for (let cents = 0; cents <= 400; cents++) {
+        const total = cents / 100;
+        const shares = equalGroupShares(total, people);
+        const membersTotal = shares.reduce((a, b) => a + Math.round(Number(b) * 100), 0);
+        expect(membersTotal).toBeLessThanOrEqual(cents);
+      }
+    }
   });
 });
 

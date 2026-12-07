@@ -254,8 +254,14 @@ impl SplitSyncService {
     /// Everything else is an error rather than a degraded push, because the push is
     /// fire-and-forget: `handlers/transactions.rs` only logs a sync failure, so a
     /// "warn and carry on" here would be indistinguishable from silence while the
-    /// money landed on the wrong person. Refusing leaves the sync record `Failed`
-    /// with the reason attached, which is visible and retryable.
+    /// money landed on the wrong person.
+    ///
+    /// This function itself only returns the error. Recording it is the CALLER's job:
+    /// both call sites write a `Failed` sync record carrying the reason before
+    /// propagating, because the normal failure bookkeeping lives in the error arm of
+    /// `create_expense`/`update_expense` and a refusal never reaches that arm. Without
+    /// that, a refusal would be a 201/200 with nothing but a log line, which is
+    /// exactly the silence this validation exists to replace.
     async fn resolve_group_id_for_push(
         &self,
         transaction: &Transaction,
@@ -508,7 +514,11 @@ impl SplitSyncService {
 
         // Resolve and validate the split group BEFORE building the payload, so a
         // group that cannot be honoured never reaches the provider.
-        let group_id = self
+        //
+        // A refusal is recorded as a Failed sync record first. It never reaches the
+        // error arm below, which is where failures are normally written, so without
+        // this the caller would get a 201 and the only trace would be a log line.
+        let group_id = match self
             .resolve_group_id_for_push(
                 transaction,
                 provider_id,
@@ -516,7 +526,23 @@ impl SplitSyncService {
                 &credentials,
                 &payer_external_id,
             )
-            .await?;
+            .await
+        {
+            Ok(group_id) => group_id,
+            Err(e) => {
+                for (split, _) in &splits {
+                    self.upsert_sync_record(
+                        split.id,
+                        provider_id,
+                        None,
+                        SyncStatus::Failed,
+                        Some(e.to_string()),
+                        retry_count,
+                    );
+                }
+                return Err(e);
+            }
+        };
 
         // Create expense request
         let request = CreateExternalExpense {
@@ -695,7 +721,7 @@ impl SplitSyncService {
         // at all, and SplitPro's `update_expense` sent `groupId: null` unconditionally,
         // so a grouped expense was moved OUT of its group by any edit. The update
         // handler re-pushes on every PUT, so that was one request away.
-        let group_id = self
+        let group_id = match self
             .resolve_group_id_for_push(
                 transaction,
                 provider_id,
@@ -703,7 +729,23 @@ impl SplitSyncService {
                 &credentials,
                 &payer_external_id,
             )
-            .await?;
+            .await
+        {
+            Ok(group_id) => group_id,
+            Err(e) => {
+                for (split, _) in &splits {
+                    self.upsert_sync_record(
+                        split.id,
+                        provider_id,
+                        Some(external_expense_id.clone()),
+                        SyncStatus::Failed,
+                        Some(e.to_string()),
+                        0,
+                    );
+                }
+                return Err(e);
+            }
+        };
 
         // Create update request
         let request = UpdateExternalExpense {

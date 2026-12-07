@@ -79,19 +79,52 @@ the existing frontend `equalSplits(total, people)`, which divides by `people + 1
 ⇒ A MOC group stores only `people` rows. The owner is never a member row. The mapped
 provider group must contain the owner's own external id, which is validated.
 
-### 4. The brief's odd-cent rule is the opposite of the shipped frontend rule
+### 4. The odd-cent rule, as finally decided (it changed mid-build)
 
-The brief: *"odd cents reconcile exactly (smaller share to the others)"*. The shipped
-`equalSplits` gives the remainder cents to the **others** (`rest` is distributed one per
-returned row, which are the other people), so today the others get the **larger** share.
+**Current rule: the person who logs the transaction pays the LEAST.** Members take the
+ceiling of the per-head share and the payer keeps the remainder.
 
-Changing `equalSplits` would alter free-form splitting, which must not regress. So:
+This is the second rule. The first version of this feature implemented the opposite
+(payer absorbs the remainder, so the payer paid the most) and pinned it with three
+tests, on the basis of a stated rule that the remainder "falls on him". The owner then
+clarified: *"let's make the person who logs get the least spend. that should be a
+simple rulle"*. So the generator was inverted and every test that asserted the old
+direction was inverted with it.
 
-⇒ The **backend group generator** follows the brief — every member gets
-`floor(total_cents / n)`, and the payer absorbs the `0..n-1` remainder cents. Others are
-exactly equal to each other, the payer's share is the largest, and the sum is exact.
-The frontend "Split equally" button is untouched. **This is a deliberate divergence
-between the two paths and is called out in the PR.**
+Consequence worth recording: `equalSplits` in `frontend/src/features/transactions/lib/ledger.ts`
+was **right all along**, and its doc comment ("so the user never pays more than an
+equal share", phrased as if that were merely a side effect) turned out to describe the
+owner's actual preference. The backend was the outlier.
+
+Two deliberate differences from `equalSplits` remain:
+
+- **Members stay exactly equal to each other.** `equalSplits` distributes spare pennies
+  one at a time, so the others end up a penny apart. Unequal shares among the others
+  are harder to explain than a marginally lighter payer. `equalGroupShares` was added
+  to the frontend so the picker seeds the same division the server derives, because
+  seeded amounts are sent explicitly and stored as-is.
+- **The ceiling is used only when it fits.** A bare `ceil` overdraws on small totals:
+  1 cent across 8 members would charge them 8 cents against a 1 cent bill and leave the
+  payer at **minus 7 cents**. Measured, not assumed, over totals 0.00 to 4.00 at 1 to 8
+  members: 84 such cases. So the floor is used when the ceiling would exceed the total.
+
+That fallback has one honest consequence: in that band the payer can be a penny or two
+heavier, because you cannot give nine people a penny each out of one penny while
+keeping them equal. The boundary is measured and small, and the sweep asserts it as a
+bound rather than exempting it silently:
+
+| members | payer can exceed a member only up to |
+| --- | --- |
+| 2 | 0.01 |
+| 4 | **0.11** |
+| 6 | 0.29 |
+| 8 | 0.55 |
+
+A separate sub-cent consideration: `CreateTransactionRequest.amount` is a bare `f64`
+with no decimal-place validation, so a request can carry 1.00999 even though the column
+is `DECIMAL(19,2)`. The scaling truncates, so that tail falls to the payer. That is the
+safe direction: the alternative bills the others for precision the ledger will not
+store.
 
 ### 5. There is no Chakra UI in this repo
 

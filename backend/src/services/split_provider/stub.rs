@@ -20,7 +20,7 @@ use serde_json::Value;
 use super::SplitProvider;
 use super::types::{
     CreateExternalExpense, ExternalExpenseDetail, ExternalExpenseResult, ExternalExpenseUser,
-    ExternalGroup, SplitProviderError, UpdateExternalExpense,
+    ExternalGroup, ExternalGroupMember, SplitProviderError, UpdateExternalExpense,
 };
 use crate::types::SplitProviderType;
 
@@ -71,6 +71,21 @@ impl StubSplitProvider {
         let mut state = self.lock();
         state.groups_supported = true;
         state.groups.push(group);
+    }
+
+    /// Add members to a group that has already been seeded.
+    ///
+    /// Lets a test grow the provider-side group after the fact, so a second MOC group
+    /// mapped onto the same provider group can be made to validate.
+    pub fn add_members_to_group(&self, external_group_id: &str, members: Vec<ExternalGroupMember>) {
+        let mut state = self.lock();
+        if let Some(group) = state
+            .groups
+            .iter_mut()
+            .find(|group| group.external_group_id == external_group_id)
+        {
+            group.members.extend(members);
+        }
     }
 
     /// Make `get_groups` succeed while returning no groups.

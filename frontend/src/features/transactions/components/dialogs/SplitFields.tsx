@@ -15,7 +15,7 @@ import {
 import type { TxFormValues } from '../../forms/transactionForm';
 import { usePeople } from '../../hooks/useTxQueries';
 import { groupOptions, useSplitGroups, wouldBlockSync } from '@/features/split-groups';
-import { equalSplits, round2 } from '../../lib/ledger';
+import { equalGroupShares, equalSplits, round2 } from '../../lib/ledger';
 import { personOptions } from '../../lib/options';
 import { FormAlert } from '../FormAlert';
 import styles from './Dialogs.module.css';
@@ -61,7 +61,9 @@ export function SplitFields({ currency }: { currency: string }) {
     if (!id) return;
     const group = groups.data?.find((g) => g.id === id);
     if (!group) return;
-    const shares = equalSplits(total, group.members.length);
+    // equalGroupShares, not equalSplits: a group split must match what the server
+    // derives, and equalSplits leaves the others a penny apart.
+    const shares = equalGroupShares(total, group.members.length);
     replace(
       group.members.map((m, i) => ({ person_id: m.person_id, amount: shares[i] ?? '' }))
     );

@@ -5,6 +5,7 @@ use std::str::FromStr;
 use uuid::Uuid;
 use validator::Validate;
 
+use crate::repositories::split_sync_record::SplitSyncRecordRepository;
 use crate::{
     DbPool,
     config::Config,
@@ -50,8 +51,10 @@ fn get_retention_days() -> i64 {
 /// transaction direction.
 /// Verify a split group belongs to `user_id` and return its member person ids.
 ///
-/// Ordered by `created_at` so a derived split is deterministic rather than
-/// dependent on row order.
+/// Ordered by `created_at` for stability. Note that `set_members` inserts every row in
+/// one statement, so members routinely share a `created_at` and the order within a
+/// group is not actually guaranteed. That is harmless while every derived share is
+/// equal; it would matter the moment shares stop being equal (per-member weights).
 async fn resolve_group_members(
     pool: &DbPool,
     user_id: Uuid,
@@ -74,21 +77,58 @@ async fn resolve_group_members(
     Ok(members.into_iter().map(|m| m.person_id).collect())
 }
 
+/// Equal shares for the `member_count` other people in a split group.
+///
+/// The split is by `member_count + 1`, because the owner is an implicit member of
+/// every group and pays their own share too. A group whose Splitwise counterpart has
+/// five members holds four member rows here, and this returns four shares of a fifth
+/// each; the owner's fifth is the remainder MOC derives at push time
+/// (`|transaction.amount| - sum(splits)`) and never stores.
+///
+/// **Rounding: the person who logs the transaction pays the LEAST.** Members take the
+/// ceiling of the per-head share and the payer takes what is left, so on any total
+/// that does not divide evenly the payer's share is the smallest. Members stay exactly
+/// equal to each other; the spare pennies are NOT handed out one at a time, because
+/// unequal shares among the others are harder to explain than a slightly lighter payer.
+///
+/// This matches the frontend's "Split equally" button, which already worked this way.
+///
+/// One unavoidable exception, measured rather than assumed: when the total is tiny
+/// relative to the group, the ceiling share would add up to more than the whole bill.
+/// A bare `ceil` overdraws there (1 cent across 8 members would charge them 8 cents
+/// and leave the payer MINUS 7), so the ceiling is used only when it fits and the
+/// floor is used otherwise. In that band the payer can end up paying a penny or two
+/// more than a member. The boundary is small: at most 0.11 for a four-member group,
+/// 0.55 for eight. Above it the payer is never heavier.
+///
+/// `total` is treated as a magnitude: the sign is applied by the caller according to
+/// transaction direction.
 pub fn equal_member_shares(total: &BigDecimal, member_count: usize) -> Vec<BigDecimal> {
     if member_count == 0 {
         return Vec::new();
     }
 
-    let ways = member_count as i64 + 1;
+    let members = member_count as i64;
+    let ways = members + 1;
     let hundred = BigDecimal::from(100);
 
     // Work in integer cents so the division is exact and the remainder is explicit.
-    // `with_scale(0)` truncates toward zero, which is what we want after scaling by
-    // 100: a stored amount has at most 2 decimal places.
+    // `with_scale(0)` truncates toward zero. Note the create path accepts `amount` as
+    // a bare `f64` with no decimal-place validation, so a request can carry more than
+    // two places even though the column is DECIMAL(19,2); truncating here means the
+    // sub-cent tail falls to the payer rather than being invented into a member share.
     let total_cents = (total.abs() * &hundred).with_scale(0);
     let total_cents: i64 = total_cents.to_string().parse().unwrap_or(0);
 
-    let each_cents = total_cents / ways;
+    // Members take the ceiling so the payer keeps the smallest share...
+    let ceil_each = total_cents / ways + i64::from(total_cents % ways > 0);
+    // ...unless that would charge the members more than the whole bill, which happens
+    // for tiny totals and would otherwise drive the payer's share negative.
+    let each_cents = if members * ceil_each <= total_cents {
+        ceil_each
+    } else {
+        total_cents / ways
+    };
 
     (0..member_count)
         .map(|_| BigDecimal::from(each_cents) / &hundred)
@@ -594,6 +634,22 @@ pub async fn update_transaction(
         user_id
     );
 
+    // Did the amount actually MOVE? `request.amount.is_some()` only says the caller
+    // mentioned it, and a PUT restating the current amount must not re-derive.
+    let amount_changed = updated.amount != result.transaction.amount;
+
+    // Were the existing rows produced by derivation, or set by hand? Compare them to
+    // what derivation would have produced for the OLD amount and the people actually
+    // on the rows. If they match, re-deriving replaces like with like; if they do
+    // not, the owner has tuned them and they must survive.
+    let shares_were_derived = {
+        let expected = equal_member_shares(&result.transaction.amount, existing_split_rows.len());
+        existing_split_rows.len() == expected.len()
+            && existing_split_rows
+                .iter()
+                .all(|row| expected.iter().any(|share| &row.amount.abs() == share))
+    };
+
     // Work out the split rows to write, as (person, absolute share) pairs.
     //
     // Explicit `splits` win. Otherwise a group derives them, but ONLY when there is a
@@ -627,14 +683,32 @@ pub async fn update_transaction(
             Some(pairs)
         }
         None => match &effective_members {
-            Some(members) if group_changed || request.amount.is_some() => {
-                let shares = equal_member_shares(&updated.amount, members.len());
-                Some(members.iter().copied().zip(shares).collect())
+            // Re-derive only when a DERIVATION INPUT actually changed, and only when
+            // the rows we would overwrite were themselves derived.
+            //
+            // `group_changed || request.amount.is_some()` was too broad on both
+            // counts. A PUT that merely restates the current amount is not a change,
+            // and a PUT that changes the amount must not silently replace shares the
+            // owner set by hand: they asked to change the amount, not the division.
+            Some(members) if group_changed || amount_changed => {
+                if group_changed || shares_were_derived {
+                    let shares = equal_member_shares(&updated.amount, members.len());
+                    Some(members.iter().copied().zip(shares).collect())
+                } else {
+                    // Hand-set shares on a group transaction survive an amount
+                    // change. They will no longer sum to the new total, which is the
+                    // owner's business and is already how free-form splits behave.
+                    None
+                }
             }
             _ => None,
         },
     };
 
+    // If this edit would leave NO split rows while the transaction still owns a remote
+    // expense, there is nowhere to re-anchor the pointer to, and proceeding would
+    // orphan the expense. Refuse instead of losing it silently. A group with no
+    // members producing a group split is meaningless anyway.
     // Handle splits if provided (upsert strategy: preserves split IDs for sync records)
     let splits = if let Some(split_pairs) = split_pairs {
         // Build person_id → existing split lookup
@@ -702,11 +776,129 @@ pub async fn update_transaction(
             }
         }
 
-        // DELETE splits for persons no longer in the list
-        for (person_id, existing_split) in &existing_map {
-            if !incoming_person_ids.contains(person_id) {
-                repositories::transaction::delete_split_by_id(pool, existing_split.id).await?;
+        // ---- Carry the remote expense forward across a membership change --------
+        //
+        // HARD RULE: a split row that owns a sync record is never implicitly deleted.
+        // `split_sync_records.transaction_split_id` is `ON DELETE CASCADE`, so dropping
+        // such a row destroys the only pointer MOC has to the remote expense. If every
+        // row carrying a pointer goes in one edit, the expense is orphaned upstream:
+        // it keeps billing the old people, and the re-push finds no link and creates a
+        // SECOND expense. That is the defect class the v1.0.5 collision fix exists to
+        // prevent, and switching a transaction to a group sharing no members walks
+        // straight into it.
+        //
+        // Semantically this is the SAME expense; only who shares it changed. So the
+        // pointer is re-anchored onto a surviving row and the re-push adjusts the
+        // remote user list via `update_expense`. One expense, no orphan.
+        //
+        // Ordering matters: the pointer is attached to its new row BEFORE the old rows
+        // are deleted, so at no instant does the transaction have no pointer.
+        let doomed: Vec<_> = existing_map
+            .iter()
+            .filter(|(person_id, _)| !incoming_person_ids.contains(person_id))
+            .map(|(_, split)| split.clone())
+            .collect();
+
+        // What do the outgoing rows point at, per provider?
+        let mut outgoing: HashMap<Uuid, HashSet<String>> = HashMap::new();
+        let mut template: HashMap<Uuid, crate::models::split_sync_record::SplitSyncRecord> =
+            HashMap::new();
+        for split in &doomed {
+            for record in SplitSyncRecordRepository::find_by_split_id(pool, split.id)? {
+                if let Some(expense_id) = record.external_expense_id.clone() {
+                    outgoing
+                        .entry(record.split_provider_id)
+                        .or_default()
+                        .insert(expense_id);
+                    template.insert(record.split_provider_id, record);
+                }
             }
+        }
+
+        // Refuse ONLY where carrying forward is genuinely ambiguous: the outgoing rows
+        // for one provider point at more than one distinct expense, so there is no
+        // single answer to which expense this transaction still owns. Everything else
+        // must just work, because switching a group is an ordinary thing to do.
+        for (provider_id, expense_ids) in &outgoing {
+            if expense_ids.len() > 1 {
+                let mut ids: Vec<&str> = expense_ids.iter().map(|id| id.as_str()).collect();
+                ids.sort_unstable();
+                return Err(ApiError::Validation(format!(
+                    "This transaction's splits point at more than one expense on the same \
+                     provider ({}), so the group cannot be changed without saying which \
+                     expense should survive. Send `splits` explicitly, or unlink the \
+                     extra expense first. (provider {})",
+                    ids.join(", "),
+                    provider_id
+                )));
+            }
+        }
+
+        if !outgoing.is_empty() && result_splits.is_empty() {
+            return Err(ApiError::Validation(
+                "This transaction is linked to an expense on a split provider, so its \
+                 splits cannot all be removed by this edit: there would be nothing left \
+                 holding the link and the expense would be orphaned. Clear the split \
+                 group first, or delete the transaction."
+                    .to_string(),
+            ));
+        }
+
+        // Attach each surviving pointer to a row that will still exist.
+        for (provider_id, expense_ids) in outgoing {
+            let already_held = {
+                let mut held = false;
+                for split in &result_splits {
+                    if SplitSyncRecordRepository::find_by_split_and_provider(
+                        pool,
+                        split.id,
+                        provider_id,
+                    )?
+                    .is_some()
+                    {
+                        held = true;
+                        break;
+                    }
+                }
+                held
+            };
+            if already_held {
+                continue;
+            }
+
+            let Some(anchor) = result_splits.first() else {
+                continue;
+            };
+            let Some(source) = template.get(&provider_id) else {
+                continue;
+            };
+            let expense_id = expense_ids.into_iter().next();
+
+            tracing::info!(
+                "Carrying expense {:?} forward onto split {} so transaction {} keeps its \
+                 remote expense across a membership change",
+                expense_id,
+                anchor.id,
+                transaction_id
+            );
+            SplitSyncRecordRepository::create(
+                pool,
+                crate::models::split_sync_record::NewSplitSyncRecord {
+                    transaction_split_id: anchor.id,
+                    split_provider_id: provider_id,
+                    external_expense_id: expense_id,
+                    sync_status: source.sync_status.clone(),
+                    last_sync_at: source.last_sync_at,
+                    last_error: source.last_error.clone(),
+                    retry_count: source.retry_count,
+                },
+            )?;
+        }
+
+        // Only now are the outgoing rows removed. Their pointers already live on a
+        // surviving row, so the cascade cannot lose anything.
+        for split in &doomed {
+            repositories::transaction::delete_split_by_id(pool, split.id).await?;
         }
 
         if result_splits.is_empty() {

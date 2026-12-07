@@ -128,6 +128,28 @@ export function equalSplits(total: number, people: number): string[] {
   });
 }
 
+/**
+ * Equal shares for the `people` others in a saved split group, mirroring the backend.
+ *
+ * Distinct from `equalSplits` on purpose. That function hands the spare pennies out
+ * one at a time, so the others end up a penny apart; this one gives every member the
+ * same ceiling share and lets the payer keep the remainder. Both leave the payer no
+ * worse off than anyone else, but a group split has to match what the server derives,
+ * because the seeded amounts are sent explicitly and stored as-is.
+ *
+ * The ceiling is used only when it fits: for a total tiny relative to the group it
+ * would add up to more than the whole bill, so the floor is used instead.
+ */
+export function equalGroupShares(total: number, people: number): string[] {
+  if (people <= 0) return [];
+  if (!(total > 0)) return Array.from({ length: people }, () => '0.00');
+  const cents = Math.round(total * 100);
+  const ways = people + 1;
+  const ceilEach = Math.ceil(cents / ways);
+  const each = people * ceilEach <= cents ? ceilEach : Math.floor(cents / ways);
+  return Array.from({ length: people }, () => (each / 100).toFixed(2));
+}
+
 /** Difference between the two legs of a transfer; null when they match to the cent. */
 export function transferDelta(own: string, linked: string): number | null {
   const d = round2(Math.abs(toNumber(own)) - Math.abs(toNumber(linked)));

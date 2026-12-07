@@ -1,0 +1,73 @@
+// Split group types
+//
+// A split group is a named set of people a transaction can be split by, mapped onto
+// a group that already exists on a split provider so the pushed expense lands there
+// rather than in the provider's ungrouped bucket.
+
+import type { SplitProviderType } from './splitIntegration';
+
+/** One member of a split group. */
+export interface SplitGroupMember {
+  person_id: string;
+  person_name: string;
+  /**
+   * Whether this person can actually be pushed to the group's mapped provider.
+   *
+   * `false` means a sync involving this group will be REFUSED by the backend, so the
+   * UI warns before the group is picked rather than after the sync fails.
+   */
+  has_provider_mapping: boolean;
+}
+
+/** The group's mapping onto a provider group. */
+export interface SplitGroupConfigInfo {
+  split_provider_id: string;
+  provider_type: SplitProviderType;
+  external_group_id: string;
+}
+
+export interface SplitGroup {
+  id: string;
+  user_id: string;
+  name: string;
+  members: SplitGroupMember[];
+  /**
+   * How many ways an equal split divides: members PLUS the owner.
+   *
+   * Sent by the server so the UI never re-derives the "+1" and gets it wrong. A group
+   * of four members splits five ways, because the owner pays a share too.
+   */
+  split_ways: number;
+  config?: SplitGroupConfigInfo;
+  transaction_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** A group as it exists on the provider, offered so a mapping can be picked. */
+export interface ProviderGroup {
+  external_group_id: string;
+  name: string;
+  members: ProviderGroupMember[];
+}
+
+export interface ProviderGroupMember {
+  external_user_id: string;
+  full_name: string;
+}
+
+/** PUT /split-groups/:id/config */
+export interface SetSplitGroupConfigRequest {
+  split_provider_id: string;
+  external_group_id: string;
+}
+
+export interface SplitGroupConfig {
+  id: string;
+  split_group_id: string;
+  split_provider_id: string;
+  provider_type: SplitProviderType;
+  external_group_id: string;
+  created_at: string;
+  updated_at: string;
+}

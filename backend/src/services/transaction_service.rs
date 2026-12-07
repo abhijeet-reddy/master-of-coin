@@ -32,6 +32,69 @@ fn get_retention_days() -> i64 {
         .unwrap_or(30)
 }
 
+/// Equal shares for the `member_count` other people in a split group.
+///
+/// The split is by `member_count + 1`, because the owner is an implicit member of
+/// every group and pays their own share too. A group whose Splitwise counterpart has
+/// five members holds four member rows here, and this returns four shares of a fifth
+/// each; the owner's fifth is the remainder MOC derives at push time
+/// (`|transaction.amount| - sum(splits)`) and never stores.
+///
+/// Rounding: every member gets `floor(total_cents / n)` and **the owner absorbs the
+/// remainder**, so the members are exactly equal to each other and the shares sum to
+/// `total` to the cent. This is the opposite of the frontend's `equalSplits`
+/// (`lib/ledger.ts`), which hands the spare cents to the others; that function serves
+/// free-form splitting and is deliberately left alone.
+///
+/// `total` is treated as a magnitude: the sign is applied by the caller according to
+/// transaction direction.
+/// Verify a split group belongs to `user_id` and return its member person ids.
+///
+/// Ordered by `created_at` so a derived split is deterministic rather than
+/// dependent on row order.
+async fn resolve_group_members(
+    pool: &DbPool,
+    user_id: Uuid,
+    group_id: Uuid,
+) -> Result<Vec<Uuid>, ApiError> {
+    let group = repositories::split_group::find_by_id(pool, group_id).await?;
+    if group.user_id != user_id {
+        tracing::warn!(
+            "User {} attempted to use split group {} owned by {}",
+            user_id,
+            group_id,
+            group.user_id
+        );
+        return Err(ApiError::Forbidden(
+            "Split group does not belong to user".to_string(),
+        ));
+    }
+
+    let members = repositories::split_group::list_members(pool, group_id).await?;
+    Ok(members.into_iter().map(|m| m.person_id).collect())
+}
+
+pub fn equal_member_shares(total: &BigDecimal, member_count: usize) -> Vec<BigDecimal> {
+    if member_count == 0 {
+        return Vec::new();
+    }
+
+    let ways = member_count as i64 + 1;
+    let hundred = BigDecimal::from(100);
+
+    // Work in integer cents so the division is exact and the remainder is explicit.
+    // `with_scale(0)` truncates toward zero, which is what we want after scaling by
+    // 100: a stored amount has at most 2 decimal places.
+    let total_cents = (total.abs() * &hundred).with_scale(0);
+    let total_cents: i64 = total_cents.to_string().parse().unwrap_or(0);
+
+    let each_cents = total_cents / ways;
+
+    (0..member_count)
+        .map(|_| BigDecimal::from(each_cents) / &hundred)
+        .collect()
+}
+
 /// Create a new transaction with optional splits
 pub async fn create_transaction(
     pool: &DbPool,
@@ -80,6 +143,13 @@ pub async fn create_transaction(
         }
     }
 
+    // If a split group was given, verify it belongs to the user and read its
+    // membership now: a bad group id must fail before anything is written.
+    let group_member_ids = match request.split_group_id {
+        Some(group_id) => Some(resolve_group_members(pool, user_id, group_id).await?),
+        None => None,
+    };
+
     // Create transaction
     // Determine if this is an income transaction (for split sign logic later)
     let is_income = amount > BigDecimal::from(0);
@@ -89,9 +159,10 @@ pub async fn create_transaction(
         account_id: request.account_id,
         category_id: request.category_id,
         title: request.title.clone(),
-        amount,
+        amount: amount.clone(),
         date: request.date,
         notes: request.notes.clone(),
+        split_group_id: request.split_group_id,
     };
 
     let transaction =
@@ -103,29 +174,50 @@ pub async fn create_transaction(
         user_id
     );
 
-    // Handle splits if provided
-    let splits = if let Some(split_inputs) = request.splits {
+    // Work out the split rows to write, as (person, absolute share) pairs.
+    //
+    // Explicit `splits` always win, which is what keeps a group split EDITABLE: the
+    // group decides who is in and seeds the amounts, it does not override what the
+    // caller asked for. Only when `splits` is omitted does the group derive them.
+    let split_pairs: Option<Vec<(Uuid, BigDecimal)>> = match (request.splits, &group_member_ids) {
+        (Some(split_inputs), _) => {
+            let mut pairs = Vec::with_capacity(split_inputs.len());
+            for split_input in split_inputs {
+                let split_amount =
+                    BigDecimal::from_str(&split_input.amount.to_string()).map_err(|e| {
+                        tracing::error!("Failed to convert split amount: {}", e);
+                        ApiError::Validation("Invalid split amount".to_string())
+                    })?;
+                pairs.push((split_input.person_id, split_amount));
+            }
+            Some(pairs)
+        }
+        (None, Some(member_ids)) => {
+            // Equal shares by the group's size PLUS the owner. A zero-member group
+            // yields no rows rather than an error: the label is still meaningful and
+            // the owner may be about to add members.
+            let shares = equal_member_shares(&amount, member_ids.len());
+            Some(member_ids.iter().copied().zip(shares).collect())
+        }
+        (None, None) => None,
+    };
+
+    let splits = if let Some(split_pairs) = split_pairs {
         let mut created_splits = Vec::new();
-        for split_input in split_inputs {
+        for (person_id, split_amount) in split_pairs {
             // Verify person ownership
-            let person = repositories::person::find_by_id(pool, split_input.person_id).await?;
+            let person = repositories::person::find_by_id(pool, person_id).await?;
             if person.user_id != user_id {
                 tracing::warn!(
                     "User {} attempted to split with person {} owned by {}",
                     user_id,
-                    split_input.person_id,
+                    person_id,
                     person.user_id
                 );
                 return Err(ApiError::Unauthorized(
                     "Person does not belong to user".to_string(),
                 ));
             }
-
-            let split_amount =
-                BigDecimal::from_str(&split_input.amount.to_string()).map_err(|e| {
-                    tracing::error!("Failed to convert split amount: {}", e);
-                    ApiError::Validation("Invalid split amount".to_string())
-                })?;
 
             // Sign the split amount based on transaction direction:
             // - Expense (amount < 0): positive split → they owe you (you paid for them)
@@ -138,7 +230,7 @@ pub async fn create_transaction(
 
             let new_split = NewTransactionSplit {
                 transaction_id: transaction.id,
-                person_id: split_input.person_id,
+                person_id,
                 amount: signed_split_amount,
                 sync_skipped: request.skip_split_sync,
             };
@@ -390,6 +482,82 @@ pub async fn update_transaction(
         }
     }
 
+    // ---- Split group resolution -------------------------------------------
+    //
+    // `request.split_group_id` is a double-Option: None = leave alone,
+    // Some(None) = clear, Some(Some(id)) = set. Work out what the transaction will
+    // end up with, and whether that is a change, BEFORE writing anything.
+    let effective_group = match request.split_group_id {
+        Some(incoming) => incoming,
+        None => result.transaction.split_group_id,
+    };
+    let group_changed =
+        request.split_group_id.is_some() && effective_group != result.transaction.split_group_id;
+
+    // Verify ownership and read membership for whatever group we end up with. A bad
+    // or foreign group id must fail before the update, not after.
+    let effective_members = match effective_group {
+        Some(group_id) => Some(resolve_group_members(pool, user_id, group_id).await?),
+        None => None,
+    };
+
+    let existing_split_rows =
+        repositories::transaction::list_splits_for_transaction(pool, transaction_id).await?;
+
+    // Assigning a group to a transaction that already has FREE-FORM splits, without
+    // saying what the splits should become, is refused rather than resolved.
+    //
+    // Both plausible resolutions are wrong: silently re-deriving would overwrite
+    // amounts the owner set by hand, and silently keeping the old rows could leave a
+    // split for someone who is not in the group, making the group label a lie. So the
+    // caller is told to be explicit. The UI always sends `splits` on edit, so this
+    // only ever surfaces to a direct API caller.
+    //
+    // The `split_group_id.is_none()` condition is what scopes this to free-form
+    // splits. Without it, switching from group A to group B would be refused too,
+    // even though those rows were themselves derived FROM group A and re-deriving
+    // them is exactly the right answer. There is no hand-set amount to protect when
+    // the transaction already belonged to a group.
+    if group_changed
+        && effective_group.is_some()
+        && request.splits.is_none()
+        && !existing_split_rows.is_empty()
+        && result.transaction.split_group_id.is_none()
+    {
+        return Err(ApiError::Validation(
+            "Transaction already has splits. Send `splits` explicitly (or an empty \
+             list) when assigning a split group, so existing shares are not \
+             overwritten silently."
+                .to_string(),
+        ));
+    }
+
+    // A split for someone outside the group would make the group label describe a
+    // split it does not match. Refuse, naming the people, rather than storing it.
+    if let (Some(members), Some(split_inputs)) = (&effective_members, &request.splits) {
+        let member_set: HashSet<Uuid> = members.iter().copied().collect();
+        let strangers: Vec<Uuid> = split_inputs
+            .iter()
+            .map(|input| input.person_id)
+            .filter(|person_id| !member_set.contains(person_id))
+            .collect();
+        if !strangers.is_empty() {
+            let mut names = Vec::with_capacity(strangers.len());
+            for person_id in &strangers {
+                let name = repositories::person::find_by_id(pool, *person_id)
+                    .await
+                    .map(|p| p.name)
+                    .unwrap_or_else(|_| person_id.to_string());
+                names.push(name);
+            }
+            return Err(ApiError::Validation(format!(
+                "These people are not members of the split group: {}. Add them to the \
+                 group, or clear the group, before splitting with them.",
+                names.join(", ")
+            )));
+        }
+    }
+
     // Convert amount if provided
     let amount = if let Some(amt) = request.amount {
         Some(BigDecimal::from_str(&amt.to_string()).map_err(|e| {
@@ -401,6 +569,11 @@ pub async fn update_transaction(
     };
 
     // Create update struct
+    //
+    // `split_group_id` is passed through as the double-Option it arrived as, so the
+    // repository can tell "leave alone" from "set to NULL". Forgetting this line is
+    // the single most likely way group support ships broken: the field would be
+    // parsed from JSON and thrown away, with no compile error and a 200 response.
     let updates = crate::models::UpdateTransaction {
         account_id: request.account_id,
         category_id: request.category_id,
@@ -408,6 +581,7 @@ pub async fn update_transaction(
         amount,
         date: request.date,
         notes: request.notes,
+        split_group_id: request.split_group_id,
     };
 
     // Update transaction
@@ -420,54 +594,78 @@ pub async fn update_transaction(
         user_id
     );
 
-    // Handle splits if provided (upsert strategy: preserves split IDs for sync records)
-    let splits = if let Some(split_inputs) = request.splits {
-        // Validate no duplicate person_ids in the request
-        let mut seen_persons = HashSet::new();
-        for input in &split_inputs {
-            if !seen_persons.insert(input.person_id) {
-                return Err(ApiError::Validation(
-                    "Duplicate person_id in splits".to_string(),
-                ));
+    // Work out the split rows to write, as (person, absolute share) pairs.
+    //
+    // Explicit `splits` win. Otherwise a group derives them, but ONLY when there is a
+    // reason to: the group was just assigned, or the amount moved and the shares have
+    // to be re-derived so they still sum exactly to the total.
+    //
+    // When the group is unchanged and the amount is unchanged, existing rows are left
+    // strictly alone. That is what makes removing a member from a group leave already
+    // synced transactions untouched: nothing re-derives them behind the owner's back.
+    let split_pairs: Option<Vec<(Uuid, BigDecimal)>> = match request.splits {
+        Some(split_inputs) => {
+            // Validate no duplicate person_ids in the request
+            let mut seen_persons = HashSet::new();
+            for input in &split_inputs {
+                if !seen_persons.insert(input.person_id) {
+                    return Err(ApiError::Validation(
+                        "Duplicate person_id in splits".to_string(),
+                    ));
+                }
             }
+
+            let mut pairs = Vec::with_capacity(split_inputs.len());
+            for input in split_inputs {
+                let split_amount =
+                    BigDecimal::from_str(&input.amount.to_string()).map_err(|e| {
+                        tracing::error!("Failed to convert split amount: {}", e);
+                        ApiError::Validation("Invalid split amount".to_string())
+                    })?;
+                pairs.push((input.person_id, split_amount));
+            }
+            Some(pairs)
         }
+        None => match &effective_members {
+            Some(members) if group_changed || request.amount.is_some() => {
+                let shares = equal_member_shares(&updated.amount, members.len());
+                Some(members.iter().copied().zip(shares).collect())
+            }
+            _ => None,
+        },
+    };
 
-        // Fetch existing splits for this transaction
-        let existing_splits =
-            repositories::transaction::list_splits_for_transaction(pool, transaction_id).await?;
-
+    // Handle splits if provided (upsert strategy: preserves split IDs for sync records)
+    let splits = if let Some(split_pairs) = split_pairs {
         // Build person_id → existing split lookup
         let existing_map: HashMap<Uuid, crate::models::transaction_split::TransactionSplit> =
-            existing_splits
+            existing_split_rows
                 .into_iter()
                 .map(|s| (s.person_id, s))
                 .collect();
 
         // Track which existing person_ids are still present in the incoming request
-        let incoming_person_ids: HashSet<Uuid> = split_inputs.iter().map(|s| s.person_id).collect();
+        let incoming_person_ids: HashSet<Uuid> = split_pairs
+            .iter()
+            .map(|(person_id, _)| *person_id)
+            .collect();
 
         let mut result_splits = Vec::new();
 
-        for split_input in split_inputs {
+        for (person_id, split_amount) in split_pairs {
             // Verify person ownership
-            let person = repositories::person::find_by_id(pool, split_input.person_id).await?;
+            let person = repositories::person::find_by_id(pool, person_id).await?;
             if person.user_id != user_id {
                 tracing::warn!(
                     "User {} attempted to split with person {} owned by {}",
                     user_id,
-                    split_input.person_id,
+                    person_id,
                     person.user_id
                 );
                 return Err(ApiError::Unauthorized(
                     "Person does not belong to user".to_string(),
                 ));
             }
-
-            let split_amount =
-                BigDecimal::from_str(&split_input.amount.to_string()).map_err(|e| {
-                    tracing::error!("Failed to convert split amount: {}", e);
-                    ApiError::Validation("Invalid split amount".to_string())
-                })?;
 
             // Sign the split amount based on transaction direction:
             // - Expense (amount < 0): positive split → they owe you (you paid for them)
@@ -478,7 +676,7 @@ pub async fn update_transaction(
                 split_amount.abs()
             };
 
-            if let Some(existing) = existing_map.get(&split_input.person_id) {
+            if let Some(existing) = existing_map.get(&person_id) {
                 // UPDATE existing split amount (preserves split ID and sync records)
                 let updated_split = repositories::transaction::update_split_amount(
                     pool,
@@ -491,7 +689,7 @@ pub async fn update_transaction(
                 // CREATE new split
                 let new_split = NewTransactionSplit {
                     transaction_id,
-                    person_id: split_input.person_id,
+                    person_id,
                     amount: signed_split_amount,
                     // Update path is out of scope for the skip-sync flag; keep
                     // the default (not skipped).
@@ -522,14 +720,14 @@ pub async fn update_transaction(
             )
         }
     } else {
-        // Splits not provided in request — fetch existing splits
-        let existing_splits =
-            repositories::transaction::list_splits_for_transaction(pool, transaction_id).await?;
-        if existing_splits.is_empty() {
+        // Nothing to write: report the rows exactly as they already are. Reuses the
+        // list fetched before the update instead of re-querying, which is also the
+        // proof that this branch touched nothing.
+        if existing_split_rows.is_empty() {
             None
         } else {
             Some(
-                existing_splits
+                existing_split_rows
                     .into_iter()
                     .map(|split| split.into())
                     .collect(),
@@ -850,6 +1048,7 @@ pub async fn bulk_create_transactions(
                 amount,
                 date: request.date,
                 notes: request.notes.clone(),
+                split_group_id: None,
             })
         })
         .collect::<Result<Vec<_>, ApiError>>()?;

@@ -12,6 +12,8 @@ pub mod investment_provider;
 pub mod person;
 pub mod person_split_config;
 pub mod schedule;
+pub mod split_group;
+pub mod split_group_config;
 pub mod split_provider;
 pub mod split_sync_record;
 pub mod transaction;

@@ -61,6 +61,7 @@ pub async fn create_account(
                 amount: balance,
                 date: chrono::Utc::now(),
                 notes: Some("Initial account balance".to_string()), // TODO: Consider making this configurable or translatable
+                split_group_id: None,
             };
 
             repositories::transaction::create_transaction(pool, user_id, initial_transaction)
@@ -315,6 +316,7 @@ pub async fn set_balance(
             amount: adjustment,
             date: chrono::Utc::now(),
             notes: Some("Manual investment value update".to_string()),
+            split_group_id: None,
         };
 
         repositories::transaction::create_transaction(pool, user_id, adjustment_transaction)

@@ -249,6 +249,7 @@ async fn sync_single_account(
                 "Automated portfolio sync: stock value {} (invested {})",
                 snapshot.stock_value, snapshot.invested_amount
             )),
+            split_group_id: None,
         };
 
         let transaction =

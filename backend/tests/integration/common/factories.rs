@@ -450,6 +450,7 @@ impl TransactionFactory {
             amount: self.amount,
             date: self.date,
             notes: self.notes,
+            split_group_id: None,
         };
 
         diesel::insert_into(transactions::table)

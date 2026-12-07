@@ -14,6 +14,7 @@ import {
 } from '@/ui';
 import type { TxFormValues } from '../../forms/transactionForm';
 import { usePeople } from '../../hooks/useTxQueries';
+import { groupOptions, useSplitGroups, wouldBlockSync } from '@/features/split-groups';
 import { equalSplits, round2 } from '../../lib/ledger';
 import { personOptions } from '../../lib/options';
 import { FormAlert } from '../FormAlert';
@@ -22,15 +23,21 @@ import styles from './Dialogs.module.css';
 /** "I paid, others owe me": one row per person with the amount they owe. */
 export function SplitFields({ currency }: { currency: string }) {
   const { control, register, setValue, formState } = useFormContext<TxFormValues>();
-  const { fields, append, remove } = useFieldArray({ control, name: 'splits' });
+  const { fields, append, remove, replace } = useFieldArray({ control, name: 'splits' });
   const people = usePeople();
-  const [amount, splits] = useWatch({ control, name: ['amount', 'splits'] });
+  const groups = useSplitGroups();
+  const [amount, splits, splitGroupId] = useWatch({
+    control,
+    name: ['amount', 'splits', 'split_group_id'],
+  });
   const total = Number(amount) || 0;
   const others = round2(splits.reduce((s, x) => s + (Number(x.amount) || 0), 0));
   const mine = round2(total - others);
   const errs = formState.errors.splits;
   const arrayError = errs?.message ?? errs?.root?.message;
   const options = personOptions(people.data);
+  const groupChoices = groupOptions(groups.data);
+  const pickedGroup = groups.data?.find((g) => g.id === splitGroupId);
 
   const splitEqually = () => {
     equalSplits(total, fields.length).forEach((v, i) =>
@@ -41,8 +48,52 @@ export function SplitFields({ currency }: { currency: string }) {
     );
   };
 
+  /**
+   * Pick a group: replace the rows with its members and seed equal shares.
+   *
+   * The rows come from a Set of members, so the duplicate-person rule in
+   * `transactionForm` cannot be tripped by a group pick. The seeded amounts are a
+   * convenience only: the server re-derives them when `splits` is omitted and is the
+   * authority on the division, which is by members PLUS you.
+   */
+  const pickGroup = (id: string | null) => {
+    setValue('split_group_id', id ?? '', { shouldDirty: true });
+    if (!id) return;
+    const group = groups.data?.find((g) => g.id === id);
+    if (!group) return;
+    const shares = equalSplits(total, group.members.length);
+    replace(
+      group.members.map((m, i) => ({ person_id: m.person_id, amount: shares[i] ?? '' }))
+    );
+  };
+
   return (
     <div className={styles.section}>
+      {groupChoices.length > 0 ? (
+        <Field
+          label="Split group"
+          hint={
+            pickedGroup
+              ? `Splits ${pickedGroup.split_ways} ways, including you`
+              : 'Optional: use a saved group instead of picking people'
+          }
+        >
+          <Combobox
+            value={splitGroupId || null}
+            onChange={pickGroup}
+            options={groupChoices}
+            placeholder="No group"
+            searchPlaceholder="Search groups"
+            clearable
+          />
+        </Field>
+      ) : null}
+      {pickedGroup && wouldBlockSync(pickedGroup) ? (
+        <FormAlert>
+          Some members of {pickedGroup.name} are not linked to the split provider, so
+          syncing this transaction will be refused until they are.
+        </FormAlert>
+      ) : null}
       <p className={styles.hint}>
         Split this transaction with others. Enter the amount each person owes.
       </p>

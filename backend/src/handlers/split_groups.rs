@@ -1,0 +1,561 @@
+//! Split group endpoints.
+//!
+//! A split group is a named set of people a transaction can be split by, mapped onto
+//! a group that already exists on a split provider so the pushed expense lands there
+//! instead of in the provider's ungrouped bucket.
+//!
+//! Layering note: these handlers call repositories directly and there is no
+//! `split_group_service.rs`. That matches the people feature, which has no
+//! `person_service.rs` either. The only real logic in this feature lives where it is
+//! used: share generation in `transaction_service`, pre-push validation in
+//! `split_sync_service`.
+
+use axum::{Extension, response::IntoResponse};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::StatusCode,
+};
+use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
+
+use crate::{
+    AppState,
+    auth::context::AuthContext,
+    errors::ApiError,
+    models::{
+        ProviderGroupMemberResponse, ProviderGroupResponse, SetSplitGroupConfigRequest,
+        SetSplitGroupMembersRequest, SplitGroupConfigInfo, SplitGroupConfigResponse,
+        SplitGroupMemberResponse, SplitGroupResponse,
+        split_group::{CreateSplitGroupRequest, NewSplitGroup, UpdateSplitGroupRequest},
+        split_group_config::NewSplitGroupConfig,
+    },
+    repositories,
+    services::split_provider::SplitProviderError,
+    utils,
+};
+use validator::Validate;
+
+/// Load a group and confirm it belongs to the caller.
+///
+/// Ownership is enforced here rather than in the repository, matching
+/// `handlers/people.rs`.
+async fn owned_group(
+    state: &AppState,
+    user_id: Uuid,
+    group_id: Uuid,
+) -> Result<crate::models::SplitGroup, ApiError> {
+    let group = repositories::split_group::find_by_id(&state.db, group_id).await?;
+    if group.user_id != user_id {
+        return Err(ApiError::Forbidden(
+            "Split group does not belong to user".to_string(),
+        ));
+    }
+    Ok(group)
+}
+
+/// Build the full response for one group: members, mapping, and usage count.
+async fn build_group_response(
+    state: &AppState,
+    group: crate::models::SplitGroup,
+) -> Result<SplitGroupResponse, ApiError> {
+    let group_id = group.id;
+    let members = repositories::split_group::list_members(&state.db, group_id).await?;
+    let configs = repositories::split_group_config::list_by_group(&state.db, group_id).await?;
+
+    // The first mapping is reported inline. There is at most one per provider, and in
+    // practice only Splitwise can be mapped, because SplitPro cannot list its groups.
+    let config = match configs.into_iter().next() {
+        Some(config) => {
+            let provider =
+                repositories::split_provider::find_by_id(&state.db, config.split_provider_id)
+                    .await?;
+            provider.map(|provider| SplitGroupConfigInfo {
+                split_provider_id: config.split_provider_id,
+                provider_type: provider.provider_type,
+                external_group_id: config.external_group_id,
+            })
+        }
+        None => None,
+    };
+
+    let mut member_responses = Vec::with_capacity(members.len());
+    for member in &members {
+        let person = repositories::person::find_by_id(&state.db, member.person_id).await?;
+        // Whether this person could actually be pushed to the mapped provider. A
+        // missing mapping means a push will be REFUSED, so the UI can warn before
+        // the group is picked rather than after the sync fails.
+        let has_provider_mapping = match &config {
+            Some(config) => {
+                repositories::person_split_config::find_by_person_id(&state.db, member.person_id)
+                    .await?
+                    .map(|person_config| {
+                        person_config.split_provider_id == config.split_provider_id
+                    })
+                    .unwrap_or(false)
+            }
+            None => false,
+        };
+        member_responses.push(SplitGroupMemberResponse {
+            person_id: member.person_id,
+            person_name: person.name,
+            has_provider_mapping,
+        });
+    }
+
+    let transaction_count =
+        repositories::split_group::count_transactions(&state.db, group_id).await?;
+
+    let mut response = SplitGroupResponse::from(group);
+    // Members plus the owner: the owner is an implicit member of every group and
+    // pays a share too, so a four-member group splits five ways.
+    response.split_ways = member_responses.len() as i64 + 1;
+    response.members = member_responses;
+    response.config = config;
+    response.transaction_count = transaction_count;
+    Ok(response)
+}
+
+/// Confirm every id is a person belonging to the caller.
+///
+/// Returns a validation error naming the count rather than leaking another user's
+/// person ids back.
+async fn validate_person_ownership(
+    state: &AppState,
+    user_id: Uuid,
+    person_ids: &[Uuid],
+) -> Result<(), ApiError> {
+    let unique: HashSet<Uuid> = person_ids.iter().copied().collect();
+    if unique.len() != person_ids.len() {
+        return Err(ApiError::Validation(
+            "The same person is listed twice".to_string(),
+        ));
+    }
+    for person_id in &unique {
+        let person = repositories::person::find_by_id(&state.db, *person_id).await?;
+        if person.user_id != user_id {
+            return Err(ApiError::Forbidden(
+                "Person does not belong to user".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// List split groups
+/// GET /split-groups
+pub async fn list(
+    State(state): State<AppState>,
+    Extension(auth_context): Extension<AuthContext>,
+) -> Result<Json<Vec<SplitGroupResponse>>, ApiError> {
+    let user_id = auth_context.user_id();
+    tracing::debug!("Listing split groups for user {}", user_id);
+
+    let groups = repositories::split_group::list_by_user(&state.db, user_id).await?;
+    let group_ids: Vec<Uuid> = groups.iter().map(|group| group.id).collect();
+
+    // Batch the member lookup so the list does not fan out one query per group.
+    let all_members =
+        repositories::split_group::list_members_for_groups(&state.db, group_ids).await?;
+    let mut members_by_group: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    for member in all_members {
+        members_by_group
+            .entry(member.split_group_id)
+            .or_default()
+            .push(member.person_id);
+    }
+
+    let people = repositories::person::list_by_user(&state.db, user_id).await?;
+    let names: HashMap<Uuid, String> = people
+        .into_iter()
+        .map(|person| (person.id, person.name))
+        .collect();
+
+    let mut responses = Vec::with_capacity(groups.len());
+    for group in groups {
+        let member_ids = members_by_group.remove(&group.id).unwrap_or_default();
+        let configs = repositories::split_group_config::list_by_group(&state.db, group.id).await?;
+        let config = match configs.into_iter().next() {
+            Some(config) => {
+                let provider =
+                    repositories::split_provider::find_by_id(&state.db, config.split_provider_id)
+                        .await?;
+                provider.map(|provider| SplitGroupConfigInfo {
+                    split_provider_id: config.split_provider_id,
+                    provider_type: provider.provider_type,
+                    external_group_id: config.external_group_id,
+                })
+            }
+            None => None,
+        };
+
+        let mut member_responses = Vec::with_capacity(member_ids.len());
+        for person_id in member_ids {
+            let has_provider_mapping = match &config {
+                Some(config) => {
+                    repositories::person_split_config::find_by_person_id(&state.db, person_id)
+                        .await?
+                        .map(|person_config| {
+                            person_config.split_provider_id == config.split_provider_id
+                        })
+                        .unwrap_or(false)
+                }
+                None => false,
+            };
+            member_responses.push(SplitGroupMemberResponse {
+                person_id,
+                person_name: names
+                    .get(&person_id)
+                    .cloned()
+                    .unwrap_or_else(|| "Unknown".to_string()),
+                has_provider_mapping,
+            });
+        }
+
+        let transaction_count =
+            repositories::split_group::count_transactions(&state.db, group.id).await?;
+
+        let mut response = SplitGroupResponse::from(group);
+        response.split_ways = member_responses.len() as i64 + 1;
+        response.members = member_responses;
+        response.config = config;
+        response.transaction_count = transaction_count;
+        responses.push(response);
+    }
+
+    Ok(Json(responses))
+}
+
+/// Create a split group
+/// POST /split-groups
+pub async fn create(
+    State(state): State<AppState>,
+    Extension(auth_context): Extension<AuthContext>,
+    Json(request): Json<CreateSplitGroupRequest>,
+) -> Result<(StatusCode, Json<SplitGroupResponse>), ApiError> {
+    let user_id = auth_context.user_id();
+    tracing::info!("Creating split group for user {}", user_id);
+
+    request
+        .validate()
+        .map_err(|e| ApiError::Validation(format!("Validation failed: {}", e)))?;
+
+    validate_person_ownership(&state, user_id, &request.person_ids).await?;
+
+    let group = repositories::split_group::create_group(
+        &state.db,
+        NewSplitGroup {
+            user_id,
+            name: request.name.trim().to_string(),
+        },
+    )
+    .await?;
+
+    if !request.person_ids.is_empty() {
+        repositories::split_group::set_members(&state.db, group.id, request.person_ids).await?;
+    }
+
+    let response = build_group_response(&state, group).await?;
+    Ok((StatusCode::CREATED, Json(response)))
+}
+
+/// Get a split group
+/// GET /split-groups/:id
+pub async fn get(
+    State(state): State<AppState>,
+    Extension(auth_context): Extension<AuthContext>,
+    Path(group_id): Path<Uuid>,
+) -> Result<Json<SplitGroupResponse>, ApiError> {
+    let user_id = auth_context.user_id();
+    tracing::debug!("Fetching split group {} for user {}", group_id, user_id);
+
+    let group = owned_group(&state, user_id, group_id).await?;
+    let response = build_group_response(&state, group).await?;
+    Ok(Json(response))
+}
+
+/// Rename a split group
+/// PUT /split-groups/:id
+pub async fn update(
+    State(state): State<AppState>,
+    Extension(auth_context): Extension<AuthContext>,
+    Path(group_id): Path<Uuid>,
+    Json(request): Json<UpdateSplitGroupRequest>,
+) -> Result<Json<SplitGroupResponse>, ApiError> {
+    let user_id = auth_context.user_id();
+    tracing::info!("Updating split group {} for user {}", group_id, user_id);
+
+    request
+        .validate()
+        .map_err(|e| ApiError::Validation(format!("Validation failed: {}", e)))?;
+
+    owned_group(&state, user_id, group_id).await?;
+
+    let group = match request.name {
+        Some(name) => {
+            repositories::split_group::rename_group(&state.db, group_id, name.trim().to_string())
+                .await?
+        }
+        None => repositories::split_group::find_by_id(&state.db, group_id).await?,
+    };
+
+    let response = build_group_response(&state, group).await?;
+    Ok(Json(response))
+}
+
+/// Delete a split group
+/// DELETE /split-groups/:id
+///
+/// Members and the provider mapping cascade away. Transactions labelled with the
+/// group keep their split rows and simply lose the label: the FK is
+/// `ON DELETE SET NULL`, never CASCADE.
+pub async fn delete(
+    State(state): State<AppState>,
+    Extension(auth_context): Extension<AuthContext>,
+    Path(group_id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    let user_id = auth_context.user_id();
+    tracing::info!("Deleting split group {} for user {}", group_id, user_id);
+
+    owned_group(&state, user_id, group_id).await?;
+    repositories::split_group::delete_group(&state.db, group_id).await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Replace a split group's membership
+/// PUT /split-groups/:id/members
+///
+/// Whole-set replace rather than add-one/remove-one, so an edit cannot be left
+/// half-applied. Already-created `transaction_splits` are deliberately untouched:
+/// changing who is in a group must not rewrite history that has already synced.
+pub async fn set_members(
+    State(state): State<AppState>,
+    Extension(auth_context): Extension<AuthContext>,
+    Path(group_id): Path<Uuid>,
+    Json(request): Json<SetSplitGroupMembersRequest>,
+) -> Result<Json<SplitGroupResponse>, ApiError> {
+    let user_id = auth_context.user_id();
+    tracing::info!(
+        "Setting {} member(s) on split group {} for user {}",
+        request.person_ids.len(),
+        group_id,
+        user_id
+    );
+
+    let group = owned_group(&state, user_id, group_id).await?;
+    validate_person_ownership(&state, user_id, &request.person_ids).await?;
+
+    repositories::split_group::set_members(&state.db, group_id, request.person_ids).await?;
+
+    let response = build_group_response(&state, group).await?;
+    Ok(Json(response))
+}
+
+/// Get a split group's provider mapping
+/// GET /split-groups/:id/config
+pub async fn get_config(
+    State(state): State<AppState>,
+    Extension(auth_context): Extension<AuthContext>,
+    Path(group_id): Path<Uuid>,
+) -> Result<Json<SplitGroupConfigResponse>, ApiError> {
+    let user_id = auth_context.user_id();
+    tracing::debug!("Fetching config for split group {}", group_id);
+
+    owned_group(&state, user_id, group_id).await?;
+
+    let configs = repositories::split_group_config::list_by_group(&state.db, group_id).await?;
+    let config = configs
+        .into_iter()
+        .next()
+        .ok_or_else(|| ApiError::NotFound("Split group config not found".to_string()))?;
+
+    let provider = repositories::split_provider::find_by_id(&state.db, config.split_provider_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("Provider not found".to_string()))?;
+
+    Ok(Json(SplitGroupConfigResponse::new(
+        config,
+        provider.provider_type,
+    )))
+}
+
+/// Map a split group onto a provider group
+/// PUT /split-groups/:id/config
+///
+/// Refuses a provider that cannot list its own groups. Without a group listing the
+/// pre-push membership check has nothing to verify against, so the mapping would be
+/// accepted here and then block every sync later. Failing at mapping time puts the
+/// error where the owner can act on it.
+pub async fn set_config(
+    State(state): State<AppState>,
+    Extension(auth_context): Extension<AuthContext>,
+    Path(group_id): Path<Uuid>,
+    Json(request): Json<SetSplitGroupConfigRequest>,
+) -> Result<Json<SplitGroupConfigResponse>, ApiError> {
+    let user_id = auth_context.user_id();
+    tracing::info!(
+        "Mapping split group {} to provider {} for user {}",
+        group_id,
+        request.split_provider_id,
+        user_id
+    );
+
+    request
+        .validate()
+        .map_err(|e| ApiError::Validation(format!("Validation failed: {}", e)))?;
+
+    owned_group(&state, user_id, group_id).await?;
+
+    let provider = repositories::split_provider::find_by_id(&state.db, request.split_provider_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("Provider not found".to_string()))?;
+    if provider.user_id != user_id {
+        return Err(ApiError::Forbidden(
+            "Provider does not belong to user".to_string(),
+        ));
+    }
+
+    // Confirm the group actually exists on that provider before storing a mapping
+    // that would otherwise fail at push time.
+    let groups = provider_groups_for(&state, &provider).await?;
+    if !groups
+        .iter()
+        .any(|group| group.external_group_id == request.external_group_id)
+    {
+        return Err(ApiError::Validation(format!(
+            "No group '{}' exists on that provider",
+            request.external_group_id
+        )));
+    }
+
+    let config = repositories::split_group_config::upsert_config(
+        &state.db,
+        NewSplitGroupConfig {
+            split_group_id: group_id,
+            split_provider_id: request.split_provider_id,
+            external_group_id: request.external_group_id,
+        },
+    )
+    .await?;
+
+    Ok(Json(SplitGroupConfigResponse::new(
+        config,
+        provider.provider_type,
+    )))
+}
+
+/// Remove a split group's provider mapping
+/// DELETE /split-groups/:id/config
+pub async fn delete_config(
+    State(state): State<AppState>,
+    Extension(auth_context): Extension<AuthContext>,
+    Path(group_id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    let user_id = auth_context.user_id();
+    tracing::info!("Removing config for split group {}", group_id);
+
+    owned_group(&state, user_id, group_id).await?;
+
+    let configs = repositories::split_group_config::list_by_group(&state.db, group_id).await?;
+    let config = configs
+        .into_iter()
+        .next()
+        .ok_or_else(|| ApiError::NotFound("Split group config not found".to_string()))?;
+
+    repositories::split_group_config::delete_config(&state.db, group_id, config.split_provider_id)
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Decrypt a provider's credentials and ask it for its groups.
+async fn provider_groups_for(
+    _state: &AppState,
+    provider: &crate::models::SplitProvider,
+) -> Result<Vec<crate::services::split_provider::ExternalGroup>, ApiError> {
+    if !provider.is_active {
+        return Err(ApiError::BadRequest(
+            "Provider is inactive. Please reconnect.".to_string(),
+        ));
+    }
+
+    let encrypted = provider
+        .credentials
+        .get("encrypted")
+        .and_then(|value| value.as_str())
+        .ok_or_else(|| ApiError::InternalWithMessage("Invalid credentials format".to_string()))?;
+
+    let credentials = utils::decrypt_credentials(encrypted).map_err(|e| {
+        ApiError::InternalWithMessage(format!("Failed to decrypt credentials: {}", e))
+    })?;
+
+    // Built here rather than taken from AppState, which carries no provider registry.
+    // The same shape as the sibling `/friends` endpoint, which reaches the provider
+    // from the handler too. The pre-push validation that actually guards correctness
+    // runs inside `SplitSyncService`, which DOES have a stub seam
+    // (`SplitSyncService::with_providers`), so the testable path is the one that
+    // matters.
+    let providers = crate::services::split_provider::all_providers();
+    let implementation = providers.get(&provider.provider_type).ok_or_else(|| {
+        ApiError::BadRequest(format!("Unknown provider type: {}", provider.provider_type))
+    })?;
+
+    implementation
+        .get_groups(&credentials)
+        .await
+        .map_err(|e| match e {
+            SplitProviderError::NotSupported(_) => ApiError::BadRequest(
+                "This provider cannot list its groups, so a split group cannot be \
+                 mapped to it."
+                    .to_string(),
+            ),
+            other => ApiError::External(format!("Provider error: {}", other)),
+        })
+}
+
+/// List the groups that exist on a provider, so a mapping can be picked
+/// GET /integrations/providers/:id/groups
+pub async fn get_provider_groups(
+    State(state): State<AppState>,
+    Extension(auth_context): Extension<AuthContext>,
+    Path(provider_id): Path<Uuid>,
+) -> Result<impl IntoResponse, ApiError> {
+    let user_id = auth_context.user_id();
+    tracing::info!(
+        "Fetching groups from provider {} for user {}",
+        provider_id,
+        user_id
+    );
+
+    let provider = repositories::split_provider::find_by_id(&state.db, provider_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("Provider not found".to_string()))?;
+    if provider.user_id != user_id {
+        return Err(ApiError::Forbidden(
+            "Provider does not belong to user".to_string(),
+        ));
+    }
+
+    let groups = provider_groups_for(&state, &provider).await?;
+
+    let responses: Vec<ProviderGroupResponse> = groups
+        .into_iter()
+        .map(|group| ProviderGroupResponse {
+            external_group_id: group.external_group_id,
+            name: group.name,
+            members: group
+                .members
+                .into_iter()
+                .map(|member| ProviderGroupMemberResponse {
+                    full_name: format!("{} {}", member.first_name, member.last_name)
+                        .trim()
+                        .to_string(),
+                    external_user_id: member.external_user_id,
+                })
+                .collect(),
+        })
+        .collect();
+
+    Ok(Json(responses))
+}

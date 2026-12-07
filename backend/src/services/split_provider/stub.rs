@@ -20,7 +20,7 @@ use serde_json::Value;
 use super::SplitProvider;
 use super::types::{
     CreateExternalExpense, ExternalExpenseDetail, ExternalExpenseResult, ExternalExpenseUser,
-    SplitProviderError, UpdateExternalExpense,
+    ExternalGroup, SplitProviderError, UpdateExternalExpense,
 };
 use crate::types::SplitProviderType;
 
@@ -31,6 +31,13 @@ struct StubState {
     updated: Vec<String>,
     deleted: Vec<String>,
     next_id: u32,
+    groups: Vec<ExternalGroup>,
+    groups_supported: bool,
+    /// The `group_id` carried by each `update_expense` call, in order. The expense
+    /// detail the stub keeps has no group field (neither does the real
+    /// `ExternalExpenseDetail`), so this is the only way a test can prove an edit
+    /// preserved the group.
+    updated_group_ids: Vec<Option<i64>>,
 }
 
 /// Deterministic in-memory split provider for integration tests.
@@ -41,6 +48,9 @@ pub struct StubSplitProvider {
 
 impl StubSplitProvider {
     /// Create a stub that answers for `provider_type` with no expenses.
+    ///
+    /// Group listing starts UNSUPPORTED, matching `SplitProProvider`. Call
+    /// [`seed_group`](Self::seed_group) to make the stub behave like Splitwise.
     pub fn new(provider_type: SplitProviderType) -> Self {
         Self {
             provider_type,
@@ -51,6 +61,34 @@ impl StubSplitProvider {
     /// Add an expense that `get_expenses` will offer as a candidate.
     pub fn seed_expense(&self, expense: ExternalExpenseDetail) {
         self.lock().expenses.push(expense);
+    }
+
+    /// Add a group that `get_groups` will return, and switch group support on.
+    ///
+    /// Seeding any group makes `get_groups` succeed; without a seed it returns
+    /// `NotSupported`, so a test can exercise the SplitPro-shaped path too.
+    pub fn seed_group(&self, group: ExternalGroup) {
+        let mut state = self.lock();
+        state.groups_supported = true;
+        state.groups.push(group);
+    }
+
+    /// Make `get_groups` succeed while returning no groups.
+    ///
+    /// Distinct from the default: "this provider has groups and you are in none of
+    /// them" is a different situation from "this provider has no group concept".
+    pub fn support_groups_with_none(&self) {
+        self.lock().groups_supported = true;
+    }
+
+    /// The `group_id` carried by each `create_expense` call, in order.
+    pub fn created_group_ids(&self) -> Vec<Option<i64>> {
+        self.lock().created.iter().map(|c| c.group_id).collect()
+    }
+
+    /// The `group_id` carried by each `update_expense` call, in order.
+    pub fn updated_group_ids(&self) -> Vec<Option<i64>> {
+        self.lock().updated_group_ids.clone()
     }
 
     /// Every expense the stub currently holds (seeded plus created).
@@ -142,6 +180,7 @@ impl SplitProvider for StubSplitProvider {
     ) -> Result<ExternalExpenseResult, SplitProviderError> {
         let mut state = self.lock();
         state.updated.push(external_expense_id.to_string());
+        state.updated_group_ids.push(request.group_id);
 
         if let Some(expense) = state
             .expenses
@@ -224,6 +263,24 @@ impl SplitProvider for StubSplitProvider {
             .iter()
             .find(|e| e.external_expense_id == external_expense_id)
             .cloned())
+    }
+
+    /// Returns the seeded groups, or `NotSupported` when nothing enabled them.
+    ///
+    /// Defaulting to `NotSupported` keeps the unseeded stub honest: a provider that
+    /// cannot list groups must not look like one that has none, or a test would prove
+    /// validation passes when it was actually skipped.
+    async fn get_groups(
+        &self,
+        _credentials: &Value,
+    ) -> Result<Vec<ExternalGroup>, SplitProviderError> {
+        let state = self.lock();
+        if !state.groups_supported {
+            return Err(SplitProviderError::NotSupported(
+                "stub provider has no groups seeded".to_string(),
+            ));
+        }
+        Ok(state.groups.clone())
     }
 
     async fn validate_credentials(&self, _credentials: &Value) -> Result<bool, SplitProviderError> {

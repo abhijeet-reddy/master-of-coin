@@ -37,6 +37,13 @@ export const txFormSchema = z
     time: z.string().regex(TIME_RE, 'Time is required'),
     notes: z.string().max(2000, 'Keep notes under 2000 characters'),
     split_enabled: z.boolean(),
+    /**
+     * The saved group this split came from, or '' for a free-form split.
+     *
+     * Picking a group seeds the rows below; the backend re-derives them when `splits`
+     * is omitted, so this is a label plus a convenience, never the source of truth.
+     */
+    split_group_id: z.string(),
     splits: z.array(
       z.object({
         person_id: z.string().min(1, 'Pick a person'),
@@ -134,6 +141,7 @@ export function txFormDefaults(src: TxFormSource, now: Date = new Date()): TxFor
     ...nowParts(now),
     notes: '',
     split_enabled: false,
+    split_group_id: '',
     splits: [],
     participants: [],
     user_index: -1,
@@ -167,6 +175,7 @@ export function txFormDefaults(src: TxFormSource, now: Date = new Date()): TxFor
     ...shared,
     ...fromApiDateTime(tx.date),
     split_enabled: splits.length > 0,
+    split_group_id: tx.split_group_id ?? '',
     splits,
     participants,
     user_index: participants.length ? findUserIndex(tx) : -1,
@@ -248,10 +257,16 @@ export function planSubmit(v: TxFormValues, editing?: Transaction): TxSubmitPlan
     : isEdit
       ? []
       : undefined;
+  // The group label follows the same asymmetry as splits above, and for the same
+  // reason: on CREATE an empty picker means "omit the field", but on EDIT it has to
+  // be an explicit null, because the server reads absent as "leave it alone". Sending
+  // undefined on an edit would make clearing the group silently impossible.
+  const splitGroupId = v.split_group_id || (isEdit ? null : undefined);
   const body: CreateTransactionRequest = {
     ...core,
     account_id: v.account_id,
     ...(splits ? { splits } : {}),
+    ...(splitGroupId === undefined ? {} : { split_group_id: splitGroupId }),
   };
   return editing ? { kind: 'update', id: editing.id, body } : { kind: 'create', body };
 }

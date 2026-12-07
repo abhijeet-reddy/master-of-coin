@@ -1,0 +1,1885 @@
+//! Integration tests for split groups.
+//!
+//! A split group is a named set of people a transaction can be split by, mapped onto
+//! a group that already exists on a split provider so the pushed expense lands there.
+//!
+//! Two test styles, matching the house pattern in `test_split_sync.rs`:
+//!
+//! - **API style** drives the real endpoints (`POST /split-groups`,
+//!   `POST /transactions`, `PUT /transactions/:id`) and then asserts on the DATABASE.
+//!   Asserting the stored value rather than the response body is the whole point for
+//!   the update path: there is no `deny_unknown_fields` anywhere in `backend/src`, so
+//!   a field the server does not know is accepted, dropped, and answered with a 200.
+//!   A test that only checks the response would pass against that bug.
+//! - **Service style** builds a fixture around `StubSplitProvider` and calls
+//!   `SplitSyncService` directly, which is the only way to assert what was actually
+//!   pushed (the `group_id` on the payload) without talking to Splitwise.
+
+use crate::common::*;
+use bigdecimal::BigDecimal;
+use chrono::{DateTime, Utc};
+use diesel::prelude::*;
+use master_of_coin_backend::DbPool;
+use master_of_coin_backend::models::split_group::{NewSplitGroup, NewSplitGroupMember};
+use master_of_coin_backend::models::split_group_config::NewSplitGroupConfig;
+use master_of_coin_backend::models::transaction_split::NewTransactionSplit;
+use master_of_coin_backend::repositories::split_sync_record::SplitSyncRecordRepository;
+use master_of_coin_backend::schema::{
+    split_group_configs, split_group_members, split_groups, transaction_splits, transactions,
+};
+use master_of_coin_backend::services::split_provider::{
+    ExternalGroup, ExternalGroupMember, SplitProvider as SplitProviderImpl, StubSplitProvider,
+};
+use master_of_coin_backend::services::split_sync_service::SplitSyncService;
+use master_of_coin_backend::services::transaction_service::equal_member_shares;
+use master_of_coin_backend::types::CurrencyCode;
+use master_of_coin_backend::utils::encryption;
+use master_of_coin_backend::{
+    models::{NewSplitProvider, SplitProvider, person_split_config::NewPersonSplitConfig},
+    schema::{person_split_configs, split_providers},
+    types::SplitProviderType,
+};
+use serde_json::json;
+use std::collections::HashMap;
+use std::str::FromStr;
+use std::sync::Arc;
+use uuid::Uuid;
+
+// ============================================================================
+// Helpers
+// ============================================================================
+
+fn get_test_db_pool() -> DbPool {
+    use diesel::PgConnection;
+    use diesel::r2d2::{self, ConnectionManager};
+    dotenvy::from_filename("../.env").ok();
+    let database_url =
+        std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for integration tests");
+    let manager = ConnectionManager::<PgConnection>::new(database_url);
+    r2d2::Pool::builder()
+        .max_size(5)
+        .build(manager)
+        .expect("Failed to create test database pool")
+}
+
+/// The `split_group_id` actually stored on a transaction row.
+///
+/// Every update-path assertion goes through this rather than the response body.
+fn stored_split_group_id(pool: &DbPool, transaction_id: Uuid) -> Option<Uuid> {
+    let mut conn = pool.get().expect("Failed to get DB connection");
+    transactions::table
+        .find(transaction_id)
+        .select(transactions::split_group_id)
+        .first::<Option<Uuid>>(&mut conn)
+        .expect("Transaction should exist")
+}
+
+/// Split rows stored for a transaction, as (person_id, amount) sorted by amount then
+/// person, so comparisons are order-independent.
+fn stored_splits(pool: &DbPool, transaction_id: Uuid) -> Vec<(Uuid, BigDecimal)> {
+    let mut conn = pool.get().expect("Failed to get DB connection");
+    let mut rows = transaction_splits::table
+        .filter(transaction_splits::transaction_id.eq(transaction_id))
+        .select((transaction_splits::person_id, transaction_splits::amount))
+        .load::<(Uuid, BigDecimal)>(&mut conn)
+        .expect("Failed to load splits");
+    rows.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+    rows
+}
+
+/// Stable split-row ids for a transaction, to prove an upsert preserved identity
+/// (and therefore the sync records that hang off it) rather than recreating rows.
+fn stored_split_ids(pool: &DbPool, transaction_id: Uuid) -> Vec<Uuid> {
+    let mut conn = pool.get().expect("Failed to get DB connection");
+    let mut ids = transaction_splits::table
+        .filter(transaction_splits::transaction_id.eq(transaction_id))
+        .select(transaction_splits::id)
+        .load::<Uuid>(&mut conn)
+        .expect("Failed to load split ids");
+    ids.sort();
+    ids
+}
+
+fn dec(value: &str) -> BigDecimal {
+    BigDecimal::from_str(value).expect("Test decimal must parse")
+}
+
+// ============================================================================
+// equal_member_shares: the pure share generator
+// ============================================================================
+//
+// These need no database. They pin the two properties that matter: the division is
+// by members PLUS the owner, and the shares reconcile to the total exactly.
+
+/// A four-member group splits FIVE ways, because the owner pays a share too.
+///
+/// This is the brief's "the payer is a member too": "Thai Massaaaaa" has five members
+/// including him, so the split is five ways, not four. MOC stores a row only for the
+/// other party (the payer's share is derived as `|amount| - sum(splits)` at push
+/// time), so four rows of a fifth each IS a five-way split.
+#[tokio::test]
+async fn test_equal_member_shares_divides_by_members_plus_the_owner() {
+    let shares = equal_member_shares(&dec("100.00"), 4);
+
+    assert_eq!(shares.len(), 4, "One share per member, never for the owner");
+    for share in &shares {
+        assert_eq!(
+            share,
+            &dec("20.00"),
+            "100.00 across 4 members + owner is 20.00 each, not 25.00"
+        );
+    }
+
+    let members_total: BigDecimal = shares.iter().sum();
+    let owner_share = dec("100.00") - &members_total;
+    assert_eq!(
+        owner_share,
+        dec("20.00"),
+        "The owner's derived share must equal everyone else's"
+    );
+}
+
+/// Odd cents reconcile exactly, with the remainder falling to the owner.
+///
+/// The brief's rule is "smaller share to the others". Note this is deliberately the
+/// OPPOSITE of the frontend's `equalSplits` (`lib/ledger.ts`), which hands spare
+/// cents to the others; that function serves free-form splitting and is untouched.
+#[tokio::test]
+async fn test_equal_member_shares_reconciles_odd_cents_to_the_owner() {
+    // 100.01 over 5 ways: 20.00 each, 1 cent left over.
+    let shares = equal_member_shares(&dec("100.01"), 4);
+    let members_total: BigDecimal = shares.iter().sum();
+    assert_eq!(members_total, dec("80.00"));
+    assert_eq!(
+        dec("100.01") - &members_total,
+        dec("20.01"),
+        "The spare cent goes to the owner, not to a member"
+    );
+
+    // The worst case: 4 spare cents over 5 ways.
+    let shares = equal_member_shares(&dec("100.04"), 4);
+    for share in &shares {
+        assert_eq!(share, &dec("20.00"), "Members stay exactly equal");
+    }
+    let members_total: BigDecimal = shares.iter().sum();
+    assert_eq!(
+        dec("100.04") - &members_total,
+        dec("20.04"),
+        "All four spare cents fall to the owner"
+    );
+}
+
+/// Shares sum to the total for every amount in a sweep, at several group sizes.
+///
+/// A rounding rule that is right on round numbers and wrong on one input in a
+/// hundred is the kind of defect a handful of examples misses.
+#[tokio::test]
+async fn test_equal_member_shares_always_sums_to_the_total() {
+    let zero = dec("0");
+    for member_count in 1..=8usize {
+        for cents in 0..400i64 {
+            let total = BigDecimal::from(cents) / BigDecimal::from(100);
+            let shares = equal_member_shares(&total, member_count);
+
+            assert_eq!(shares.len(), member_count);
+
+            let members_total: BigDecimal = shares.iter().sum();
+            let owner_share = &total - &members_total;
+
+            assert!(
+                owner_share >= zero,
+                "Owner share went negative for {} over {} members: {}",
+                total,
+                member_count,
+                owner_share
+            );
+            assert_eq!(
+                members_total + &owner_share,
+                total,
+                "Shares must reconcile exactly for {} over {} members",
+                total,
+                member_count
+            );
+            // Every member share is equal, so the owner can be at most
+            // `member_count` cents heavier.
+            let spread = &owner_share - shares.first().unwrap();
+            assert!(
+                spread < BigDecimal::from(member_count as i64 + 1) / BigDecimal::from(100),
+                "Owner share drifted too far from a member share: {} vs {}",
+                owner_share,
+                shares[0]
+            );
+        }
+    }
+}
+
+/// A group with no members yields no rows rather than an error or a divide by zero.
+#[tokio::test]
+async fn test_equal_member_shares_handles_an_empty_group() {
+    assert!(equal_member_shares(&dec("50.00"), 0).is_empty());
+}
+
+// ============================================================================
+// Service-style fixture: asserts what was actually PUSHED
+// ============================================================================
+
+/// A user with an account, a split group whose members are mapped to a stub provider,
+/// and a `SplitSyncService` wired to that stub.
+struct GroupFixture {
+    pool: DbPool,
+    account_id: Uuid,
+    category_id: Uuid,
+    group_id: Uuid,
+    /// Member people, in the order they were added to the group.
+    person_ids: Vec<Uuid>,
+    payer_external_id: String,
+    member_external_ids: Vec<String>,
+    service: SplitSyncService,
+    stub: Arc<StubSplitProvider>,
+    user_id: Uuid,
+    _cleanup: UserCleanup,
+}
+
+/// How the fixture's provider group should be shaped on the provider side.
+enum ProviderGroupShape {
+    /// Group exists and contains the owner plus every member. The happy path.
+    Complete,
+    /// Group exists but omits the member at this index: the "MOC member is not in the
+    /// Splitwise group" case.
+    MissingMember(usize),
+    /// Group exists but the owner is not in it.
+    MissingOwner,
+    /// The provider cannot list groups at all (the SplitPro shape).
+    NotSupported,
+}
+
+struct GroupFixtureOptions {
+    provider_type: SplitProviderType,
+    currency: CurrencyCode,
+    member_count: usize,
+    /// Members at these indices get NO `person_split_configs` row, reproducing the
+    /// four live people who have no mapping on any provider.
+    unmapped_members: Vec<usize>,
+    /// Whether to store a `split_group_configs` mapping at all.
+    map_group: bool,
+    shape: ProviderGroupShape,
+}
+
+impl Default for GroupFixtureOptions {
+    fn default() -> Self {
+        Self {
+            provider_type: SplitProviderType::Splitwise,
+            currency: CurrencyCode::Eur,
+            member_count: 4,
+            unmapped_members: Vec::new(),
+            map_group: true,
+            shape: ProviderGroupShape::Complete,
+        }
+    }
+}
+
+/// The external group id the fixture maps onto. Shaped like a real Splitwise id.
+const EXTERNAL_GROUP_ID: &str = "103140176";
+
+fn setup_group_fixture(options: GroupFixtureOptions) -> GroupFixture {
+    let pool = get_test_db_pool();
+    let mut conn = pool.get().expect("Failed to get DB connection");
+
+    let user = UserFactory::new().build(&mut conn);
+    let account = AccountFactory::new(user.id)
+        .name("Group Account")
+        .currency(options.currency)
+        .build(&mut conn);
+    let category = CategoryFactory::new(user.id)
+        .name("Group Category")
+        .build(&mut conn);
+
+    let payer_external_id = "900001".to_string();
+
+    let credentials = match options.provider_type {
+        SplitProviderType::Splitwise => json!({
+            "splitwise_user_id": 900001,
+            "splitwise_user_name": "Group Payer",
+            "api_key": "stub-token",
+        }),
+        SplitProviderType::SplitPro => json!({
+            "splitpro_user_id": 900001,
+            "splitpro_user_name": "Group Payer",
+            "api_key": "stub-token",
+        }),
+    };
+    let encrypted = encryption::encrypt_credentials(&credentials)
+        .expect("ENCRYPTION_KEY must be set for split group tests");
+
+    let provider = diesel::insert_into(split_providers::table)
+        .values(&NewSplitProvider {
+            user_id: user.id,
+            provider_type: options.provider_type,
+            credentials: json!({"encrypted": encrypted}),
+            is_active: true,
+        })
+        .get_result::<SplitProvider>(&mut conn)
+        .expect("Failed to create split provider");
+
+    // The group itself.
+    let group = diesel::insert_into(split_groups::table)
+        .values(&NewSplitGroup {
+            user_id: user.id,
+            name: format!("Thai Massaaaaa {}", Uuid::new_v4()),
+        })
+        .get_result::<master_of_coin_backend::models::SplitGroup>(&mut conn)
+        .expect("Failed to create split group");
+
+    // Members: MOC people, mapped to the provider unless the test asked otherwise.
+    let mut person_ids = Vec::with_capacity(options.member_count);
+    let mut member_external_ids = Vec::with_capacity(options.member_count);
+    for index in 0..options.member_count {
+        let person = PersonFactory::new(user.id)
+            .name(&format!("Group Member {}", index + 1))
+            .build(&mut conn);
+        let external_user_id = format!("member-{}-{}", index, Uuid::new_v4());
+
+        diesel::insert_into(split_group_members::table)
+            .values(&NewSplitGroupMember {
+                split_group_id: group.id,
+                person_id: person.id,
+            })
+            .execute(&mut conn)
+            .expect("Failed to add group member");
+
+        if !options.unmapped_members.contains(&index) {
+            diesel::insert_into(person_split_configs::table)
+                .values(&NewPersonSplitConfig {
+                    person_id: person.id,
+                    split_provider_id: provider.id,
+                    external_user_id: external_user_id.clone(),
+                })
+                .execute(&mut conn)
+                .expect("Failed to map group member");
+        }
+
+        person_ids.push(person.id);
+        member_external_ids.push(external_user_id);
+    }
+
+    if options.map_group {
+        diesel::insert_into(split_group_configs::table)
+            .values(&NewSplitGroupConfig {
+                split_group_id: group.id,
+                split_provider_id: provider.id,
+                external_group_id: EXTERNAL_GROUP_ID.to_string(),
+            })
+            .execute(&mut conn)
+            .expect("Failed to map split group to provider group");
+    }
+    drop(conn);
+
+    // The provider side.
+    let stub = Arc::new(StubSplitProvider::new(options.provider_type));
+    match options.shape {
+        ProviderGroupShape::NotSupported => {}
+        ref shape => {
+            let mut members: Vec<ExternalGroupMember> = Vec::new();
+            if !matches!(shape, ProviderGroupShape::MissingOwner) {
+                members.push(ExternalGroupMember {
+                    external_user_id: payer_external_id.clone(),
+                    first_name: "Group".to_string(),
+                    last_name: "Payer".to_string(),
+                });
+            }
+            for (index, external_user_id) in member_external_ids.iter().enumerate() {
+                if matches!(shape, ProviderGroupShape::MissingMember(missing) if *missing == index)
+                {
+                    continue;
+                }
+                members.push(ExternalGroupMember {
+                    external_user_id: external_user_id.clone(),
+                    first_name: "Group".to_string(),
+                    last_name: format!("Member{}", index + 1),
+                });
+            }
+            stub.seed_group(ExternalGroup {
+                external_group_id: EXTERNAL_GROUP_ID.to_string(),
+                name: "Thai Massaaaaa".to_string(),
+                members,
+            });
+        }
+    }
+
+    let mut providers: HashMap<SplitProviderType, Arc<dyn SplitProviderImpl>> = HashMap::new();
+    let provider_impl: Arc<dyn SplitProviderImpl> = stub.clone();
+    providers.insert(options.provider_type, provider_impl);
+
+    GroupFixture {
+        pool: pool.clone(),
+        account_id: account.id,
+        category_id: category.id,
+        group_id: group.id,
+        person_ids,
+        payer_external_id,
+        member_external_ids,
+        service: SplitSyncService::with_providers(pool.clone(), providers),
+        stub,
+        user_id: user.id,
+        _cleanup: UserCleanup {
+            pool,
+            user_id: user.id,
+        },
+    }
+}
+
+impl GroupFixture {
+    /// Insert a transaction labelled with the group, plus one split row per member at
+    /// an equal share. Written straight to the database so no implicit sync fires.
+    fn add_group_transaction(&self, title: &str, amount: &str, date: &str) -> Uuid {
+        self.add_transaction_with_group(title, amount, date, Some(self.group_id), &self.person_ids)
+    }
+
+    fn add_transaction_with_group(
+        &self,
+        title: &str,
+        amount: &str,
+        date: &str,
+        group_id: Option<Uuid>,
+        split_people: &[Uuid],
+    ) -> Uuid {
+        let mut conn = self.pool.get().expect("Failed to get DB connection");
+
+        let parsed_date = DateTime::parse_from_rfc3339(date)
+            .expect("Test date must be valid RFC 3339")
+            .with_timezone(&Utc);
+
+        let transaction = TransactionFactory::new(self.user_id, self.account_id)
+            .category_id(self.category_id)
+            .title(title)
+            .amount(amount)
+            .date(parsed_date)
+            .build(&mut conn);
+
+        if let Some(group_id) = group_id {
+            diesel::update(transactions::table.find(transaction.id))
+                .set(transactions::split_group_id.eq(group_id))
+                .execute(&mut conn)
+                .expect("Failed to label transaction with group");
+        }
+
+        let total = BigDecimal::from_str(amount).expect("Test amount must parse");
+        let shares = equal_member_shares(&total, split_people.len());
+        for (person_id, share) in split_people.iter().zip(shares) {
+            diesel::insert_into(transaction_splits::table)
+                .values(&NewTransactionSplit {
+                    transaction_id: transaction.id,
+                    person_id: *person_id,
+                    amount: share,
+                    sync_skipped: false,
+                })
+                .execute(&mut conn)
+                .expect("Failed to create transaction split");
+        }
+
+        transaction.id
+    }
+
+    fn linked_expense_id(&self, transaction_id: Uuid) -> Option<String> {
+        SplitSyncRecordRepository::find_by_transaction_id(&self.pool, transaction_id)
+            .expect("Failed to load sync records")
+            .into_iter()
+            .find_map(|record| record.external_expense_id)
+    }
+
+    /// Remove a person from the group, leaving every transaction alone.
+    fn remove_member(&self, person_id: Uuid) {
+        let mut conn = self.pool.get().expect("Failed to get DB connection");
+        diesel::delete(
+            split_group_members::table
+                .filter(split_group_members::split_group_id.eq(self.group_id))
+                .filter(split_group_members::person_id.eq(person_id)),
+        )
+        .execute(&mut conn)
+        .expect("Failed to remove group member");
+    }
+}
+
+// ============================================================================
+// Create matrix
+// ============================================================================
+
+/// A group of five pushes ONE expense carrying the mapped group id, with five users
+/// each owing a fifth.
+///
+/// This is the acceptance case: the expense has to land in the Splitwise group, not
+/// in the "Non-group expenses" bucket, which is where every expense went while
+/// `split_sync_service.rs` hardcoded `group_id: None`.
+#[tokio::test]
+async fn test_group_split_pushes_the_mapped_group_id_with_every_member() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+
+    let transaction = fx.add_group_transaction("Thai massage", "-100.00", "2026-12-01T12:00:00Z");
+    let result = fx
+        .service
+        .sync_transaction(transaction)
+        .await
+        .expect("Sync should succeed");
+
+    assert_eq!(result["status"], "created");
+    assert_eq!(fx.stub.created_count(), 1);
+
+    assert_eq!(
+        fx.stub.created_group_ids(),
+        vec![Some(103_140_176_i64)],
+        "The pushed expense must carry the mapped provider group id"
+    );
+
+    let created = fx.stub.created();
+    let pushed = created.first().expect("One expense should be pushed");
+    assert_eq!(pushed.cost, "100.00");
+
+    assert_eq!(
+        pushed.users.len(),
+        5,
+        "Four members plus the payer is a FIVE-way split"
+    );
+    for user in &pushed.users {
+        assert_eq!(
+            user.owed_share, "20.00",
+            "Every participant including the payer owes a fifth"
+        );
+    }
+
+    let payer = pushed
+        .users
+        .iter()
+        .find(|user| user.external_user_id == fx.payer_external_id)
+        .expect("The payer must be in the pushed expense");
+    assert_eq!(payer.paid_share, "100.00", "The payer paid the whole bill");
+
+    for external_user_id in &fx.member_external_ids {
+        assert!(
+            pushed
+                .users
+                .iter()
+                .any(|user| &user.external_user_id == external_user_id),
+            "Member {} is missing from the pushed expense",
+            external_user_id
+        );
+    }
+}
+
+/// Odd cents reconcile exactly in a real push: the shares sum to the cost.
+#[tokio::test]
+async fn test_group_split_reconciles_odd_cents_in_the_pushed_expense() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+
+    // 100.03 over five ways: 20.00 each, 3 cents to the payer.
+    let transaction = fx.add_group_transaction("Odd cents", "-100.03", "2026-12-01T12:00:00Z");
+    fx.service
+        .sync_transaction(transaction)
+        .await
+        .expect("Sync should succeed");
+
+    let created = fx.stub.created();
+    let pushed = created.first().expect("One expense should be pushed");
+
+    let owed_total: BigDecimal = pushed.users.iter().map(|user| dec(&user.owed_share)).sum();
+    assert_eq!(
+        owed_total,
+        dec("100.03"),
+        "Owed shares must sum EXACTLY to the cost, with no lost or invented cent"
+    );
+
+    let payer = pushed
+        .users
+        .iter()
+        .find(|user| user.external_user_id == fx.payer_external_id)
+        .expect("The payer must be present");
+    assert_eq!(
+        payer.owed_share, "20.03",
+        "The payer absorbs the spare cents; the others stay equal"
+    );
+}
+
+/// A member with no provider mapping REFUSES the push instead of silently dropping
+/// their share.
+///
+/// Without the group check this is a money bug, not a no-op: `group_splits_by_provider`
+/// drops the unmapped split, `cost` stays the full amount, and the payer's owed share
+/// is computed as the remainder, so the missing person's share rolls onto the payer
+/// and the sync is recorded as `Synced`. Four live people (Anaswara, Radhika, Sharina,
+/// Snehith) have no mapping on any provider, so this case is reachable today.
+#[tokio::test]
+async fn test_group_member_without_provider_mapping_refuses_the_push() {
+    let fx = setup_group_fixture(GroupFixtureOptions {
+        unmapped_members: vec![2],
+        ..Default::default()
+    });
+
+    let transaction =
+        fx.add_group_transaction("Unmapped member", "-100.00", "2026-12-01T12:00:00Z");
+    let error = fx
+        .service
+        .sync_transaction(transaction)
+        .await
+        .expect_err("A group with an unmapped member must not sync");
+
+    let message = error.to_string();
+    assert!(
+        message.contains("Group Member 3"),
+        "The error must name the person who cannot be pushed, got: {}",
+        message
+    );
+    assert_eq!(
+        fx.stub.created_count(),
+        0,
+        "Nothing may be pushed when a member cannot be represented"
+    );
+}
+
+/// A MOC member who is not in the mapped provider group is blocked with a clear error.
+#[tokio::test]
+async fn test_member_absent_from_the_provider_group_is_blocked() {
+    let fx = setup_group_fixture(GroupFixtureOptions {
+        shape: ProviderGroupShape::MissingMember(1),
+        ..Default::default()
+    });
+
+    let transaction = fx.add_group_transaction("Absent member", "-100.00", "2026-12-01T12:00:00Z");
+    let error = fx
+        .service
+        .sync_transaction(transaction)
+        .await
+        .expect_err("A member missing from the provider group must block the push");
+
+    let message = error.to_string();
+    assert!(
+        message.contains("not in the provider group"),
+        "The error must say what is wrong, got: {}",
+        message
+    );
+    assert!(
+        message.contains(&fx.member_external_ids[1]),
+        "The error must identify the missing member, got: {}",
+        message
+    );
+    assert_eq!(fx.stub.created_count(), 0);
+}
+
+/// The OWNER being absent from the provider group is blocked too.
+///
+/// The owner is a participant in every group split (their share is the remainder MOC
+/// never stores), so an expense filed into a group they are not in would be wrong
+/// even though every stored split row is fine.
+#[tokio::test]
+async fn test_owner_absent_from_the_provider_group_is_blocked() {
+    let fx = setup_group_fixture(GroupFixtureOptions {
+        shape: ProviderGroupShape::MissingOwner,
+        ..Default::default()
+    });
+
+    let transaction = fx.add_group_transaction("Absent owner", "-100.00", "2026-12-01T12:00:00Z");
+    let error = fx
+        .service
+        .sync_transaction(transaction)
+        .await
+        .expect_err("The owner missing from the provider group must block the push");
+
+    assert!(
+        error
+            .to_string()
+            .contains("not a member of the provider group"),
+        "got: {}",
+        error
+    );
+    assert_eq!(fx.stub.created_count(), 0);
+}
+
+/// A provider that cannot list its groups blocks a mapped group rather than pushing
+/// an unvalidated one.
+#[tokio::test]
+async fn test_provider_without_group_listing_blocks_a_mapped_group() {
+    let fx = setup_group_fixture(GroupFixtureOptions {
+        provider_type: SplitProviderType::SplitPro,
+        shape: ProviderGroupShape::NotSupported,
+        ..Default::default()
+    });
+
+    let transaction =
+        fx.add_group_transaction("No group listing", "-100.00", "2026-12-01T12:00:00Z");
+    let error = fx
+        .service
+        .sync_transaction(transaction)
+        .await
+        .expect_err("An unverifiable group mapping must block the push");
+
+    assert!(
+        error.to_string().contains("cannot list its groups"),
+        "got: {}",
+        error
+    );
+    assert_eq!(fx.stub.created_count(), 0);
+}
+
+/// A group with NO provider mapping pushes normally, ungrouped.
+///
+/// A group is useful purely as a way to pre-fill split rows. That must not fail, and
+/// it must not invent a group id.
+#[tokio::test]
+async fn test_group_without_a_provider_mapping_pushes_ungrouped() {
+    let fx = setup_group_fixture(GroupFixtureOptions {
+        map_group: false,
+        ..Default::default()
+    });
+
+    let transaction = fx.add_group_transaction("Unmapped group", "-60.00", "2026-12-01T12:00:00Z");
+    let result = fx
+        .service
+        .sync_transaction(transaction)
+        .await
+        .expect("An unmapped group must still sync");
+
+    assert_eq!(result["status"], "created");
+    assert_eq!(
+        fx.stub.created_group_ids(),
+        vec![None],
+        "With no mapping the expense must be pushed with NO group id"
+    );
+}
+
+/// A group split on a GBP account produces a GBP expense.
+///
+/// `currency_code` comes from the ACCOUNT (`split_sync_service.rs:353`), and the first
+/// cross-currency split went in on 2026-12-05. Group support must not reroute that.
+#[tokio::test]
+async fn test_group_split_on_a_gbp_account_pushes_gbp() {
+    let fx = setup_group_fixture(GroupFixtureOptions {
+        currency: CurrencyCode::Gbp,
+        ..Default::default()
+    });
+
+    let transaction = fx.add_group_transaction("London dinner", "-80.00", "2026-12-01T12:00:00Z");
+    fx.service
+        .sync_transaction(transaction)
+        .await
+        .expect("Sync should succeed");
+
+    let created = fx.stub.created();
+    let pushed = created.first().expect("One expense should be pushed");
+    assert_eq!(
+        pushed.currency_code, "GBP",
+        "The currency must come from the account, not a default"
+    );
+    assert_eq!(
+        pushed.group_id,
+        Some(103_140_176_i64),
+        "A cross-currency split must still land in the mapped group"
+    );
+}
+
+// ============================================================================
+// The v1.0.5 collision fix, with a group id in play
+// ============================================================================
+
+/// Two same-total group transactions each get their OWN expense.
+///
+/// The v1.0.5 fix (`find_expense_ids_linked_to_other_transactions`) must keep working
+/// with a group id present: adding `group_id` to the create path must not change the
+/// matching predicate. The regression it guards cost EUR 31.31 across 5 collisions.
+#[tokio::test]
+async fn test_collision_fix_still_holds_for_group_transactions() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+
+    let first = fx.add_group_transaction("KLIA Ekspres", "-39.20", "2026-10-03T12:00:00Z");
+    let first_result = fx
+        .service
+        .sync_transaction(first)
+        .await
+        .expect("First sync should succeed");
+    assert_eq!(first_result["status"], "created");
+
+    let second = fx.add_group_transaction("KLIA Ekspres", "-39.20", "2026-10-04T12:00:00Z");
+    let second_result = fx
+        .service
+        .sync_transaction(second)
+        .await
+        .expect("Second sync should succeed");
+
+    assert_eq!(
+        second_result["status"], "created",
+        "A second same-total group transaction must create its own expense"
+    );
+    assert_eq!(fx.stub.created_count(), 2);
+
+    let first_id = fx.linked_expense_id(first).expect("First should be linked");
+    let second_id = fx
+        .linked_expense_id(second)
+        .expect("Second should be linked");
+    assert_ne!(
+        first_id, second_id,
+        "Two transactions must never share one external expense, group or not"
+    );
+
+    assert_eq!(
+        fx.stub.created_group_ids(),
+        vec![Some(103_140_176_i64), Some(103_140_176_i64)],
+        "Both expenses belong in the group; distinctness must not come from dropping it"
+    );
+}
+
+/// A transaction still sees its OWN linked expense as a candidate when a group is set.
+///
+/// Guards the over-blunt version of the collision fix: excluding every expense with
+/// any sync record would also hide a transaction's own expense and break re-sync
+/// after an edit, which matters more now that the group makes edits re-push.
+#[tokio::test]
+async fn test_group_transaction_still_matches_its_own_expense() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+
+    let transaction = fx.add_group_transaction("Uno Pizza", "-68.00", "2026-10-03T12:00:00Z");
+    fx.service
+        .sync_transaction(transaction)
+        .await
+        .expect("Sync should succeed");
+    let own_expense_id = fx
+        .linked_expense_id(transaction)
+        .expect("Should be linked after sync");
+
+    let candidates = fx
+        .service
+        .find_split_match(transaction)
+        .await
+        .expect("Matching should succeed");
+
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.external_expense_id == own_expense_id),
+        "A group transaction must still see its own expense as a candidate"
+    );
+}
+
+// ============================================================================
+// Update path: the same expense is updated, and the group survives the edit
+// ============================================================================
+
+/// Editing an already-synced group transaction updates the SAME expense and keeps the
+/// group, rather than creating a second one or silently un-grouping it.
+///
+/// `UpdateExternalExpense` had no `group_id` field at all, and SplitPro's
+/// `update_expense` sent `"groupId": null` unconditionally. Since the update handler
+/// re-pushes on every PUT, a grouped expense was one edit away from being moved out of
+/// its group.
+#[tokio::test]
+async fn test_editing_a_synced_group_transaction_keeps_the_group_on_the_same_expense() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+
+    let transaction = fx.add_group_transaction("Thai massage", "-100.00", "2026-12-01T12:00:00Z");
+    fx.service
+        .sync_transaction(transaction)
+        .await
+        .expect("Initial sync should succeed");
+    let expense_id = fx
+        .linked_expense_id(transaction)
+        .expect("Should be linked after the first sync");
+    assert_eq!(fx.stub.created_count(), 1);
+
+    // Re-push the way `PUT /transactions/:id` does.
+    fx.service
+        .sync_on_update(transaction)
+        .await
+        .expect("Re-push should succeed");
+
+    assert_eq!(
+        fx.stub.created_count(),
+        1,
+        "An edit must UPDATE the existing expense, never create a second one"
+    );
+    assert_eq!(
+        fx.stub.updated_expense_ids(),
+        vec![expense_id.clone()],
+        "The update must target the expense this transaction already owns"
+    );
+    assert_eq!(
+        fx.stub.updated_group_ids(),
+        vec![Some(103_140_176_i64)],
+        "The edit must carry the group id, or the expense is moved out of its group"
+    );
+    assert_eq!(
+        fx.linked_expense_id(transaction),
+        Some(expense_id),
+        "The link must not move"
+    );
+}
+
+/// A re-push sends the identical date string, so an edit cannot shift the calendar day.
+///
+/// Issue #100 (Splitwise localising an offset-less datetime) is out of scope, but group
+/// support makes `update_expense` run on more edits, so the question "does a re-push
+/// move the date" has to be answered rather than assumed. Create and update use the
+/// same formatter on the same `DateTime<Utc>`, so a re-push is idempotent for dates.
+#[tokio::test]
+async fn test_re_push_does_not_shift_the_expense_date() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+
+    let transaction = fx.add_group_transaction("Date check", "-45.00", "2026-12-01T23:30:00Z");
+    fx.service
+        .sync_transaction(transaction)
+        .await
+        .expect("Initial sync should succeed");
+
+    let created = fx.stub.created();
+    let pushed_date = created.first().expect("One expense").date;
+
+    fx.service
+        .sync_on_update(transaction)
+        .await
+        .expect("Re-push should succeed");
+
+    let expenses = fx.stub.expenses();
+    let stored = expenses
+        .first()
+        .expect("The stub should still hold the expense");
+    assert_eq!(
+        stored.date,
+        pushed_date.to_rfc3339(),
+        "A re-push must send the same instant it created the expense with"
+    );
+    assert_eq!(
+        pushed_date.date_naive().to_string(),
+        "2026-12-01",
+        "And that instant must still be the transaction's own day"
+    );
+}
+
+/// Removing a member from a group leaves already-synced transactions untouched.
+#[tokio::test]
+async fn test_removing_a_group_member_leaves_synced_transactions_alone() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+
+    let transaction = fx.add_group_transaction("Thai massage", "-100.00", "2026-12-01T12:00:00Z");
+    fx.service
+        .sync_transaction(transaction)
+        .await
+        .expect("Sync should succeed");
+
+    let splits_before = stored_splits(&fx.pool, transaction);
+    let ids_before = stored_split_ids(&fx.pool, transaction);
+    assert_eq!(splits_before.len(), 4);
+
+    fx.remove_member(fx.person_ids[3]);
+
+    let splits_after = stored_splits(&fx.pool, transaction);
+    assert_eq!(
+        splits_before, splits_after,
+        "Editing group membership must not rewrite history"
+    );
+    assert_eq!(
+        ids_before,
+        stored_split_ids(&fx.pool, transaction),
+        "Split row identity must survive, or the sync records hanging off it are orphaned"
+    );
+    assert!(
+        fx.linked_expense_id(transaction).is_some(),
+        "The expense link must survive a membership edit"
+    );
+}
+
+// ============================================================================
+// Update path through the API: assert the STORED value, not the response
+// ============================================================================
+
+/// Set up a user with two groups and return everything an API-level test needs.
+struct ApiGroupCtx {
+    server: axum_test::TestServer,
+    token: String,
+    pool: DbPool,
+    account_id: Uuid,
+    category_id: Uuid,
+    group_a: Uuid,
+    group_b: Uuid,
+    person_ids: Vec<Uuid>,
+    _cleanup: UserCleanup,
+}
+
+async fn setup_api_group_ctx(label: &str) -> ApiGroupCtx {
+    let server = create_test_server().await;
+    let pool = get_test_db_pool();
+    let timestamp = Utc::now().timestamp_nanos_opt().unwrap();
+
+    let auth = register_test_user(
+        &server,
+        &format!("sg_{}_{}", label, timestamp),
+        &format!("sg_{}_{}@example.com", label, timestamp),
+        "SecurePass123!",
+        "Split Group User",
+    )
+    .await;
+
+    let account = create_test_account(&server, &auth.token, "Group Account").await;
+    let category = create_test_category(&server, &auth.token, "Group Category").await;
+
+    let mut person_ids = Vec::new();
+    for index in 0..4 {
+        let person =
+            create_test_person(&server, &auth.token, &format!("Member {}", index + 1)).await;
+        person_ids.push(person.id);
+    }
+
+    // Group A holds the first three people, group B the last two, so they overlap on
+    // one person: that overlap is what proves an upsert preserved a row rather than
+    // deleting and recreating it.
+    let group_a: serde_json::Value = extract_json(
+        post_authenticated(
+            &server,
+            "/api/v1/split-groups",
+            &auth.token,
+            &json!({"name": "Group A", "person_ids": [person_ids[0], person_ids[1], person_ids[2]]}),
+        )
+        .await,
+    );
+    let group_b: serde_json::Value = extract_json(
+        post_authenticated(
+            &server,
+            "/api/v1/split-groups",
+            &auth.token,
+            &json!({"name": "Group B", "person_ids": [person_ids[2], person_ids[3]]}),
+        )
+        .await,
+    );
+
+    ApiGroupCtx {
+        server,
+        token: auth.token,
+        pool: pool.clone(),
+        account_id: account.id,
+        category_id: category.id,
+        group_a: Uuid::parse_str(group_a["id"].as_str().unwrap()).unwrap(),
+        group_b: Uuid::parse_str(group_b["id"].as_str().unwrap()).unwrap(),
+        person_ids,
+        _cleanup: UserCleanup {
+            pool,
+            user_id: auth.user.id,
+        },
+    }
+}
+
+/// A PUT that sets, changes, and clears `split_group_id` moves the STORED value each
+/// time.
+///
+/// This is the test the brief asked for by name, and the one that catches the most
+/// likely way this feature ships broken. There is no `deny_unknown_fields` in
+/// `backend/src`, so if `split_group_id` were missing from `UpdateTransactionRequest`
+/// the PUT would return 200 and discard it. There are two further silent-drop sites
+/// behind that one, neither of which the compiler catches: the hand-written
+/// `UpdateTransaction { .. }` literal in `transaction_service`, and the per-field
+/// `if let Some(..)` UPDATE arms in `repositories::transaction`.
+#[tokio::test]
+async fn test_put_sets_changes_and_clears_the_stored_split_group() {
+    let ctx = setup_api_group_ctx("setclear").await;
+
+    // Create unsplit, with no group.
+    let created: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/transactions",
+            &ctx.token,
+            &json!({
+                "account_id": ctx.account_id,
+                "category_id": ctx.category_id,
+                "title": "Group label round trip",
+                "amount": -90.00,
+                "date": "2026-12-01T12:00:00Z",
+                "skip_split_sync": true,
+            }),
+        )
+        .await,
+    );
+    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        stored_split_group_id(&ctx.pool, transaction_id),
+        None,
+        "A transaction created without a group must have none"
+    );
+
+    // SET.
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({"split_group_id": ctx.group_a}),
+    )
+    .await;
+    assert_status(&response, 200);
+    assert_eq!(
+        stored_split_group_id(&ctx.pool, transaction_id),
+        Some(ctx.group_a),
+        "Setting the group must change the STORED value, not just the response"
+    );
+
+    // Setting a group on an unsplit transaction derives the shares.
+    assert_eq!(
+        stored_splits(&ctx.pool, transaction_id).len(),
+        3,
+        "Group A has three members, so three rows are derived"
+    );
+
+    // CHANGE. The existing rows came FROM group A, so switching re-derives them
+    // rather than being refused: there is no hand-set amount to protect.
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({"split_group_id": ctx.group_b}),
+    )
+    .await;
+    assert_status(&response, 200);
+    assert_eq!(
+        stored_split_group_id(&ctx.pool, transaction_id),
+        Some(ctx.group_b),
+        "Changing the group must move the stored value"
+    );
+    let after_switch = stored_splits(&ctx.pool, transaction_id);
+    assert_eq!(
+        after_switch.len(),
+        2,
+        "Group B has two members, so the rows must follow the new group"
+    );
+    let people_after: Vec<Uuid> = after_switch.iter().map(|(person, _)| *person).collect();
+    assert!(
+        people_after.contains(&ctx.person_ids[2]) && people_after.contains(&ctx.person_ids[3]),
+        "The rows must be group B's members"
+    );
+
+    // An unrelated PUT must leave it alone: absent means "do not change".
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({"title": "Renamed, group untouched"}),
+    )
+    .await;
+    assert_status(&response, 200);
+    assert_eq!(
+        stored_split_group_id(&ctx.pool, transaction_id),
+        Some(ctx.group_b),
+        "A PUT that does not mention the group must not clear it"
+    );
+
+    // CLEAR with an explicit null.
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({"split_group_id": null}),
+    )
+    .await;
+    assert_status(&response, 200);
+    assert_eq!(
+        stored_split_group_id(&ctx.pool, transaction_id),
+        None,
+        "An explicit null must CLEAR the group; this is why the field is a double-Option"
+    );
+}
+
+/// Creating a transaction with a group and no splits derives equal shares server-side.
+#[tokio::test]
+async fn test_create_with_a_group_derives_equal_shares() {
+    let ctx = setup_api_group_ctx("derive").await;
+
+    let created: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/transactions",
+            &ctx.token,
+            &json!({
+                "account_id": ctx.account_id,
+                "category_id": ctx.category_id,
+                "title": "Derived from group",
+                "amount": -100.00,
+                "date": "2026-12-01T12:00:00Z",
+                "split_group_id": ctx.group_a,
+                "skip_split_sync": true,
+            }),
+        )
+        .await,
+    );
+    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+
+    assert_eq!(
+        stored_split_group_id(&ctx.pool, transaction_id),
+        Some(ctx.group_a)
+    );
+
+    let splits = stored_splits(&ctx.pool, transaction_id);
+    assert_eq!(
+        splits.len(),
+        3,
+        "Group A has three members; the owner's share is derived, never stored"
+    );
+    for (_, amount) in &splits {
+        assert_eq!(
+            amount,
+            &dec("25.00"),
+            "100.00 across three members plus the owner is 25.00 each"
+        );
+    }
+
+    let members_total: BigDecimal = splits.iter().map(|(_, amount)| amount.clone()).sum();
+    assert_eq!(
+        dec("100.00") - members_total,
+        dec("25.00"),
+        "The owner's derived share must match"
+    );
+}
+
+/// Explicit splits beat the group's equal shares, which is what "editable afterwards"
+/// means.
+#[tokio::test]
+async fn test_explicit_splits_win_over_group_derivation() {
+    let ctx = setup_api_group_ctx("explicit").await;
+
+    let created: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/transactions",
+            &ctx.token,
+            &json!({
+                "account_id": ctx.account_id,
+                "category_id": ctx.category_id,
+                "title": "Hand-tuned group split",
+                "amount": -100.00,
+                "date": "2026-12-01T12:00:00Z",
+                "split_group_id": ctx.group_a,
+                "splits": [
+                    {"person_id": ctx.person_ids[0], "amount": 10.00},
+                    {"person_id": ctx.person_ids[1], "amount": 20.00},
+                ],
+                "skip_split_sync": true,
+            }),
+        )
+        .await,
+    );
+    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+
+    let splits = stored_splits(&ctx.pool, transaction_id);
+    assert_eq!(
+        splits.len(),
+        2,
+        "The explicit list must be honoured verbatim"
+    );
+    assert_eq!(splits[0].1, dec("10.00"));
+    assert_eq!(splits[1].1, dec("20.00"));
+    assert_eq!(
+        stored_split_group_id(&ctx.pool, transaction_id),
+        Some(ctx.group_a),
+        "The group label still records how the split was made"
+    );
+}
+
+/// Assigning a group to a transaction that already has free-form splits is REFUSED,
+/// not silently resolved.
+///
+/// Both plausible silent behaviours are wrong: re-deriving would overwrite amounts the
+/// owner set by hand, and keeping the old rows could leave a split for a non-member,
+/// making the group label describe a split it does not match.
+#[tokio::test]
+async fn test_assigning_a_group_over_existing_free_form_splits_is_refused() {
+    let ctx = setup_api_group_ctx("conflict").await;
+
+    let created: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/transactions",
+            &ctx.token,
+            &json!({
+                "account_id": ctx.account_id,
+                "category_id": ctx.category_id,
+                "title": "Free-form first",
+                "amount": -60.00,
+                "date": "2026-12-01T12:00:00Z",
+                "splits": [{"person_id": ctx.person_ids[3], "amount": 30.00}],
+                "skip_split_sync": true,
+            }),
+        )
+        .await,
+    );
+    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+    let splits_before = stored_splits(&ctx.pool, transaction_id);
+
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({"split_group_id": ctx.group_a}),
+    )
+    .await;
+
+    assert_eq!(
+        response.status_code().as_u16(),
+        422,
+        "Assigning a group over existing splits must be refused, body: {:?}",
+        response.text()
+    );
+    assert_eq!(
+        stored_split_group_id(&ctx.pool, transaction_id),
+        None,
+        "The refused PUT must not have stored the group"
+    );
+    assert_eq!(
+        stored_splits(&ctx.pool, transaction_id),
+        splits_before,
+        "The refused PUT must not have touched the splits"
+    );
+}
+
+/// A split for someone outside the group is refused, naming them.
+#[tokio::test]
+async fn test_split_with_a_non_member_is_refused_while_a_group_is_set() {
+    let ctx = setup_api_group_ctx("stranger").await;
+
+    let created: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/transactions",
+            &ctx.token,
+            &json!({
+                "account_id": ctx.account_id,
+                "category_id": ctx.category_id,
+                "title": "Group plus a stranger",
+                "amount": -60.00,
+                "date": "2026-12-01T12:00:00Z",
+                "split_group_id": ctx.group_a,
+                "skip_split_sync": true,
+            }),
+        )
+        .await,
+    );
+    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+
+    // person_ids[3] is in group B only.
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({
+            "splits": [{"person_id": ctx.person_ids[3], "amount": 15.00}],
+        }),
+    )
+    .await;
+
+    assert_eq!(
+        response.status_code().as_u16(),
+        422,
+        "A split for a non-member must be refused, body: {:?}",
+        response.text()
+    );
+    let body = response.text();
+    assert!(
+        body.contains("Member 4"),
+        "The error must name the person, got: {}",
+        body
+    );
+}
+
+/// Group A to group B: shared members keep their row IDENTITY, departed members are
+/// removed, new members are added.
+///
+/// Row identity is the point. `split_sync_records.transaction_split_id` cascades on
+/// delete, so a delete-and-recreate would discard the sync record and leave the
+/// upstream expense claimed by nothing. That is the shape of the bug that lost
+/// EUR 31.31 and became the v1.0.5 fix.
+#[tokio::test]
+async fn test_switching_groups_upserts_shared_members_and_removes_departed_ones() {
+    let ctx = setup_api_group_ctx("switch").await;
+
+    let created: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/transactions",
+            &ctx.token,
+            &json!({
+                "account_id": ctx.account_id,
+                "category_id": ctx.category_id,
+                "title": "Switching groups",
+                "amount": -120.00,
+                "date": "2026-12-01T12:00:00Z",
+                "split_group_id": ctx.group_a,
+                "skip_split_sync": true,
+            }),
+        )
+        .await,
+    );
+    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+
+    let splits_a = stored_splits(&ctx.pool, transaction_id);
+    assert_eq!(splits_a.len(), 3, "Group A has three members");
+
+    // The row id of the person who is in BOTH groups.
+    let shared_person = ctx.person_ids[2];
+    let shared_row_id_before = {
+        let mut conn = ctx.pool.get().unwrap();
+        transaction_splits::table
+            .filter(transaction_splits::transaction_id.eq(transaction_id))
+            .filter(transaction_splits::person_id.eq(shared_person))
+            .select(transaction_splits::id)
+            .first::<Uuid>(&mut conn)
+            .expect("Shared member should have a split row")
+    };
+
+    // Switch to group B, saying explicitly what the splits become.
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({
+            "split_group_id": ctx.group_b,
+            "splits": [
+                {"person_id": ctx.person_ids[2], "amount": 40.00},
+                {"person_id": ctx.person_ids[3], "amount": 40.00},
+            ],
+        }),
+    )
+    .await;
+    assert_status(&response, 200);
+
+    assert_eq!(
+        stored_split_group_id(&ctx.pool, transaction_id),
+        Some(ctx.group_b)
+    );
+
+    let splits_b = stored_splits(&ctx.pool, transaction_id);
+    assert_eq!(splits_b.len(), 2, "Group B has two members");
+
+    let people_after: Vec<Uuid> = splits_b.iter().map(|(person, _)| *person).collect();
+    assert!(
+        people_after.contains(&ctx.person_ids[2]) && people_after.contains(&ctx.person_ids[3]),
+        "Both group B members must have a row"
+    );
+    assert!(
+        !people_after.contains(&ctx.person_ids[0]) && !people_after.contains(&ctx.person_ids[1]),
+        "People only in group A must be gone"
+    );
+
+    let shared_row_id_after = {
+        let mut conn = ctx.pool.get().unwrap();
+        transaction_splits::table
+            .filter(transaction_splits::transaction_id.eq(transaction_id))
+            .filter(transaction_splits::person_id.eq(shared_person))
+            .select(transaction_splits::id)
+            .first::<Uuid>(&mut conn)
+            .expect("Shared member should still have a split row")
+    };
+    assert_eq!(
+        shared_row_id_before, shared_row_id_after,
+        "A member in both groups must keep the SAME split row, so its sync record survives"
+    );
+}
+
+/// Clearing the group leaves the split rows exactly as they were.
+///
+/// They are ordinary rows. Deleting them would be silent data loss, and would also
+/// cascade away their sync records, orphaning the upstream expense.
+#[tokio::test]
+async fn test_clearing_the_group_leaves_the_splits_untouched() {
+    let ctx = setup_api_group_ctx("clear").await;
+
+    let created: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/transactions",
+            &ctx.token,
+            &json!({
+                "account_id": ctx.account_id,
+                "category_id": ctx.category_id,
+                "title": "Clearing the group",
+                "amount": -90.00,
+                "date": "2026-12-01T12:00:00Z",
+                "split_group_id": ctx.group_a,
+                "skip_split_sync": true,
+            }),
+        )
+        .await,
+    );
+    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+
+    let splits_before = stored_splits(&ctx.pool, transaction_id);
+    let ids_before = stored_split_ids(&ctx.pool, transaction_id);
+    assert_eq!(splits_before.len(), 3);
+
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({"split_group_id": null}),
+    )
+    .await;
+    assert_status(&response, 200);
+
+    assert_eq!(stored_split_group_id(&ctx.pool, transaction_id), None);
+    assert_eq!(
+        stored_splits(&ctx.pool, transaction_id),
+        splits_before,
+        "Clearing the label must not change any share"
+    );
+    assert_eq!(
+        stored_split_ids(&ctx.pool, transaction_id),
+        ids_before,
+        "Clearing the label must not recreate any row"
+    );
+}
+
+/// Changing the amount of a group transaction re-derives shares that still sum exactly.
+#[tokio::test]
+async fn test_changing_the_amount_re_derives_shares_that_sum_exactly() {
+    let ctx = setup_api_group_ctx("amount").await;
+
+    let created: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/transactions",
+            &ctx.token,
+            &json!({
+                "account_id": ctx.account_id,
+                "category_id": ctx.category_id,
+                "title": "Amount change",
+                "amount": -100.00,
+                "date": "2026-12-01T12:00:00Z",
+                "split_group_id": ctx.group_a,
+                "skip_split_sync": true,
+            }),
+        )
+        .await,
+    );
+    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+    assert_eq!(stored_splits(&ctx.pool, transaction_id).len(), 3);
+
+    // 100.02 across three members plus the owner: 25.00 each, 2 cents to the owner.
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({"amount": -100.02}),
+    )
+    .await;
+    assert_status(&response, 200);
+
+    let splits = stored_splits(&ctx.pool, transaction_id);
+    assert_eq!(splits.len(), 3, "Still one row per member");
+    for (_, amount) in &splits {
+        assert_eq!(
+            amount,
+            &dec("25.00"),
+            "Members must stay exactly equal to one another"
+        );
+    }
+
+    let members_total: BigDecimal = splits.iter().map(|(_, amount)| amount.clone()).sum();
+    assert_eq!(
+        dec("100.02") - members_total,
+        dec("25.02"),
+        "The owner absorbs the spare cents and the total reconciles exactly"
+    );
+}
+
+/// Free-form splits still behave exactly as before when no group is involved.
+#[tokio::test]
+async fn test_free_form_splits_are_unchanged_without_a_group() {
+    let ctx = setup_api_group_ctx("freeform").await;
+
+    let created: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/transactions",
+            &ctx.token,
+            &json!({
+                "account_id": ctx.account_id,
+                "category_id": ctx.category_id,
+                "title": "Plain free-form split",
+                "amount": -50.00,
+                "date": "2026-12-01T12:00:00Z",
+                "splits": [{"person_id": ctx.person_ids[0], "amount": 17.50}],
+                "skip_split_sync": true,
+            }),
+        )
+        .await,
+    );
+    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+
+    assert_eq!(
+        stored_split_group_id(&ctx.pool, transaction_id),
+        None,
+        "A free-form split must carry no group"
+    );
+    let splits = stored_splits(&ctx.pool, transaction_id);
+    assert_eq!(splits.len(), 1);
+    assert_eq!(splits[0].1, dec("17.50"));
+
+    // An amount change with no group must NOT re-derive anything.
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({"amount": -70.00}),
+    )
+    .await;
+    assert_status(&response, 200);
+
+    let splits = stored_splits(&ctx.pool, transaction_id);
+    assert_eq!(
+        splits[0].1,
+        dec("17.50"),
+        "Without a group, an amount change must leave free-form shares alone"
+    );
+}
+
+// ============================================================================
+// Group CRUD, ownership, and the deny_unknown_fields guard
+// ============================================================================
+
+/// Group CRUD round-trips, and `split_ways` reports members PLUS the owner.
+#[tokio::test]
+async fn test_group_crud_round_trip() {
+    let ctx = setup_api_group_ctx("crud").await;
+
+    let group: serde_json::Value = extract_json(
+        get_authenticated(
+            &ctx.server,
+            &format!("/api/v1/split-groups/{}", ctx.group_a),
+            &ctx.token,
+        )
+        .await,
+    );
+    assert_eq!(group["name"], "Group A");
+    assert_eq!(
+        group["split_ways"], 4,
+        "Three members plus the owner is a four-way split"
+    );
+    assert_eq!(group["members"].as_array().unwrap().len(), 3);
+
+    // Rename.
+    let renamed: serde_json::Value = extract_json(
+        put_authenticated(
+            &ctx.server,
+            &format!("/api/v1/split-groups/{}", ctx.group_a),
+            &ctx.token,
+            &json!({"name": "Thai Massaaaaa"}),
+        )
+        .await,
+    );
+    assert_eq!(renamed["name"], "Thai Massaaaaa");
+
+    // Replace membership.
+    let updated: serde_json::Value = extract_json(
+        put_authenticated(
+            &ctx.server,
+            &format!("/api/v1/split-groups/{}/members", ctx.group_a),
+            &ctx.token,
+            &json!({"person_ids": [ctx.person_ids[0]]}),
+        )
+        .await,
+    );
+    assert_eq!(updated["members"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        updated["split_ways"], 2,
+        "One member plus the owner is a two-way split"
+    );
+
+    // List.
+    let groups: serde_json::Value =
+        extract_json(get_authenticated(&ctx.server, "/api/v1/split-groups", &ctx.token).await);
+    assert_eq!(groups.as_array().unwrap().len(), 2);
+
+    // Delete.
+    let response = delete_authenticated(
+        &ctx.server,
+        &format!("/api/v1/split-groups/{}", ctx.group_a),
+        &ctx.token,
+    )
+    .await;
+    assert_status(&response, 204);
+
+    let response = get_authenticated(
+        &ctx.server,
+        &format!("/api/v1/split-groups/{}", ctx.group_a),
+        &ctx.token,
+    )
+    .await;
+    assert_status(&response, 404);
+}
+
+/// Deleting a group clears the label and leaves the transaction and its splits intact.
+///
+/// The FK is `ON DELETE SET NULL`. `CASCADE` here would delete TRANSACTIONS, which
+/// would be silent destruction of ledger rows.
+#[tokio::test]
+async fn test_deleting_a_group_keeps_the_transaction_and_its_splits() {
+    let ctx = setup_api_group_ctx("groupdel").await;
+
+    let created: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/transactions",
+            &ctx.token,
+            &json!({
+                "account_id": ctx.account_id,
+                "category_id": ctx.category_id,
+                "title": "Survives group deletion",
+                "amount": -90.00,
+                "date": "2026-12-01T12:00:00Z",
+                "split_group_id": ctx.group_a,
+                "skip_split_sync": true,
+            }),
+        )
+        .await,
+    );
+    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+    let splits_before = stored_splits(&ctx.pool, transaction_id);
+    assert_eq!(splits_before.len(), 3);
+
+    let response = delete_authenticated(
+        &ctx.server,
+        &format!("/api/v1/split-groups/{}", ctx.group_a),
+        &ctx.token,
+    )
+    .await;
+    assert_status(&response, 204);
+
+    let response = get_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+    )
+    .await;
+    assert_status(&response, 200);
+
+    assert_eq!(
+        stored_split_group_id(&ctx.pool, transaction_id),
+        None,
+        "The label must be cleared, not cascade into the transaction"
+    );
+    assert_eq!(
+        stored_splits(&ctx.pool, transaction_id),
+        splits_before,
+        "Deleting a group must never touch the ledger"
+    );
+}
+
+/// An unknown field on a group request is REJECTED rather than silently ignored.
+///
+/// `#[serde(deny_unknown_fields)]` on the new request structs is a deliberate local
+/// exception: there are zero occurrences anywhere else in `backend/src`, which is why
+/// a typo'd field name elsewhere returns 200 and does nothing.
+#[tokio::test]
+async fn test_unknown_field_on_a_group_request_is_rejected() {
+    let ctx = setup_api_group_ctx("unknown").await;
+
+    let response = post_authenticated(
+        &ctx.server,
+        "/api/v1/split-groups",
+        &ctx.token,
+        &json!({"name": "Typo group", "persons_ids": [ctx.person_ids[0]]}),
+    )
+    .await;
+
+    assert_eq!(
+        response.status_code().as_u16(),
+        422,
+        "A misspelled field must not be silently dropped, body: {:?}",
+        response.text()
+    );
+}
+
+/// A group cannot be used, read, or edited by another user.
+#[tokio::test]
+async fn test_split_groups_are_scoped_to_their_owner() {
+    let ctx = setup_api_group_ctx("owner").await;
+    let other = setup_api_group_ctx("intruder").await;
+
+    let response = get_authenticated(
+        &ctx.server,
+        &format!("/api/v1/split-groups/{}", other.group_a),
+        &ctx.token,
+    )
+    .await;
+    assert!(
+        response.status_code().as_u16() >= 400,
+        "Reading another user's group must fail, got {}",
+        response.status_code()
+    );
+
+    // And it cannot be attached to a transaction either.
+    let response = post_authenticated(
+        &ctx.server,
+        "/api/v1/transactions",
+        &ctx.token,
+        &json!({
+            "account_id": ctx.account_id,
+            "category_id": ctx.category_id,
+            "title": "Borrowing someone else's group",
+            "amount": -10.00,
+            "date": "2026-12-01T12:00:00Z",
+            "split_group_id": other.group_a,
+            "skip_split_sync": true,
+        }),
+    )
+    .await;
+    assert!(
+        response.status_code().as_u16() >= 400,
+        "Using another user's group must fail, got {} body {:?}",
+        response.status_code(),
+        response.text()
+    );
+}
+
+/// Group endpoints require authentication.
+#[tokio::test]
+async fn test_split_group_endpoints_require_auth() {
+    let server = create_test_server().await;
+
+    let response = get_unauthenticated(&server, "/api/v1/split-groups").await;
+    assert_status(&response, 401);
+
+    let response =
+        post_unauthenticated(&server, "/api/v1/split-groups", &json!({"name": "Nope"})).await;
+    assert_status(&response, 401);
+}
+
+/// A group cannot contain another user's person.
+#[tokio::test]
+async fn test_group_members_must_belong_to_the_owner() {
+    let ctx = setup_api_group_ctx("memberowner").await;
+    let other = setup_api_group_ctx("memberthief").await;
+
+    let response = post_authenticated(
+        &ctx.server,
+        "/api/v1/split-groups",
+        &ctx.token,
+        &json!({"name": "Borrowed member", "person_ids": [other.person_ids[0]]}),
+    )
+    .await;
+
+    assert!(
+        response.status_code().as_u16() >= 400,
+        "A group must not accept another user's person, got {}",
+        response.status_code()
+    );
+}
+
+/// The same person twice in one group is rejected rather than stored.
+#[tokio::test]
+async fn test_duplicate_member_is_rejected() {
+    let ctx = setup_api_group_ctx("dupe").await;
+
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/split-groups/{}/members", ctx.group_a),
+        &ctx.token,
+        &json!({"person_ids": [ctx.person_ids[0], ctx.person_ids[0]]}),
+    )
+    .await;
+
+    assert_eq!(
+        response.status_code().as_u16(),
+        422,
+        "A duplicate member must be refused, body: {:?}",
+        response.text()
+    );
+}

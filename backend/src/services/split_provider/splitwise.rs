@@ -8,7 +8,8 @@ use crate::types::SplitProviderType;
 
 use super::{
     CreateExternalExpense, ExpenseUser, ExternalExpenseDetail, ExternalExpenseResult,
-    ExternalExpenseUser, SplitProvider, SplitProviderError, UpdateExternalExpense,
+    ExternalExpenseUser, ExternalGroup, ExternalGroupMember, SplitProvider, SplitProviderError,
+    UpdateExternalExpense,
 };
 
 /// Splitwise API provider implementation
@@ -212,6 +213,14 @@ impl SplitProvider for SplitwiseProvider {
                 "date".to_string(),
                 date.format("%Y-%m-%dT%H:%M:%S").to_string(),
             ));
+        }
+        // Add group_id when the transaction belongs to a mapped split group.
+        //
+        // Omitting the parameter leaves the expense's existing group untouched, which
+        // is the correct behaviour for an ungrouped transaction. Sending it keeps a
+        // grouped expense in its group across edits.
+        if let Some(group_id) = request.group_id {
+            params.push(("group_id".to_string(), group_id.to_string()));
         }
         if let Some(notes) = request.notes {
             params.push(("details".to_string(), notes));
@@ -521,6 +530,61 @@ impl SplitProvider for SplitwiseProvider {
         }))
     }
 
+    async fn get_groups(
+        &self,
+        credentials: &Value,
+    ) -> Result<Vec<ExternalGroup>, SplitProviderError> {
+        let access_token = Self::get_access_token(credentials)?;
+
+        let response = self
+            .http_client
+            .get(format!("{}/get_groups", Self::BASE_URL))
+            .bearer_auth(&access_token)
+            .send()
+            .await
+            .map_err(|e| SplitProviderError::NetworkError(e.to_string()))?;
+
+        let status = response.status();
+        let body = response
+            .text()
+            .await
+            .unwrap_or_else(|_| "Failed to read response body".to_string());
+
+        if !status.is_success() {
+            return Err(Self::map_status_error(status, &body));
+        }
+
+        let json_response: SplitwiseGetGroupsResponse = serde_json::from_str(&body)
+            .map_err(|e| SplitProviderError::InvalidResponse(e.to_string()))?;
+
+        let groups = json_response
+            .groups
+            .unwrap_or_default()
+            .into_iter()
+            // Group 0 is Splitwise's "Non-group expenses" bucket, not a real group:
+            // its member list is every friend, and mapping onto it would mean
+            // "no group" while looking like a mapping. Omitting group_id already
+            // expresses that, so never offer it as a choice.
+            .filter(|group| group.id != 0)
+            .map(|group| ExternalGroup {
+                external_group_id: group.id.to_string(),
+                name: group.name.unwrap_or_else(|| format!("Group {}", group.id)),
+                members: group
+                    .members
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|member| ExternalGroupMember {
+                        external_user_id: member.id.to_string(),
+                        first_name: member.first_name.unwrap_or_default(),
+                        last_name: member.last_name.unwrap_or_default(),
+                    })
+                    .collect(),
+            })
+            .collect();
+
+        Ok(groups)
+    }
+
     async fn validate_credentials(&self, credentials: &Value) -> Result<bool, SplitProviderError> {
         let access_token = Self::get_access_token(credentials)?;
 
@@ -647,6 +711,21 @@ struct SplitwiseUserInfo {
 #[derive(Debug, Deserialize)]
 struct SplitwiseGetExpensesResponse {
     expenses: Option<Vec<SplitwiseExpense>>,
+}
+
+/// Response for GET /get_groups
+#[derive(Debug, Deserialize)]
+struct SplitwiseGetGroupsResponse {
+    groups: Option<Vec<SplitwiseGroup>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SplitwiseGroup {
+    id: i64,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    members: Option<Vec<SplitwiseUserInfo>>,
 }
 
 #[derive(Debug, Deserialize)]

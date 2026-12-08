@@ -1542,7 +1542,35 @@ async fn test_two_expenses_on_one_provider_refuses_rather_than_orphaning_one() {
         message
     );
 
-    // And nothing was destroyed: both expenses are still anchored.
+    // ---- ASSERT THE VALUE, NEVER THE SHAPE -----------------------------------
+    //
+    // The first version of this test asserted a row COUNT and "both ids still
+    // present", and passed while the refusal committed half an edit: one member's
+    // share had already been rewritten from 20.00 to 50.00 and the group label had
+    // already changed, leaving 110.00 of splits against a 100.00 expense. A count
+    // cannot see a wrong number. So assert the amounts and the stored label.
+    let after = stored_splits(&fx.pool, transaction);
+    assert_eq!(after.len(), 4, "No row may be added or removed");
+    for (_, amount) in &after {
+        assert_eq!(
+            amount,
+            &dec("20.00"),
+            "Every share must be EXACTLY as it was before the refused edit"
+        );
+    }
+    let total: BigDecimal = after.iter().map(|(_, amount)| amount.clone()).sum();
+    assert_eq!(
+        total,
+        dec("80.00"),
+        "And they must still sum to the pre-edit total, not the re-derived one"
+    );
+    assert_eq!(
+        stored_split_group_id(&fx.pool, transaction),
+        Some(fx.group_id),
+        "The group label must be rolled back to the ORIGINAL group, not left pointing \
+         at the one the refused edit asked for"
+    );
+
     let records = SplitSyncRecordRepository::find_by_transaction_id(&fx.pool, transaction)
         .expect("Failed to load sync records");
     let ids: std::collections::HashSet<String> = records
@@ -1554,10 +1582,69 @@ async fn test_two_expenses_on_one_provider_refuses_rather_than_orphaning_one() {
         "A refused edit must leave both expenses linked, found {:?}",
         ids
     );
-    assert_eq!(
-        stored_splits(&fx.pool, transaction).len(),
-        4,
-        "A refused edit must not have deleted any split row"
+}
+
+/// Emptying the splits of a SYNCED transaction is allowed again, group or not.
+///
+/// A refusal was added here and then removed. It had no group condition, so it blocked
+/// `splits: []` for every synced transaction in the app — 239 live ones, all free-form —
+/// in order to prevent an orphaned expense in a feature that is not even live. Worse,
+/// its error message advised "clear the split group first", which does nothing, because
+/// the check never looked at the group: the only escape was deleting the transaction.
+///
+/// Emptying the splits DOES orphan the remote expense. That is a pre-existing defect
+/// this change did not cause, is tracked separately, and must not be smuggled into a
+/// feature branch as a block on a legitimate action.
+#[tokio::test]
+async fn test_emptying_splits_on_a_synced_transaction_is_allowed() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+
+    // A GROUP transaction, synced.
+    let grouped = fx.add_group_transaction("Grouped", "-100.00", "2026-12-01T12:00:00Z");
+    fx.service
+        .sync_transaction(grouped)
+        .await
+        .expect("Initial sync should succeed");
+    assert!(fx.linked_expense_id(grouped).is_some());
+
+    let request: master_of_coin_backend::models::UpdateTransactionRequest =
+        serde_json::from_value(json!({ "splits": [] })).expect("request must deserialize");
+    master_of_coin_backend::services::transaction_service::update_transaction(
+        &fx.pool, grouped, fx.user_id, request,
+    )
+    .await
+    .expect("Emptying the splits of a synced GROUP transaction must be allowed");
+
+    assert!(
+        stored_splits(&fx.pool, grouped).is_empty(),
+        "The splits must actually be gone"
+    );
+
+    // And a FREE-FORM one, which is the 239-transaction case.
+    let free_form = fx.add_transaction_with_group(
+        "Free form",
+        "-40.00",
+        "2026-12-02T12:00:00Z",
+        None,
+        &fx.person_ids[..1],
+    );
+    fx.service
+        .sync_transaction(free_form)
+        .await
+        .expect("Free-form sync should succeed");
+    assert!(fx.linked_expense_id(free_form).is_some());
+
+    let request: master_of_coin_backend::models::UpdateTransactionRequest =
+        serde_json::from_value(json!({ "splits": [] })).expect("request must deserialize");
+    master_of_coin_backend::services::transaction_service::update_transaction(
+        &fx.pool, free_form, fx.user_id, request,
+    )
+    .await
+    .expect("Emptying the splits of a synced FREE-FORM transaction must be allowed");
+
+    assert!(
+        stored_splits(&fx.pool, free_form).is_empty(),
+        "Free-form behaviour must be exactly what it was before this feature"
     );
 }
 

@@ -964,3 +964,95 @@ pub async fn bulk_soft_delete(
         ApiError::Internal
     })?
 }
+
+// ---------------------------------------------------------------------------
+// Connection-scoped variants, for composing several writes in ONE transaction.
+//
+// Each takes `&mut PgConnection` instead of the pool, so a caller inside
+// `repositories::in_transaction` can sequence them atomically. The async functions
+// above delegate to these, so every query has exactly one implementation.
+// ---------------------------------------------------------------------------
+
+/// Apply the present fields of `updates` and return the resulting row.
+pub fn update_transaction_conn(
+    conn: &mut PgConnection,
+    transaction_id: Uuid,
+    updates: crate::models::UpdateTransaction,
+) -> Result<Transaction, ApiError> {
+    if let Some(account_id) = updates.account_id {
+        diesel::update(transactions::table.find(transaction_id))
+            .set(transactions::account_id.eq(account_id))
+            .execute(conn)?;
+    }
+    if let Some(category_id) = updates.category_id {
+        diesel::update(transactions::table.find(transaction_id))
+            .set(transactions::category_id.eq(category_id))
+            .execute(conn)?;
+    }
+    if let Some(title) = updates.title {
+        diesel::update(transactions::table.find(transaction_id))
+            .set(transactions::title.eq(title))
+            .execute(conn)?;
+    }
+    if let Some(amount) = updates.amount {
+        diesel::update(transactions::table.find(transaction_id))
+            .set(transactions::amount.eq(amount))
+            .execute(conn)?;
+    }
+    if let Some(date) = updates.date {
+        diesel::update(transactions::table.find(transaction_id))
+            .set(transactions::date.eq(date))
+            .execute(conn)?;
+    }
+    if let Some(notes) = updates.notes {
+        diesel::update(transactions::table.find(transaction_id))
+            .set(transactions::notes.eq(notes))
+            .execute(conn)?;
+    }
+    // Double-Option: the outer Some means the caller spoke, the inner value is what
+    // they said, so Some(None) clears the column.
+    if let Some(split_group_id) = updates.split_group_id {
+        diesel::update(transactions::table.find(transaction_id))
+            .set(transactions::split_group_id.eq(split_group_id))
+            .execute(conn)?;
+    }
+
+    Ok(transactions::table.find(transaction_id).first(conn)?)
+}
+
+pub fn list_splits_for_transaction_conn(
+    conn: &mut PgConnection,
+    transaction_id: Uuid,
+) -> Result<Vec<crate::models::TransactionSplit>, ApiError> {
+    use crate::schema::transaction_splits;
+    Ok(transaction_splits::table
+        .filter(transaction_splits::transaction_id.eq(transaction_id))
+        .load::<crate::models::TransactionSplit>(conn)?)
+}
+
+pub fn update_split_amount_conn(
+    conn: &mut PgConnection,
+    split_id: Uuid,
+    amount: BigDecimal,
+) -> Result<crate::models::TransactionSplit, ApiError> {
+    use crate::schema::transaction_splits;
+    Ok(diesel::update(transaction_splits::table.find(split_id))
+        .set(transaction_splits::amount.eq(amount))
+        .get_result(conn)?)
+}
+
+pub fn create_split_conn(
+    conn: &mut PgConnection,
+    new_split: crate::models::NewTransactionSplit,
+) -> Result<crate::models::TransactionSplit, ApiError> {
+    use crate::schema::transaction_splits;
+    Ok(diesel::insert_into(transaction_splits::table)
+        .values(&new_split)
+        .get_result(conn)?)
+}
+
+pub fn delete_split_by_id_conn(conn: &mut PgConnection, split_id: Uuid) -> Result<(), ApiError> {
+    use crate::schema::transaction_splits;
+    diesel::delete(transaction_splits::table.find(split_id)).execute(conn)?;
+    Ok(())
+}

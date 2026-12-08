@@ -271,3 +271,13 @@ pub async fn list_splits_for_people(
         ApiError::Internal
     })?
 }
+
+/// Connection-scoped lookup, so an error message built inside a database transaction
+/// can name a person without needing an `.await`.
+pub fn find_by_id_conn(
+    conn: &mut diesel::PgConnection,
+    person_id: Uuid,
+) -> Result<Person, ApiError> {
+    use diesel::prelude::*;
+    Ok(people::table.find(person_id).first::<Person>(conn)?)
+}

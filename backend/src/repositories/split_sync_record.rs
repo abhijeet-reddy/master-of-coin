@@ -217,6 +217,38 @@ impl SplitSyncRecordRepository {
     }
 
     /// Find all failed sync records for retry
+    // ---- Connection-scoped variants, for composing writes in one transaction ----
+
+    pub fn find_by_split_id_conn(
+        conn: &mut diesel::PgConnection,
+        transaction_split_id: Uuid,
+    ) -> ApiResult<Vec<SplitSyncRecord>> {
+        Ok(split_sync_records::table
+            .filter(split_sync_records::transaction_split_id.eq(transaction_split_id))
+            .load::<SplitSyncRecord>(conn)?)
+    }
+
+    pub fn find_by_split_and_provider_conn(
+        conn: &mut diesel::PgConnection,
+        transaction_split_id: Uuid,
+        split_provider_id: Uuid,
+    ) -> ApiResult<Option<SplitSyncRecord>> {
+        Ok(split_sync_records::table
+            .filter(split_sync_records::transaction_split_id.eq(transaction_split_id))
+            .filter(split_sync_records::split_provider_id.eq(split_provider_id))
+            .first::<SplitSyncRecord>(conn)
+            .optional()?)
+    }
+
+    pub fn create_conn(
+        conn: &mut diesel::PgConnection,
+        new_record: NewSplitSyncRecord,
+    ) -> ApiResult<SplitSyncRecord> {
+        Ok(diesel::insert_into(split_sync_records::table)
+            .values(&new_record)
+            .get_result::<SplitSyncRecord>(conn)?)
+    }
+
     pub fn find_failed_records(
         pool: &DbPool,
         max_retry_count: i32,

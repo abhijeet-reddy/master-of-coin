@@ -684,12 +684,20 @@ pub async fn update_transaction(
         None
     };
 
-    // Create update struct
+    // ---- Everything that MUTATES happens inside ONE database transaction --------
     //
-    // `split_group_id` is passed through as the double-Option it arrived as, so the
-    // repository can tell "leave alone" from "set to NULL". Forgetting this line is
-    // the single most likely way group support ships broken: the field would be
-    // parsed from JSON and thrown away, with no compile error and a 200 response.
+    // Previously the transaction row was written, then the split rows, and only then
+    // were three validations reached, each of which could `return Err`. With a
+    // connection per repository call there was nothing to roll back to, so a 422 left
+    // the ledger half-edited: in one case 110.00 of splits against a 100.00 expense,
+    // with the group label already changed. A refusal that corrupts state and then
+    // reports failure is worse than either outcome on its own, because the caller is
+    // told nothing happened.
+    //
+    // Cheap checks still run before this block (ownership, account and category, the
+    // group's own validity) because a check that can be cheap should be. But the
+    // guarantee no longer rests on remembering to order them that way: anything inside
+    // this closure that returns `Err` rolls the whole edit back.
     let updates = crate::models::UpdateTransaction {
         account_id: request.account_id,
         category_id: request.category_id,
@@ -700,335 +708,326 @@ pub async fn update_transaction(
         split_group_id: request.split_group_id,
     };
 
-    // Update transaction
-    let updated =
-        repositories::transaction::update_transaction(pool, transaction_id, updates).await?;
+    let request_splits = request.splits;
+    let members_for_closure = effective_members.clone();
+    let amount_was_given = request.amount.is_some();
+    let previous_amount = result.transaction.amount.clone();
+    let previous_group = result.transaction.split_group_id;
+
+    let (updated, splits) = repositories::in_transaction(
+        pool,
+        "update_transaction",
+        move |conn| -> Result<
+            (
+                crate::models::Transaction,
+                Option<Vec<crate::models::TransactionSplitResponse>>,
+            ),
+            ApiError,
+        > {
+            let updated =
+                repositories::transaction::update_transaction_conn(conn, transaction_id, updates)?;
+
+            // Re-read inside the transaction rather than trusting the earlier read.
+            let existing_split_rows =
+                repositories::transaction::list_splits_for_transaction_conn(conn, transaction_id)?;
+
+            let group_changed = previous_group != updated.split_group_id;
+            let amount_changed = updated.amount != previous_amount;
+
+            // Were the existing rows derived, or set by hand? Compared against what
+            // derivation would have produced for the OLD amount across the rows that
+            // actually exist.
+            let shares_were_derived = {
+                let expected = equal_member_shares(&previous_amount, existing_split_rows.len());
+                existing_split_rows.len() == expected.len()
+                    && existing_split_rows
+                        .iter()
+                        .all(|row| expected.iter().any(|share| &row.amount.abs() == share))
+            };
+
+            let split_pairs: Option<Vec<(Uuid, BigDecimal)>> = match request_splits {
+                Some(split_inputs) => {
+                    let mut seen_persons = HashSet::new();
+                    for input in &split_inputs {
+                        if !seen_persons.insert(input.person_id) {
+                            return Err(ApiError::Validation(
+                                "Duplicate person_id in splits".to_string(),
+                            ));
+                        }
+                    }
+                    let mut pairs = Vec::with_capacity(split_inputs.len());
+                    for input in split_inputs {
+                        let split_amount = BigDecimal::from_str(&input.amount.to_string())
+                            .map_err(|_| {
+                                ApiError::Validation("Invalid split amount".to_string())
+                            })?;
+                        pairs.push((input.person_id, split_amount));
+                    }
+                    Some(pairs)
+                }
+                None => match &members_for_closure {
+                    Some(members) if group_changed || amount_changed => {
+                        if group_changed || shares_were_derived {
+                            let shares = equal_member_shares(&updated.amount, members.len());
+                            Some(members.iter().copied().zip(shares).collect())
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                },
+            };
+
+            // A split for someone outside the group would make the group label describe
+            // a split it does not match. People who ALREADY have a row are
+            // grandfathered: membership is edited independently of history, so their
+            // rows legitimately outlive their membership, and refusing them made every
+            // past transaction un-editable after a single membership change.
+            if let (Some(members), Some(pairs)) = (&members_for_closure, &split_pairs) {
+                let member_set: HashSet<Uuid> = members.iter().copied().collect();
+                let grandfathered: HashSet<Uuid> = existing_split_rows
+                    .iter()
+                    .map(|row| row.person_id)
+                    .collect();
+                let mut strangers = Vec::new();
+                for (person_id, _) in pairs {
+                    if !member_set.contains(person_id) && !grandfathered.contains(person_id) {
+                        let name = repositories::person::find_by_id_conn(conn, *person_id)
+                            .map(|person| person.name)
+                            .unwrap_or_else(|_| person_id.to_string());
+                        strangers.push(name);
+                    }
+                }
+                if !strangers.is_empty() {
+                    return Err(ApiError::Validation(format!(
+                        "These people are not members of the split group: {}. Add them to \
+                         the group, or clear the group, before splitting with them.",
+                        strangers.join(", ")
+                    )));
+                }
+            }
+
+            let splits = if let Some(split_pairs) = split_pairs {
+                let existing_map: HashMap<Uuid, crate::models::TransactionSplit> =
+                    existing_split_rows
+                        .iter()
+                        .map(|s| (s.person_id, s.clone()))
+                        .collect();
+                let incoming_person_ids: HashSet<Uuid> = split_pairs
+                    .iter()
+                    .map(|(person_id, _)| *person_id)
+                    .collect();
+
+                let mut result_splits = Vec::new();
+                for (person_id, split_amount) in split_pairs {
+                    let person = repositories::person::find_by_id_conn(conn, person_id)?;
+                    if person.user_id != user_id {
+                        return Err(ApiError::Unauthorized(
+                            "Person does not belong to user".to_string(),
+                        ));
+                    }
+
+                    let signed_split_amount = if updated.amount > BigDecimal::from(0) {
+                        -split_amount.abs()
+                    } else {
+                        split_amount.abs()
+                    };
+
+                    if let Some(existing) = existing_map.get(&person_id) {
+                        result_splits.push(repositories::transaction::update_split_amount_conn(
+                            conn,
+                            existing.id,
+                            signed_split_amount,
+                        )?);
+                    } else {
+                        result_splits.push(repositories::transaction::create_split_conn(
+                            conn,
+                            NewTransactionSplit {
+                                transaction_id,
+                                person_id,
+                                amount: signed_split_amount,
+                                sync_skipped: false,
+                            },
+                        )?);
+                    }
+                }
+
+                // ---- Carry the remote expense forward across a membership change ----
+                //
+                // HARD RULE: a split row whose sync record points at a REMOTE EXPENSE is
+                // never implicitly deleted. `split_sync_records.transaction_split_id` is
+                // ON DELETE CASCADE, so dropping the last such row destroys the only
+                // pointer to the expense: it keeps billing the old people upstream and
+                // the re-push creates a SECOND one. Semantically it is the same expense;
+                // only who shares it changed. So the pointer is re-anchored onto a
+                // surviving row BEFORE the old rows go, and the re-push adjusts the
+                // remote user list.
+                let doomed: Vec<_> = existing_map
+                    .iter()
+                    .filter(|(person_id, _)| !incoming_person_ids.contains(person_id))
+                    .map(|(_, split)| split.clone())
+                    .collect();
+
+                let mut outgoing: HashMap<Uuid, HashSet<String>> = HashMap::new();
+                let mut template: HashMap<Uuid, crate::models::split_sync_record::SplitSyncRecord> =
+                    HashMap::new();
+                for split in &doomed {
+                    for record in SplitSyncRecordRepository::find_by_split_id_conn(conn, split.id)?
+                    {
+                        if let Some(expense_id) = record.external_expense_id.clone() {
+                            outgoing
+                                .entry(record.split_provider_id)
+                                .or_default()
+                                .insert(expense_id);
+                            template.insert(record.split_provider_id, record);
+                        }
+                    }
+                }
+
+                // Refuse only where carrying forward is genuinely ambiguous.
+                for (provider_id, expense_ids) in &outgoing {
+                    if expense_ids.len() > 1 {
+                        let mut ids: Vec<&str> = expense_ids.iter().map(|id| id.as_str()).collect();
+                        ids.sort_unstable();
+                        return Err(ApiError::Validation(format!(
+                            "This transaction's splits point at more than one expense on \
+                             the same provider ({}), so the group cannot be changed without \
+                             saying which expense should survive. Send `splits` explicitly, \
+                             or unlink the extra expense first. (provider {})",
+                            ids.join(", "),
+                            provider_id
+                        )));
+                    }
+                }
+
+                for (provider_id, expense_ids) in outgoing {
+                    // The held expense id, not merely "is it linked": a surviving row
+                    // holding a DIFFERENT expense would otherwise look handled, and the
+                    // departing row's expense would be orphaned silently.
+                    let mut held: Option<String> = None;
+                    for split in &result_splits {
+                        if let Some(record) =
+                            SplitSyncRecordRepository::find_by_split_and_provider_conn(
+                                conn,
+                                split.id,
+                                provider_id,
+                            )?
+                        {
+                            if let Some(expense_id) = record.external_expense_id {
+                                held = Some(expense_id);
+                                break;
+                            }
+                        }
+                    }
+
+                    let outgoing_id = expense_ids.into_iter().next();
+
+                    if let Some(held_id) = held {
+                        match &outgoing_id {
+                            Some(outgoing) if outgoing == &held_id => continue,
+                            Some(outgoing) => {
+                                return Err(ApiError::Validation(format!(
+                                    "This transaction's splits point at two different \
+                                     expenses on the same provider ({} and {}), and this \
+                                     edit would leave one of them with nothing linking it. \
+                                     Send `splits` explicitly, or unlink one of the \
+                                     expenses first.",
+                                    held_id, outgoing
+                                )));
+                            }
+                            None => continue,
+                        }
+                    }
+
+                    let Some(anchor) = result_splits.first() else {
+                        continue;
+                    };
+                    let Some(source) = template.get(&provider_id) else {
+                        continue;
+                    };
+
+                    tracing::info!(
+                        "Carrying expense {:?} forward onto split {} so transaction {} keeps \
+                         its remote expense across a membership change",
+                        outgoing_id,
+                        anchor.id,
+                        transaction_id
+                    );
+                    SplitSyncRecordRepository::create_conn(
+                        conn,
+                        crate::models::split_sync_record::NewSplitSyncRecord {
+                            transaction_split_id: anchor.id,
+                            split_provider_id: provider_id,
+                            external_expense_id: outgoing_id,
+                            sync_status: source.sync_status.clone(),
+                            last_sync_at: source.last_sync_at,
+                            last_error: source.last_error.clone(),
+                            retry_count: source.retry_count,
+                        },
+                    )?;
+                }
+
+                // Only now are the outgoing rows removed.
+                //
+                // NOTE: there is deliberately NO refusal when this empties the splits
+                // while an expense is linked. Such a refusal was added and removed: it
+                // had no group condition, so it blocked `splits: []` for every synced
+                // transaction in the app — 239 live ones, all free-form — to prevent an
+                // orphan in a feature that is not live. Emptying the splits of a synced
+                // transaction does orphan the remote expense, but that is a PRE-EXISTING
+                // defect this change did not cause and must not smuggle a fix for. It is
+                // tracked separately; `on_split_deleted` is the proposed mechanism.
+                for split in &doomed {
+                    if let Some(record_id) =
+                        SplitSyncRecordRepository::find_by_split_id_conn(conn, split.id)?
+                            .into_iter()
+                            .find_map(|record| record.external_expense_id)
+                    {
+                        tracing::warn!(
+                            "Deleting split {} on transaction {} releases its link to \
+                             expense {}; if no other row holds that expense it is now \
+                             orphaned upstream",
+                            split.id,
+                            transaction_id,
+                            record_id
+                        );
+                    }
+                    repositories::transaction::delete_split_by_id_conn(conn, split.id)?;
+                }
+
+                if result_splits.is_empty() {
+                    None
+                } else {
+                    Some(
+                        result_splits
+                            .into_iter()
+                            .map(|split| split.into())
+                            .collect(),
+                    )
+                }
+            } else if existing_split_rows.is_empty() {
+                None
+            } else {
+                Some(
+                    existing_split_rows
+                        .into_iter()
+                        .map(|split| split.into())
+                        .collect(),
+                )
+            };
+
+            Ok((updated, splits))
+        },
+    )
+    .await?;
+
+    let _ = amount_was_given;
 
     tracing::info!(
         "Updated transaction {} for user {}",
         transaction_id,
         user_id
     );
-
-    // Did the amount actually MOVE? `request.amount.is_some()` only says the caller
-    // mentioned it, and a PUT restating the current amount must not re-derive.
-    let amount_changed = updated.amount != result.transaction.amount;
-
-    // Were the existing rows produced by derivation, or set by hand? Compare them to
-    // what derivation would have produced for the OLD amount and the people actually
-    // on the rows. If they match, re-deriving replaces like with like; if they do
-    // not, the owner has tuned them and they must survive.
-    let shares_were_derived = {
-        let expected = equal_member_shares(&result.transaction.amount, existing_split_rows.len());
-        existing_split_rows.len() == expected.len()
-            && existing_split_rows
-                .iter()
-                .all(|row| expected.iter().any(|share| &row.amount.abs() == share))
-    };
-
-    // Work out the split rows to write, as (person, absolute share) pairs.
-    //
-    // Explicit `splits` win. Otherwise a group derives them, but ONLY when there is a
-    // reason to: the group was just assigned, or the amount moved and the shares have
-    // to be re-derived so they still sum exactly to the total.
-    //
-    // When the group is unchanged and the amount is unchanged, existing rows are left
-    // strictly alone. That is what makes removing a member from a group leave already
-    // synced transactions untouched: nothing re-derives them behind the owner's back.
-    let split_pairs: Option<Vec<(Uuid, BigDecimal)>> = match request.splits {
-        Some(split_inputs) => {
-            // Validate no duplicate person_ids in the request
-            let mut seen_persons = HashSet::new();
-            for input in &split_inputs {
-                if !seen_persons.insert(input.person_id) {
-                    return Err(ApiError::Validation(
-                        "Duplicate person_id in splits".to_string(),
-                    ));
-                }
-            }
-
-            let mut pairs = Vec::with_capacity(split_inputs.len());
-            for input in split_inputs {
-                let split_amount =
-                    BigDecimal::from_str(&input.amount.to_string()).map_err(|e| {
-                        tracing::error!("Failed to convert split amount: {}", e);
-                        ApiError::Validation("Invalid split amount".to_string())
-                    })?;
-                pairs.push((input.person_id, split_amount));
-            }
-            Some(pairs)
-        }
-        None => match &effective_members {
-            // Re-derive only when a DERIVATION INPUT actually changed, and only when
-            // the rows we would overwrite were themselves derived.
-            //
-            // `group_changed || request.amount.is_some()` was too broad on both
-            // counts. A PUT that merely restates the current amount is not a change,
-            // and a PUT that changes the amount must not silently replace shares the
-            // owner set by hand: they asked to change the amount, not the division.
-            Some(members) if group_changed || amount_changed => {
-                if group_changed || shares_were_derived {
-                    let shares = equal_member_shares(&updated.amount, members.len());
-                    Some(members.iter().copied().zip(shares).collect())
-                } else {
-                    // Hand-set shares on a group transaction survive an amount
-                    // change. They will no longer sum to the new total, which is the
-                    // owner's business and is already how free-form splits behave.
-                    None
-                }
-            }
-            _ => None,
-        },
-    };
-
-    // Handle splits if provided (upsert strategy: preserves split IDs for sync records)
-    let splits = if let Some(split_pairs) = split_pairs {
-        // Build person_id → existing split lookup
-        let existing_map: HashMap<Uuid, crate::models::transaction_split::TransactionSplit> =
-            existing_split_rows
-                .into_iter()
-                .map(|s| (s.person_id, s))
-                .collect();
-
-        // Track which existing person_ids are still present in the incoming request
-        let incoming_person_ids: HashSet<Uuid> = split_pairs
-            .iter()
-            .map(|(person_id, _)| *person_id)
-            .collect();
-
-        let mut result_splits = Vec::new();
-
-        for (person_id, split_amount) in split_pairs {
-            // Verify person ownership
-            let person = repositories::person::find_by_id(pool, person_id).await?;
-            if person.user_id != user_id {
-                tracing::warn!(
-                    "User {} attempted to split with person {} owned by {}",
-                    user_id,
-                    person_id,
-                    person.user_id
-                );
-                return Err(ApiError::Unauthorized(
-                    "Person does not belong to user".to_string(),
-                ));
-            }
-
-            // Sign the split amount based on transaction direction:
-            // - Expense (amount < 0): positive split → they owe you (you paid for them)
-            // - Income (amount > 0): negative split → you owe them (you received money on their behalf)
-            let signed_split_amount = if updated.amount > BigDecimal::from(0) {
-                -split_amount.abs()
-            } else {
-                split_amount.abs()
-            };
-
-            if let Some(existing) = existing_map.get(&person_id) {
-                // UPDATE existing split amount (preserves split ID and sync records)
-                let updated_split = repositories::transaction::update_split_amount(
-                    pool,
-                    existing.id,
-                    signed_split_amount,
-                )
-                .await?;
-                result_splits.push(updated_split);
-            } else {
-                // CREATE new split
-                let new_split = NewTransactionSplit {
-                    transaction_id,
-                    person_id,
-                    amount: signed_split_amount,
-                    // Update path is out of scope for the skip-sync flag; keep
-                    // the default (not skipped).
-                    sync_skipped: false,
-                };
-                let split =
-                    repositories::transaction::create_split(pool, transaction_id, new_split)
-                        .await?;
-                result_splits.push(split);
-            }
-        }
-
-        // ---- Carry the remote expense forward across a membership change --------
-        //
-        // HARD RULE: a split row whose sync record points at a REMOTE EXPENSE is never
-        // implicitly deleted. A record with no `external_expense_id` (pending, or
-        // failed before it ever linked) carries no pointer worth preserving, so its row
-        // is deleted and the record goes with it — the `filter_map` below is what draws
-        // that line, and the rule is about pointers, not records.
-        // `split_sync_records.transaction_split_id` is `ON DELETE CASCADE`, so dropping
-        // such a row destroys the only pointer MOC has to the remote expense. If every
-        // row carrying a pointer goes in one edit, the expense is orphaned upstream:
-        // it keeps billing the old people, and the re-push finds no link and creates a
-        // SECOND expense. That is the defect class the v1.0.5 collision fix exists to
-        // prevent, and switching a transaction to a group sharing no members walks
-        // straight into it.
-        //
-        // Semantically this is the SAME expense; only who shares it changed. So the
-        // pointer is re-anchored onto a surviving row and the re-push adjusts the
-        // remote user list via `update_expense`. One expense, no orphan.
-        //
-        // Ordering matters: the pointer is attached to its new row BEFORE the old rows
-        // are deleted, so at no instant does the transaction have no pointer.
-        let doomed: Vec<_> = existing_map
-            .iter()
-            .filter(|(person_id, _)| !incoming_person_ids.contains(person_id))
-            .map(|(_, split)| split.clone())
-            .collect();
-
-        // What do the outgoing rows point at, per provider?
-        let mut outgoing: HashMap<Uuid, HashSet<String>> = HashMap::new();
-        let mut template: HashMap<Uuid, crate::models::split_sync_record::SplitSyncRecord> =
-            HashMap::new();
-        for split in &doomed {
-            for record in SplitSyncRecordRepository::find_by_split_id(pool, split.id)? {
-                if let Some(expense_id) = record.external_expense_id.clone() {
-                    outgoing
-                        .entry(record.split_provider_id)
-                        .or_default()
-                        .insert(expense_id);
-                    template.insert(record.split_provider_id, record);
-                }
-            }
-        }
-
-        // Refuse ONLY where carrying forward is genuinely ambiguous: the outgoing rows
-        // for one provider point at more than one distinct expense, so there is no
-        // single answer to which expense this transaction still owns. Everything else
-        // must just work, because switching a group is an ordinary thing to do.
-        for (provider_id, expense_ids) in &outgoing {
-            if expense_ids.len() > 1 {
-                let mut ids: Vec<&str> = expense_ids.iter().map(|id| id.as_str()).collect();
-                ids.sort_unstable();
-                return Err(ApiError::Validation(format!(
-                    "This transaction's splits point at more than one expense on the same \
-                     provider ({}), so the group cannot be changed without saying which \
-                     expense should survive. Send `splits` explicitly, or unlink the \
-                     extra expense first. (provider {})",
-                    ids.join(", "),
-                    provider_id
-                )));
-            }
-        }
-
-        if !outgoing.is_empty() && result_splits.is_empty() {
-            return Err(ApiError::Validation(
-                "This transaction is linked to an expense on a split provider, so its \
-                 splits cannot all be removed by this edit: there would be nothing left \
-                 holding the link and the expense would be orphaned. Clear the split \
-                 group first, or delete the transaction."
-                    .to_string(),
-            ));
-        }
-
-        // Attach each surviving pointer to a row that will still exist.
-        for (provider_id, expense_ids) in outgoing {
-            // What, if anything, do the SURVIVING rows already point at for this
-            // provider? This has to be the expense id and not merely "yes or no".
-            //
-            // With a bare boolean, a surviving row holding expense X while a doomed row
-            // holds a different expense Y looks like "already linked", the carry is
-            // skipped, the doomed row is deleted, its record cascades, and **Y is
-            // orphaned silently with a 200** — the same defect this block exists to
-            // prevent, reached through a narrower door. The ambiguity check above
-            // cannot catch it either, because it is built only from the doomed rows, so
-            // it sees {Y} alone and finds nothing to disagree with.
-            let mut held: Option<String> = None;
-            for split in &result_splits {
-                if let Some(record) = SplitSyncRecordRepository::find_by_split_and_provider(
-                    pool,
-                    split.id,
-                    provider_id,
-                )? {
-                    if let Some(expense_id) = record.external_expense_id {
-                        held = Some(expense_id);
-                        break;
-                    }
-                }
-            }
-
-            let outgoing_id = expense_ids.into_iter().next();
-
-            if let Some(held_id) = held {
-                match &outgoing_id {
-                    // The surviving row already holds the very expense we were going
-                    // to carry. Nothing to do.
-                    Some(outgoing) if outgoing == &held_id => continue,
-                    // Two different expenses, one of which is about to lose its only
-                    // anchor. There is no single answer to which one this transaction
-                    // still owns, so refuse rather than silently dropping one.
-                    Some(outgoing) => {
-                        return Err(ApiError::Validation(format!(
-                            "This transaction's splits point at two different expenses on \
-                             the same provider ({} and {}), and this edit would leave one \
-                             of them with nothing linking it. Send `splits` explicitly, or \
-                             unlink one of the expenses first.",
-                            held_id, outgoing
-                        )));
-                    }
-                    None => continue,
-                }
-            }
-
-            let Some(anchor) = result_splits.first() else {
-                continue;
-            };
-            let Some(source) = template.get(&provider_id) else {
-                continue;
-            };
-            let expense_id = outgoing_id;
-
-            tracing::info!(
-                "Carrying expense {:?} forward onto split {} so transaction {} keeps its \
-                 remote expense across a membership change",
-                expense_id,
-                anchor.id,
-                transaction_id
-            );
-            SplitSyncRecordRepository::create(
-                pool,
-                crate::models::split_sync_record::NewSplitSyncRecord {
-                    transaction_split_id: anchor.id,
-                    split_provider_id: provider_id,
-                    external_expense_id: expense_id,
-                    sync_status: source.sync_status.clone(),
-                    last_sync_at: source.last_sync_at,
-                    last_error: source.last_error.clone(),
-                    retry_count: source.retry_count,
-                },
-            )?;
-        }
-
-        // Only now are the outgoing rows removed. Their pointers already live on a
-        // surviving row, so the cascade cannot lose anything.
-        for split in &doomed {
-            repositories::transaction::delete_split_by_id(pool, split.id).await?;
-        }
-
-        if result_splits.is_empty() {
-            None
-        } else {
-            Some(
-                result_splits
-                    .into_iter()
-                    .map(|split| split.into())
-                    .collect(),
-            )
-        }
-    } else {
-        // Nothing to write: report the rows exactly as they already are. Reuses the
-        // list fetched before the update instead of re-querying, which is also the
-        // proof that this branch touched nothing.
-        if existing_split_rows.is_empty() {
-            None
-        } else {
-            Some(
-                existing_split_rows
-                    .into_iter()
-                    .map(|split| split.into())
-                    .collect(),
-            )
-        }
-    };
 
     let mut response = TransactionResponse::from(updated);
     response.splits = splits;

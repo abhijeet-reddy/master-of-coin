@@ -2475,6 +2475,98 @@ async fn test_changing_the_amount_re_derives_shares_that_sum_exactly() {
     );
 }
 
+/// An amount-only edit re-derives across the people who HOLD ROWS, not the group's
+/// current membership.
+///
+/// Regression: it used to derive across current membership, so editing the amount on a
+/// historical transaction rewrote it to today's membership. A member removed from the
+/// group lost their row (cascading its sync record) on an edit that only mentioned the
+/// amount, with a 200 and nothing but a warning log; a member added to the group
+/// retroactively gained a share of every past transaction. That contradicts the rule
+/// this feature states and tests elsewhere.
+#[tokio::test]
+async fn test_amount_only_edit_derives_across_row_holders_not_current_members() {
+    let ctx = setup_api_group_ctx("holders").await;
+
+    let created: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/transactions",
+            &ctx.token,
+            &json!({
+                "account_id": ctx.account_id,
+                "category_id": ctx.category_id,
+                "title": "Historical group transaction",
+                "amount": -120.00,
+                "date": "2026-12-01T12:00:00Z",
+                "split_group_id": ctx.group_a,
+                "skip_split_sync": true,
+            }),
+        )
+        .await,
+    );
+    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+    let holders_before: Vec<Uuid> = stored_splits(&ctx.pool, transaction_id)
+        .into_iter()
+        .map(|(person, _)| person)
+        .collect();
+    assert_eq!(holders_before.len(), 3, "Group A has three members");
+
+    // Membership drifts: drop one member, add a different one.
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/split-groups/{}/members", ctx.group_a),
+        &ctx.token,
+        &json!({"person_ids": [ctx.person_ids[0], ctx.person_ids[1], ctx.person_ids[3]]}),
+    )
+    .await;
+    assert_status(&response, 200);
+
+    // An edit that mentions ONLY the amount.
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({"amount": -150.00}),
+    )
+    .await;
+    assert_status(&response, 200);
+
+    let after = stored_splits(&ctx.pool, transaction_id);
+    let holders_after: Vec<Uuid> = after.iter().map(|(person, _)| *person).collect();
+
+    // Same PEOPLE as before, by value, not merely the same count.
+    let mut expected = holders_before.clone();
+    expected.sort();
+    let mut actual = holders_after.clone();
+    actual.sort();
+    assert_eq!(
+        actual, expected,
+        "The row holders must be unchanged: the departed member keeps their row and the \
+         newly added member gains nothing retroactively"
+    );
+    assert!(
+        !holders_after.contains(&ctx.person_ids[3]),
+        "A member added to the group after the fact must NOT appear on a past transaction"
+    );
+
+    // And the shares are re-derived for the new amount across those three holders.
+    // 150.00 over four ways: members take the ceiling 37.50, payer keeps 37.50.
+    for (_, amount) in &after {
+        assert_eq!(
+            amount,
+            &dec("37.50"),
+            "Shares must be re-derived for the new amount across the row holders"
+        );
+    }
+    let members_total: BigDecimal = after.iter().map(|(_, amount)| amount.clone()).sum();
+    assert_eq!(
+        dec("150.00") - members_total,
+        dec("37.50"),
+        "And they must still reconcile exactly"
+    );
+}
+
 /// Free-form splits still behave exactly as before when no group is involved.
 #[tokio::test]
 async fn test_free_form_splits_are_unchanged_without_a_group() {

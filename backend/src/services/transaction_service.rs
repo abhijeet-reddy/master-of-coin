@@ -764,13 +764,24 @@ pub async fn update_transaction(
             // Were the existing rows derived, or set by hand? Compared against what
             // derivation would have produced for the OLD amount across the rows that
             // actually exist.
-            let shares_were_derived = {
-                let expected = equal_member_shares(&previous_amount, existing_split_rows.len());
-                existing_split_rows.len() == expected.len()
-                    && existing_split_rows
+            // Were the existing rows produced by derivation, or set by hand?
+            //
+            // Compare each row against the per-head share derivation WOULD have
+            // produced for the OLD amount across the people who actually hold rows.
+            // Every derived share is equal, so one comparison per row is sufficient.
+            //
+            // The previous version also tested `existing_split_rows.len() ==
+            // expected.len()`, which could never fail: `equal_member_shares(_, n)`
+            // returns exactly n shares, so that clause compared n to n. A guard that
+            // cannot fail is the same class of defect as a test that cannot fail.
+            let shares_were_derived =
+                match equal_member_shares(&previous_amount, existing_split_rows.len()).first() {
+                    Some(per_head) => existing_split_rows
                         .iter()
-                        .all(|row| expected.iter().any(|share| &row.amount.abs() == share))
-            };
+                        .all(|row| &row.amount.abs() == per_head),
+                    // No rows at all: there is nothing that was derived.
+                    None => false,
+                };
 
             let split_pairs: Option<Vec<(Uuid, BigDecimal)>> = match request_splits {
                 Some(split_inputs) => {
@@ -793,13 +804,33 @@ pub async fn update_transaction(
                     Some(pairs)
                 }
                 None => match &members_for_closure {
-                    Some(members) if group_changed || amount_changed => {
-                        if group_changed || shares_were_derived {
-                            let shares = equal_member_shares(&updated.amount, members.len());
-                            Some(members.iter().copied().zip(shares).collect())
-                        } else {
-                            None
-                        }
+                    // A GROUP CHANGE derives across the NEW members: that is what
+                    // changing the group means.
+                    Some(members) if group_changed => {
+                        let shares = equal_member_shares(&updated.amount, members.len());
+                        Some(members.iter().copied().zip(shares).collect())
+                    }
+                    // An AMOUNT-ONLY change derives across THE PEOPLE WHO ALREADY HOLD
+                    // ROWS, not the group's current membership.
+                    //
+                    // Deriving across current membership meant that editing the amount
+                    // on a historical transaction silently rewrote it to today's
+                    // membership: a member removed from the group lost their row, and a
+                    // member added to the group retroactively gained a share of every
+                    // past transaction on its next amount edit. That contradicts the
+                    // rule this feature states and tests elsewhere, that editing
+                    // membership leaves already-synced transactions alone.
+                    //
+                    // Identical to the old behaviour whenever the rows and the
+                    // membership agree, which is the normal case; it only differs once
+                    // they have drifted, and then it preserves history.
+                    Some(_) if amount_changed && shares_were_derived => {
+                        let holders: Vec<Uuid> = existing_split_rows
+                            .iter()
+                            .map(|row| row.person_id)
+                            .collect();
+                        let shares = equal_member_shares(&updated.amount, holders.len());
+                        Some(holders.into_iter().zip(shares).collect())
                     }
                     _ => None,
                 },

@@ -1292,8 +1292,18 @@ async fn test_validation_follows_the_pushed_rows_not_group_membership() {
         message
     );
     assert!(
-        message.contains("not mapped to this provider"),
+        message.contains("no split provider mapping"),
         "and say what is actually wrong, got: {}",
+        message
+    );
+    // The remedy must not be destructive. An earlier wording said "map them to this
+    // provider" for everyone absent from the push, including people already mapped to
+    // the OTHER provider — and since `person_split_configs` is UNIQUE(person_id), the
+    // only way to obey that was to destroy the mapping they had. The two cases now get
+    // different messages, and this one is the genuinely-unmapped person.
+    assert!(
+        !message.contains("Map them to this provider"),
+        "The advice must not be the destructive one, got: {}",
         message
     );
     assert_eq!(
@@ -2765,6 +2775,33 @@ async fn test_create_refuses_a_split_for_a_non_member() {
         422,
         "Create must not store a state that update would reject. Body: {:?}",
         response.text()
+    );
+
+    // ---- AND NOTHING MAY HAVE BEEN STORED ------------------------------------
+    //
+    // The first version of this test stopped at the status code, and would have passed
+    // against a real defect: the transaction row was inserted BEFORE this validation
+    // ran, with no enclosing database transaction, so a 422 left a committed ghost
+    // transaction. Account balances are computed from transactions rather than stored,
+    // so the balance was wrong by the full amount with no splits to explain it.
+    //
+    // Asserting the status is asserting the shape. Assert the ledger.
+    let listed = get_authenticated(&ctx.server, "/api/v1/transactions", &ctx.token).await;
+    assert_status(&listed, 200);
+    let body: serde_json::Value = extract_json(listed);
+    let rows = body["transactions"]
+        .as_array()
+        .or_else(|| body.as_array())
+        .expect("transaction list should be an array")
+        .clone();
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row["title"] == "Group plus a stranger at create"),
+        "A refused create must leave NO transaction behind, found: {:?}",
+        rows.iter()
+            .map(|row| row["title"].clone())
+            .collect::<Vec<_>>()
     );
 }
 

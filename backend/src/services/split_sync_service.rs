@@ -322,21 +322,43 @@ impl SplitSyncService {
         let pushed_ids: std::collections::HashSet<Uuid> =
             pushed.iter().map(|(split, _)| split.id).collect();
 
+        // Distinguish "mapped nowhere" from "mapped to the OTHER provider". Both are
+        // absent from `pushed`, but the remedies are opposite: the first needs a
+        // mapping, the second already HAS one, and `person_split_configs` is
+        // UNIQUE(person_id), so "map them to this provider" could only be obeyed by
+        // DESTROYING the mapping they have. A message whose only remedy is destructive
+        // is worse than no message.
         let mut unmapped = Vec::new();
+        let mut elsewhere = Vec::new();
         for row in &all_rows {
-            if !pushed_ids.contains(&row.id) {
-                let name = repositories::person::find_by_id(&self.pool, row.person_id)
-                    .await
-                    .map(|person| person.name)
-                    .unwrap_or_else(|_| row.person_id.to_string());
-                unmapped.push(name);
+            if pushed_ids.contains(&row.id) {
+                continue;
             }
+            let name = repositories::person::find_by_id(&self.pool, row.person_id)
+                .await
+                .map(|person| person.name)
+                .unwrap_or_else(|_| row.person_id.to_string());
+            match repositories::person_split_config::find_by_person_id(&self.pool, row.person_id)
+                .await?
+            {
+                Some(_) => elsewhere.push(name),
+                None => unmapped.push(name),
+            }
+        }
+        if !elsewhere.is_empty() {
+            return Err(ApiError::Validation(format!(
+                "This transaction's splits span more than one split provider: {} are \
+                 mapped to a different provider than this group. One transaction can \
+                 only sync to one provider, so either move this group's mapping, or \
+                 split with people who share a provider.",
+                elsewhere.join(", ")
+            )));
         }
         if !unmapped.is_empty() {
             return Err(ApiError::Validation(format!(
-                "Cannot sync this split group: {} are on this transaction but not mapped \
-                 to this provider, so their share would silently fall to you. Map them to \
-                 this provider, or remove their split, before syncing.",
+                "Cannot sync this split group: {} are on this transaction but have no \
+                 split provider mapping, so their share would silently fall to you. Map \
+                 them, or remove their split, before syncing.",
                 unmapped.join(", ")
             )));
         }
@@ -563,13 +585,28 @@ impl SplitSyncService {
             Ok(group_id) => group_id,
             Err(e) => {
                 for (split, _) in &splits {
+                    // Preserve the existing attempt count, not the `retry_count`
+                    // argument, which is 0 on every call from `sync_splits_group`.
+                    // Writing 0 left MAX_RETRY_COUNT decorative on this path: a
+                    // permanent refusal reset the counter on every attempt. The update
+                    // arm was fixed first; this is the other half.
+                    let attempts = SplitSyncRecordRepository::find_by_split_and_provider(
+                        &self.pool,
+                        split.id,
+                        provider_id,
+                    )
+                    .ok()
+                    .flatten()
+                    .map(|existing| existing.retry_count)
+                    .unwrap_or(retry_count);
+
                     self.upsert_sync_record(
                         split.id,
                         provider_id,
                         None,
                         SyncStatus::Failed,
                         Some(e.to_string()),
-                        retry_count,
+                        attempts,
                     );
                 }
                 return Err(e);

@@ -33,22 +33,6 @@ fn get_retention_days() -> i64 {
         .unwrap_or(30)
 }
 
-/// Equal shares for the `member_count` other people in a split group.
-///
-/// The split is by `member_count + 1`, because the owner is an implicit member of
-/// every group and pays their own share too. A group whose Splitwise counterpart has
-/// five members holds four member rows here, and this returns four shares of a fifth
-/// each; the owner's fifth is the remainder MOC derives at push time
-/// (`|transaction.amount| - sum(splits)`) and never stores.
-///
-/// Rounding: every member gets `floor(total_cents / n)` and **the owner absorbs the
-/// remainder**, so the members are exactly equal to each other and the shares sum to
-/// `total` to the cent. This is the opposite of the frontend's `equalSplits`
-/// (`lib/ledger.ts`), which hands the spare cents to the others; that function serves
-/// free-form splitting and is deliberately left alone.
-///
-/// `total` is treated as a magnitude: the sign is applied by the caller according to
-/// transaction direction.
 /// Verify a split group belongs to `user_id` and return its member person ids.
 ///
 /// Ordered by `created_at` for stability. Note that `set_members` inserts every row in
@@ -213,29 +197,22 @@ pub async fn create_transaction(
         None => None,
     };
 
-    // Create transaction
     // Determine if this is an income transaction (for split sign logic later)
     let is_income = amount > BigDecimal::from(0);
 
-    let new_transaction = NewTransaction {
-        user_id,
-        account_id: request.account_id,
-        category_id: request.category_id,
-        title: request.title.clone(),
-        amount: amount.clone(),
-        date: request.date,
-        notes: request.notes.clone(),
-        split_group_id: request.split_group_id,
-    };
-
-    let transaction =
-        repositories::transaction::create_transaction(pool, user_id, new_transaction).await?;
-
-    tracing::info!(
-        "Created transaction {} for user {}",
-        transaction.id,
-        user_id
-    );
+    // ---- VALIDATE EVERYTHING BEFORE THE FIRST WRITE, THEN WRITE ATOMICALLY ------
+    //
+    // The transaction row used to be inserted here, with the duplicate-person and
+    // non-member checks returning `Err` AFTER it. Each repository call takes its own
+    // pooled connection and autocommits, so a 422 left a committed GHOST TRANSACTION:
+    // visible in the list, and since account balances are computed from transactions
+    // rather than stored, the balance was wrong by the transaction's amount with no
+    // splits to explain it.
+    //
+    // The update path was rewritten to remove exactly this defect and this path was
+    // given the new validations without the atomicity. Two defences now, deliberately:
+    // every check that can run before a write does, AND the writes are wrapped so a
+    // later `Err` rolls back regardless of ordering.
 
     // Work out the split rows to write, as (person, absolute share) pairs.
     //
@@ -278,10 +255,28 @@ pub async fn create_transaction(
         (None, None) => None,
     };
 
-    // The create path needs the same rule as the update path: a split for someone
-    // outside the chosen group makes the group label a lie. Create had no such check,
-    // so it could STORE a state that every later update then refused with a 422.
-    // There is no history on a create, so nothing is grandfathered.
+    // Every person named must belong to the caller. Checked up front so a foreign
+    // person id cannot leave a committed transaction behind.
+    if let Some(pairs) = &split_pairs {
+        for (person_id, _) in pairs {
+            let person = repositories::person::find_by_id(pool, *person_id).await?;
+            if person.user_id != user_id {
+                tracing::warn!(
+                    "User {} attempted to split with person {} owned by {}",
+                    user_id,
+                    person_id,
+                    person.user_id
+                );
+                return Err(ApiError::Unauthorized(
+                    "Person does not belong to user".to_string(),
+                ));
+            }
+        }
+    }
+
+    // A split for someone outside the chosen group makes the group label a lie. Create
+    // had no such check, so it could STORE a state every later update then refused
+    // with a 422. There is no history on a create, so nothing is grandfathered.
     if let (Some(member_ids), Some(pairs)) = (&group_member_ids, &split_pairs) {
         let member_set: HashSet<Uuid> = member_ids.iter().copied().collect();
         let mut strangers = Vec::new();
@@ -303,47 +298,70 @@ pub async fn create_transaction(
         }
     }
 
-    let splits = if let Some(split_pairs) = split_pairs {
-        let mut created_splits = Vec::new();
-        for (person_id, split_amount) in split_pairs {
-            // Verify person ownership
-            let person = repositories::person::find_by_id(pool, person_id).await?;
-            if person.user_id != user_id {
-                tracing::warn!(
-                    "User {} attempted to split with person {} owned by {}",
-                    user_id,
-                    person_id,
-                    person.user_id
-                );
-                return Err(ApiError::Unauthorized(
-                    "Person does not belong to user".to_string(),
-                ));
-            }
-
-            // Sign the split amount based on transaction direction:
-            // - Expense (amount < 0): positive split → they owe you (you paid for them)
-            // - Income (amount > 0): negative split → you owe them (you received money on their behalf)
-            let signed_split_amount = if is_income {
-                -split_amount.abs()
-            } else {
-                split_amount.abs()
-            };
-
-            let new_split = NewTransactionSplit {
-                transaction_id: transaction.id,
-                person_id,
-                amount: signed_split_amount,
-                sync_skipped: request.skip_split_sync,
-            };
-
-            let split =
-                repositories::transaction::create_split(pool, transaction.id, new_split).await?;
-            created_splits.push(split);
-        }
-        Some(created_splits)
-    } else {
-        None
+    let new_transaction = NewTransaction {
+        user_id,
+        account_id: request.account_id,
+        category_id: request.category_id,
+        title: request.title.clone(),
+        amount: amount.clone(),
+        date: request.date,
+        notes: request.notes.clone(),
+        split_group_id: request.split_group_id,
     };
+
+    let skip_split_sync = request.skip_split_sync;
+
+    let (transaction, splits) = repositories::in_transaction(
+        pool,
+        "create_transaction",
+        move |conn| -> Result<
+            (
+                crate::models::Transaction,
+                Option<Vec<crate::models::TransactionSplit>>,
+            ),
+            ApiError,
+        > {
+            let transaction =
+                repositories::transaction::create_transaction_conn(conn, new_transaction)?;
+
+            let splits = match split_pairs {
+                Some(pairs) => {
+                    let mut created = Vec::with_capacity(pairs.len());
+                    for (person_id, split_amount) in pairs {
+                        // Sign the split amount based on transaction direction:
+                        // - Expense (amount < 0): positive split, they owe you
+                        // - Income (amount > 0): negative split, you owe them
+                        let signed_split_amount = if is_income {
+                            -split_amount.abs()
+                        } else {
+                            split_amount.abs()
+                        };
+
+                        created.push(repositories::transaction::create_split_conn(
+                            conn,
+                            NewTransactionSplit {
+                                transaction_id: transaction.id,
+                                person_id,
+                                amount: signed_split_amount,
+                                sync_skipped: skip_split_sync,
+                            },
+                        )?);
+                    }
+                    Some(created)
+                }
+                None => None,
+            };
+
+            Ok((transaction, splits))
+        },
+    )
+    .await?;
+
+    tracing::info!(
+        "Created transaction {} for user {}",
+        transaction.id,
+        user_id
+    );
 
     // Build response
     let mut response = TransactionResponse::from(transaction);
@@ -710,7 +728,6 @@ pub async fn update_transaction(
 
     let request_splits = request.splits;
     let members_for_closure = effective_members.clone();
-    let amount_was_given = request.amount.is_some();
     let previous_amount = result.transaction.amount.clone();
     let previous_group = result.transaction.split_group_id;
 
@@ -1020,8 +1037,6 @@ pub async fn update_transaction(
         },
     )
     .await?;
-
-    let _ = amount_was_given;
 
     tracing::info!(
         "Updated transaction {} for user {}",

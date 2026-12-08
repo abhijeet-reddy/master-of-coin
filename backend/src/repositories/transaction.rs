@@ -1056,3 +1056,14 @@ pub fn delete_split_by_id_conn(conn: &mut PgConnection, split_id: Uuid) -> Resul
     diesel::delete(transaction_splits::table.find(split_id)).execute(conn)?;
     Ok(())
 }
+
+/// Insert a transaction row on an existing connection, for composing with its split
+/// rows inside one transaction.
+pub fn create_transaction_conn(
+    conn: &mut PgConnection,
+    new_transaction: crate::models::NewTransaction,
+) -> Result<Transaction, ApiError> {
+    Ok(diesel::insert_into(transactions::table)
+        .values(&new_transaction)
+        .get_result::<Transaction>(conn)?)
+}

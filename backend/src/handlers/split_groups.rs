@@ -236,20 +236,19 @@ pub async fn create(
     let user_id = auth_context.user_id();
     tracing::info!("Creating split group for user {}", user_id);
 
-    request
-        .validate()
-        .map_err(|e| ApiError::Validation(format!("Validation failed: {}", e)))?;
+    // Trim BEFORE validating. `#[validate(length(min = 1))]` counts characters, so
+    // "   " passed and then stored as "" once trimmed below.
+    let name = request.name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 100 {
+        return Err(ApiError::Validation(
+            "Name must be between 1 and 100 characters".to_string(),
+        ));
+    }
 
     validate_person_ownership(&state, user_id, &request.person_ids).await?;
 
-    let group = repositories::split_group::create_group(
-        &state.db,
-        NewSplitGroup {
-            user_id,
-            name: request.name.trim().to_string(),
-        },
-    )
-    .await?;
+    let group =
+        repositories::split_group::create_group(&state.db, NewSplitGroup { user_id, name }).await?;
 
     if !request.person_ids.is_empty() {
         repositories::split_group::set_members(&state.db, group.id, request.person_ids).await?;
@@ -285,17 +284,25 @@ pub async fn update(
     let user_id = auth_context.user_id();
     tracing::info!("Updating split group {} for user {}", group_id, user_id);
 
-    request
-        .validate()
-        .map_err(|e| ApiError::Validation(format!("Validation failed: {}", e)))?;
+    // Same as create: trim first, because a whitespace-only name satisfies a
+    // character-count validator and then stores as empty.
+    let new_name = match request.name {
+        Some(ref name) => {
+            let trimmed = name.trim().to_string();
+            if trimmed.is_empty() || trimmed.chars().count() > 100 {
+                return Err(ApiError::Validation(
+                    "Name must be between 1 and 100 characters".to_string(),
+                ));
+            }
+            Some(trimmed)
+        }
+        None => None,
+    };
 
     owned_group(&state, user_id, group_id).await?;
 
-    let group = match request.name {
-        Some(name) => {
-            repositories::split_group::rename_group(&state.db, group_id, name.trim().to_string())
-                .await?
-        }
+    let group = match new_name {
+        Some(name) => repositories::split_group::rename_group(&state.db, group_id, name).await?,
         None => repositories::split_group::find_by_id(&state.db, group_id).await?,
     };
 
@@ -418,7 +425,7 @@ pub async fn set_config(
 
     // Confirm the group actually exists on that provider before storing a mapping
     // that would otherwise fail at push time.
-    let groups = provider_groups_for(&state, &provider).await?;
+    let groups = provider_groups_for(&provider).await?;
     if !groups
         .iter()
         .any(|group| group.external_group_id == request.external_group_id)
@@ -471,7 +478,6 @@ pub async fn delete_config(
 
 /// Decrypt a provider's credentials and ask it for its groups.
 async fn provider_groups_for(
-    _state: &AppState,
     provider: &crate::models::SplitProvider,
 ) -> Result<Vec<crate::services::split_provider::ExternalGroup>, ApiError> {
     if !provider.is_active {
@@ -537,7 +543,7 @@ pub async fn get_provider_groups(
         ));
     }
 
-    let groups = provider_groups_for(&state, &provider).await?;
+    let groups = provider_groups_for(&provider).await?;
 
     let responses: Vec<ProviderGroupResponse> = groups
         .into_iter()

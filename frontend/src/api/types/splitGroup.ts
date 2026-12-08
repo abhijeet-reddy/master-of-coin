@@ -11,10 +11,12 @@ export interface SplitGroupMember {
   person_id: string;
   person_name: string;
   /**
-   * Whether this person can actually be pushed to the group's mapped provider.
+   * Whether this person is mapped to the provider the group is linked to.
    *
-   * `false` means a sync involving this group will be REFUSED by the backend, so the
-   * UI warns before the group is picked rather than after the sync fails.
+   * Only meaningful when the group HAS a provider mapping: the server computes this
+   * against the stored config, so it is `false` for every member while the group is
+   * unlinked. An unlinked group pushes ungrouped and refuses nothing, so reading this
+   * field without checking `config` first produces a false warning.
    */
   has_provider_mapping: boolean;
 }

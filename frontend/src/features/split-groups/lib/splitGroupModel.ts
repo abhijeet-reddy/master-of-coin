@@ -9,15 +9,21 @@ export function splitWays(group: Pick<SplitGroup, 'split_ways'>): number {
 /**
  * Members who cannot be pushed to the group's mapped provider.
  *
- * A sync involving the group is REFUSED while this is non-empty, so it is surfaced
- * before the group is picked rather than after a sync fails.
+ * Empty when the group has no provider mapping at all, and that is correct rather than
+ * optimistic: an unmapped group pushes ungrouped, exactly as a free-form split does,
+ * so nothing is refused. The warning only applies to a group that IS mapped, where an
+ * unmapped member genuinely blocks the sync.
  */
 export function unmappedMembers(group: SplitGroup): SplitGroupMember[] {
   if (!group.config) return [];
   return group.members.filter((m) => !m.has_provider_mapping);
 }
 
-/** Whether picking this group would currently produce a refused sync. */
+/**
+ * Whether picking this group would currently produce a refused sync.
+ *
+ * False for an unmapped group, because an unmapped group does not refuse.
+ */
 export function wouldBlockSync(group: SplitGroup): boolean {
   return unmappedMembers(group).length > 0;
 }

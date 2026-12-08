@@ -192,11 +192,15 @@ pub struct UpdateTransactionRequest {
 
     /// Set, change, or clear the split group.
     ///
-    /// Absent leaves it alone, `null` clears it, a value sets it. The double-`Option`
-    /// is load-bearing: there is NO `deny_unknown_fields` anywhere in `backend/src`,
-    /// so a field missing from this struct would be accepted, dropped, and answered
-    /// with a 200. And a plain `Option` could not express "clear", because the
-    /// repository applies updates under `if let Some(..)`, which makes `null` a no-op.
+    /// Absent leaves it alone, `null` clears it, a value sets it.
+    ///
+    /// The double-`Option` is load-bearing twice over. First, this struct has no
+    /// `#[serde(deny_unknown_fields)]` — deliberately, because the frontend posts
+    /// create-shaped bodies to the update endpoint, so rejecting unknown fields here
+    /// would break an existing contract — which means a field MISSING from this struct
+    /// is accepted, dropped, and answered with a 200. Second, a plain `Option` could
+    /// not express "clear", because the repository applies updates under
+    /// `if let Some(..)`, which makes a JSON `null` a no-op.
     #[serde(default, deserialize_with = "deserialize_optional_uuid_field")]
     pub split_group_id: Option<Option<Uuid>>,
 }

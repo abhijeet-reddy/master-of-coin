@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { Controller, useFieldArray, useFormContext, useWatch } from 'react-hook-form';
 import { Link } from 'react-router-dom';
@@ -56,18 +57,54 @@ export function SplitFields({ currency }: { currency: string }) {
    * convenience only: the server re-derives them when `splits` is omitted and is the
    * authority on the division, which is by members PLUS you.
    */
-  const pickGroup = (id: string | null) => {
-    setValue('split_group_id', id ?? '', { shouldDirty: true });
-    if (!id) return;
-    const group = groups.data?.find((g) => g.id === id);
-    if (!group) return;
+  // The shares this component last seeded, so an amount change can tell derived rows
+  // (safe to recompute) from hand-edited ones (must be left alone).
+  const seeded = useRef<string[] | null>(null);
+
+  const seedFrom = (group: { members: { person_id: string }[] }, amount: number) => {
     // equalGroupShares, not equalSplits: a group split must match what the server
     // derives, and equalSplits leaves the others a penny apart.
-    const shares = equalGroupShares(total, group.members.length);
-    replace(
-      group.members.map((m, i) => ({ person_id: m.person_id, amount: shares[i] ?? '' }))
-    );
+    const shares = equalGroupShares(amount, group.members.length);
+    replace(group.members.map((m, i) => ({ person_id: m.person_id, amount: shares[i] ?? '' })));
+    seeded.current = shares;
   };
+
+  const pickGroup = (id: string | null) => {
+    setValue('split_group_id', id ?? '', { shouldDirty: true });
+    if (!id) {
+      seeded.current = null;
+      return;
+    }
+    const group = groups.data?.find((g) => g.id === id);
+    if (!group) return;
+    seedFrom(group, total);
+  };
+
+  // Re-seed when the AMOUNT changes while a group is picked.
+  //
+  // Without this, picking a group at 100.00 and then typing 400.00 left the rows at the
+  // old shares and submitted cleanly, because the form only rejects shares summing to
+  // MORE than the amount. The payer silently absorbed the whole difference.
+  //
+  // Only rows this component seeded are recomputed. Once the owner edits a share by
+  // hand the current values no longer match what was seeded, and they are left alone,
+  // which mirrors the server's own rule for when it will re-derive.
+  useEffect(() => {
+    if (!splitGroupId) return;
+    const group = groups.data?.find((g) => g.id === splitGroupId);
+    if (!group) return;
+    const current = splits.map((s) => s.amount);
+    const untouched =
+      seeded.current !== null &&
+      seeded.current.length === current.length &&
+      seeded.current.every((value, i) => value === current[i]);
+    if (!untouched) return;
+    const next = equalGroupShares(total, group.members.length);
+    if (next.length === current.length && next.every((value, i) => value === current[i])) return;
+    seedFrom(group, total);
+    // `splits` is deliberately not a dependency: it changes as a result of seeding.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [total, splitGroupId, groups.data]);
 
   return (
     <div className={styles.section}>

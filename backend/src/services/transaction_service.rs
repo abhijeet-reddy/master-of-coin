@@ -101,9 +101,10 @@ async fn resolve_group_members(
 /// The exception, measured over the whole input domain rather than inferred: when the
 /// total is tiny relative to the group, the ceiling share would add up to more than
 /// the whole bill. A bare `ceil` overdraws there, so the ceiling is used only when it
-/// fits and the floor is used otherwise. In that band the payer can pay a penny or two
-/// MORE than a member, because you cannot give four people a cent each out of one cent
-/// and keep them equal.
+/// fits and the floor is used otherwise. In that band the payer pays MORE than a
+/// member by `total_cents % ways` — up to 7 cents at eight members, not "a penny or
+/// two" as this comment previously said. You cannot give four people a cent each out of
+/// one cent and keep them equal.
 ///
 /// Why the guard is not optional: the bare `ceil(total/ways)` form has 84 cases with a
 /// NEGATIVE payer share over totals 0.00 to 4.00 at 1 to 8 members. Worst is 1 cent
@@ -243,6 +244,19 @@ pub async fn create_transaction(
     // caller asked for. Only when `splits` is omitted does the group derive them.
     let split_pairs: Option<Vec<(Uuid, BigDecimal)>> = match (request.splits, &group_member_ids) {
         (Some(split_inputs), _) => {
+            // The update path rejects duplicates; create did not, so a POST could store
+            // two rows for the same person. That state is then invisible to the update
+            // path forever, because its upsert map is keyed by `person_id` and
+            // `transaction_splits` has no UNIQUE(transaction_id, person_id).
+            let mut seen_persons = HashSet::new();
+            for input in &split_inputs {
+                if !seen_persons.insert(input.person_id) {
+                    return Err(ApiError::Validation(
+                        "Duplicate person_id in splits".to_string(),
+                    ));
+                }
+            }
+
             let mut pairs = Vec::with_capacity(split_inputs.len());
             for split_input in split_inputs {
                 let split_amount =
@@ -767,10 +781,6 @@ pub async fn update_transaction(
         },
     };
 
-    // If this edit would leave NO split rows while the transaction still owns a remote
-    // expense, there is nowhere to re-anchor the pointer to, and proceeding would
-    // orphan the expense. Refuse instead of losing it silently. A group with no
-    // members producing a group split is meaningless anyway.
     // Handle splits if provided (upsert strategy: preserves split IDs for sync records)
     let splits = if let Some(split_pairs) = split_pairs {
         // Build person_id → existing split lookup
@@ -840,7 +850,11 @@ pub async fn update_transaction(
 
         // ---- Carry the remote expense forward across a membership change --------
         //
-        // HARD RULE: a split row that owns a sync record is never implicitly deleted.
+        // HARD RULE: a split row whose sync record points at a REMOTE EXPENSE is never
+        // implicitly deleted. A record with no `external_expense_id` (pending, or
+        // failed before it ever linked) carries no pointer worth preserving, so its row
+        // is deleted and the record goes with it — the `filter_map` below is what draws
+        // that line, and the rule is about pointers, not records.
         // `split_sync_records.transaction_split_id` is `ON DELETE CASCADE`, so dropping
         // such a row destroys the only pointer MOC has to the remote expense. If every
         // row carrying a pointer goes in one edit, the expense is orphaned upstream:

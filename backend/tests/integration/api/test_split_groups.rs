@@ -8,7 +8,7 @@
 //! - **API style** drives the real endpoints (`POST /split-groups`,
 //!   `POST /transactions`, `PUT /transactions/:id`) and then asserts on the DATABASE.
 //!   Asserting the stored value rather than the response body is the whole point for
-//!   the update path: there is no `deny_unknown_fields` anywhere in `backend/src`, so
+//!   the update path: `UpdateTransactionRequest` has no `deny_unknown_fields`, so
 //!   a field the server does not know is accepted, dropped, and answered with a 200.
 //!   A test that only checks the response would pass against that bug.
 //! - **Service style** builds a fixture around `StubSplitProvider` and calls
@@ -1766,12 +1766,13 @@ async fn setup_api_group_ctx(label: &str) -> ApiGroupCtx {
 /// time.
 ///
 /// This is the test the brief asked for by name, and the one that catches the most
-/// likely way this feature ships broken. There is no `deny_unknown_fields` in
-/// `backend/src`, so if `split_group_id` were missing from `UpdateTransactionRequest`
-/// the PUT would return 200 and discard it. There are two further silent-drop sites
-/// behind that one, neither of which the compiler catches: the hand-written
-/// `UpdateTransaction { .. }` literal in `transaction_service`, and the per-field
-/// `if let Some(..)` UPDATE arms in `repositories::transaction`.
+/// likely way this feature ships broken. `UpdateTransactionRequest` carries no
+/// `#[serde(deny_unknown_fields)]` — deliberately, since the frontend posts
+/// create-shaped bodies to the update endpoint — so if `split_group_id` were missing
+/// from that struct the PUT would return 200 and silently discard it. There are two
+/// further silent-drop sites behind that one, neither caught by the compiler: the
+/// hand-written `UpdateTransaction { .. }` literal in `transaction_service`, and the
+/// per-field `if let Some(..)` UPDATE arms in `repositories::transaction`.
 #[tokio::test]
 async fn test_put_sets_changes_and_clears_the_stored_split_group() {
     let ctx = setup_api_group_ctx("setclear").await;

@@ -229,8 +229,13 @@ impl SplitSyncService {
                 //
                 // Changing that for free-form splits is a behaviour change outside
                 // this feature's scope, so the drop stays — but it stops being
-                // invisible. For GROUP splits it does not happen at all: the group
-                // push path refuses before sending (see `resolve_group_id_for_push`).
+                // invisible.
+                //
+                // NOT fully prevented for group splits either, despite what this
+                // comment used to claim: a group with no provider mapping returns
+                // early from `resolve_group_id_for_push` before the member-mapping
+                // check, by design, so an unmapped member's share still rolls onto the
+                // payer there. The refusal only covers groups that are actually mapped.
                 tracing::warn!(
                     "Split {} for person {} has no split provider mapping; it will be \
                      omitted from the pushed expense and its share will fall to the payer",

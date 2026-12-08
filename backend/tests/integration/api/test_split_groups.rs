@@ -1207,6 +1207,102 @@ async fn test_clearing_the_group_does_not_ungroup_the_remote_expense() {
     );
 }
 
+/// Validation keys off the rows BEING PUSHED, not the group's current membership.
+///
+/// It used to check the group's members, which was wrong in both directions:
+///
+/// - A person removed from the group but still holding a split row was pushed as a
+///   participant **without** ever being checked against the provider group. Membership
+///   edits deliberately leave history alone, so that became the normal state after any
+///   membership change.
+/// - A group member with NO row on this transaction could block the push, so adding an
+///   unmapped person to a group broke syncing for every past transaction labelled with
+///   it, naming someone who was never on it.
+#[tokio::test]
+async fn test_validation_follows_the_pushed_rows_not_group_membership() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+
+    let transaction =
+        fx.add_group_transaction("Membership drift", "-100.00", "2026-12-01T12:00:00Z");
+
+    // Direction 1: a group member with NO row on this transaction must not block it.
+    // Add an unmapped person to the group; the transaction's four rows are untouched.
+    let stranger = {
+        let mut conn = fx.pool.get().expect("Failed to get DB connection");
+        let person = PersonFactory::new(fx.user_id)
+            .name("Never On This Transaction")
+            .build(&mut conn);
+        diesel::insert_into(split_group_members::table)
+            .values(&NewSplitGroupMember {
+                split_group_id: fx.group_id,
+                person_id: person.id,
+            })
+            .execute(&mut conn)
+            .expect("Failed to add member");
+        person.id
+    };
+
+    let result = fx
+        .service
+        .sync_transaction(transaction)
+        .await
+        .expect("A group member with no row on this transaction must not block the push");
+    assert_eq!(result["status"], "created");
+    assert_eq!(fx.stub.created_group_ids(), vec![Some(103_140_176_i64)]);
+
+    let created = fx.stub.created();
+    let pushed = created.first().expect("One expense");
+    assert_eq!(
+        pushed.users.len(),
+        5,
+        "Only the four rows plus the payer are billed; the group's fifth member has no \
+         row and must not appear"
+    );
+    let _ = stranger;
+
+    // Direction 2: a row whose person is NOT mapped to this provider must REFUSE,
+    // because `group_splits_by_provider` would silently drop it and roll their share
+    // onto the payer. Use a second transaction with an extra, unmapped person.
+    let unmapped_person = {
+        let mut conn = fx.pool.get().expect("Failed to get DB connection");
+        PersonFactory::new(fx.user_id)
+            .name("Unmapped Row Holder")
+            .build(&mut conn)
+            .id
+    };
+    let mut people = fx.person_ids.clone();
+    people.push(unmapped_person);
+    let second = fx.add_transaction_with_group(
+        "Unmapped row",
+        "-100.00",
+        "2026-12-02T12:00:00Z",
+        Some(fx.group_id),
+        &people,
+    );
+
+    let error = fx
+        .service
+        .sync_transaction(second)
+        .await
+        .expect_err("A row that would be silently dropped must refuse the push");
+    let message = error.to_string();
+    assert!(
+        message.contains("Unmapped Row Holder"),
+        "The error must name the person whose share would vanish, got: {}",
+        message
+    );
+    assert!(
+        message.contains("not mapped to this provider"),
+        "and say what is actually wrong, got: {}",
+        message
+    );
+    assert_eq!(
+        fx.stub.created_count(),
+        1,
+        "Only the first transaction pushed; the second must not have"
+    );
+}
+
 /// A group split on a GBP account produces a GBP expense.
 ///
 /// `currency_code` comes from the ACCOUNT (`split_sync_service.rs:353`), and the first

@@ -274,13 +274,11 @@ impl SplitSyncService {
         provider: &Arc<dyn SplitProvider>,
         credentials: &serde_json::Value,
         payer_external_id: &str,
+        pushed: &[(TransactionSplit, PersonSplitConfig)],
     ) -> ApiResult<Option<i64>> {
         let Some(split_group_id) = transaction.split_group_id else {
             return Ok(None);
         };
-
-        // Who is supposed to be in this expense.
-        let members = repositories::split_group::list_members(&self.pool, split_group_id).await?;
 
         // 1. No mapping for this provider means "no group", not "fail".
         //
@@ -302,37 +300,52 @@ impl SplitSyncService {
             return Ok(None);
         };
 
-        // 2. Every member must be mapped to this provider, or their share would be
-        //    silently absorbed by the payer.
+        // 2. Every split ROW ON THIS TRANSACTION must be mapped to this provider.
         //
-        //    Only reached once we know the expense is actually going into a group, so
-        //    this refusal is about honouring a mapping the owner set up, not about
-        //    policing membership in general.
+        //    Keyed off the rows actually being pushed, NOT the group's current
+        //    membership, which is what this used to check and was wrong in both
+        //    directions. A person removed from the group but still holding a row was
+        //    pushed as a participant without ever being validated, which became the
+        //    normal state once membership edits deliberately stopped touching history.
+        //    And a group member with no row on this transaction could block the push,
+        //    so adding an unmapped person to a group broke syncing for every past
+        //    transaction labelled with it, naming someone who was never on it.
+        //
+        //    What matters is who the provider will be told about. `pushed` holds the
+        //    rows that survived `group_splits_by_provider`, which silently drops any
+        //    row whose person has no mapping for this provider and rolls their share
+        //    onto the payer. So compare the two sets: anything missing from `pushed` is
+        //    a share about to vanish.
+        let all_rows =
+            repositories::transaction::list_splits_for_transaction(&self.pool, transaction.id)
+                .await?;
+        let pushed_ids: std::collections::HashSet<Uuid> =
+            pushed.iter().map(|(split, _)| split.id).collect();
+
         let mut unmapped = Vec::new();
-        let mut member_external_ids = Vec::with_capacity(members.len());
-        for member in &members {
-            let person_config =
-                repositories::person_split_config::find_by_person_id(&self.pool, member.person_id)
-                    .await?
-                    .filter(|person_config| person_config.split_provider_id == provider_id);
-            match person_config {
-                Some(person_config) => member_external_ids.push(person_config.external_user_id),
-                None => {
-                    let name = repositories::person::find_by_id(&self.pool, member.person_id)
-                        .await
-                        .map(|person| person.name)
-                        .unwrap_or_else(|_| member.person_id.to_string());
-                    unmapped.push(name);
-                }
+        for row in &all_rows {
+            if !pushed_ids.contains(&row.id) {
+                let name = repositories::person::find_by_id(&self.pool, row.person_id)
+                    .await
+                    .map(|person| person.name)
+                    .unwrap_or_else(|_| row.person_id.to_string());
+                unmapped.push(name);
             }
         }
         if !unmapped.is_empty() {
             return Err(ApiError::Validation(format!(
-                "Cannot sync this split group: {} have no split provider mapping. \
-                 Map them to the provider, or remove them from the group, before syncing.",
+                "Cannot sync this split group: {} are on this transaction but not mapped \
+                 to this provider, so their share would silently fall to you. Map them to \
+                 this provider, or remove their split, before syncing.",
                 unmapped.join(", ")
             )));
         }
+
+        // The external ids the provider will actually be told about.
+        let member_external_ids: Vec<String> = pushed
+            .iter()
+            .map(|(_, config)| config.external_user_id.clone())
+            .collect();
 
         // 3. The stored id has to be a number the provider will accept. A value that
         //    does not parse is a hard error naming the group, never a silent `None`
@@ -390,8 +403,8 @@ impl SplitSyncService {
             .collect();
         if !missing.is_empty() {
             return Err(ApiError::Validation(format!(
-                "These group members are not in the provider group '{}': {}. \
-                 Add them to the provider group before syncing.",
+                "These people are on this transaction but not in the provider group \
+                 '{}': {}. Add them to the provider group before syncing.",
                 provider_group.name,
                 missing.join(", ")
             )));
@@ -543,6 +556,7 @@ impl SplitSyncService {
                 provider,
                 &credentials,
                 &payer_external_id,
+                &splits,
             )
             .await
         {
@@ -746,6 +760,7 @@ impl SplitSyncService {
                 provider,
                 &credentials,
                 &payer_external_id,
+                &splits,
             )
             .await
         {

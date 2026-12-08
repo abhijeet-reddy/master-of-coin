@@ -135,7 +135,11 @@ pub fn equal_member_shares(total: &BigDecimal, member_count: usize) -> Vec<BigDe
     // two places even though the column is DECIMAL(19,2); truncating here means the
     // sub-cent tail falls to the payer rather than being invented into a member share.
     let total_cents = (total.abs() * &hundred).with_scale(0);
-    let total_cents: i64 = total_cents.to_string().parse().unwrap_or(0);
+    // An amount too large for i64 cents is absurd but representable in DECIMAL(19,2),
+    // and `unwrap_or(0)` turned it into every-member-owes-nothing: a silent wrong
+    // answer where an error belongs. Saturating keeps the shares monotonic in the
+    // amount instead of collapsing them.
+    let total_cents: i64 = total_cents.to_string().parse().unwrap_or(i64::MAX);
 
     // Members take the ceiling so the payer keeps the smallest share...
     let ceil_each = total_cents / ways + i64::from(total_cents % ways > 0);
@@ -761,9 +765,6 @@ pub async fn update_transaction(
             let group_changed = previous_group != updated.split_group_id;
             let amount_changed = updated.amount != previous_amount;
 
-            // Were the existing rows derived, or set by hand? Compared against what
-            // derivation would have produced for the OLD amount across the rows that
-            // actually exist.
             // Were the existing rows produced by derivation, or set by hand?
             //
             // Compare each row against the per-head share derivation WOULD have

@@ -589,7 +589,8 @@ impl SplitSyncService {
                     // argument, which is 0 on every call from `sync_splits_group`.
                     // Writing 0 left MAX_RETRY_COUNT decorative on this path: a
                     // permanent refusal reset the counter on every attempt. The update
-                    // arm was fixed first; this is the other half.
+                    // arm was fixed first; this is the other half. Retrying is manual
+                    // only (`POST /splits/:id/retry-sync`); nothing sweeps failures.
                     let attempts = SplitSyncRecordRepository::find_by_split_and_provider(
                         &self.pool,
                         split.id,

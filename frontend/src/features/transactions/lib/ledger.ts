@@ -143,7 +143,10 @@ export function equalSplits(total: number, people: number): string[] {
 export function equalGroupShares(total: number, people: number): string[] {
   if (people <= 0) return [];
   if (!(total > 0)) return Array.from({ length: people }, () => '0.00');
-  const cents = Math.round(total * 100);
+  // TRUNCATE, matching the server's `with_scale(0)`. `Math.round` here disagreed on
+  // sub-cent input: at 1.005 the UI seeded one cent more per member than the server
+  // would derive, and seeded values are submitted verbatim and stored as-is.
+  const cents = Math.trunc(total * 100 + Number.EPSILON);
   const ways = people + 1;
   const ceilEach = Math.ceil(cents / ways);
   const each = people * ceilEach <= cents ? ceilEach : Math.floor(cents / ways);

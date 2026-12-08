@@ -118,8 +118,8 @@ async fn build_group_response(
 
 /// Confirm every id is a person belonging to the caller.
 ///
-/// Returns a validation error naming the count rather than leaking another user's
-/// person ids back.
+/// Returns a validation error for a duplicate, or `Forbidden` for a person belonging
+/// to someone else. Deliberately does NOT echo the offending id back.
 async fn validate_person_ownership(
     state: &AppState,
     user_id: Uuid,
@@ -154,7 +154,10 @@ pub async fn list(
     let groups = repositories::split_group::list_by_user(&state.db, user_id).await?;
     let group_ids: Vec<Uuid> = groups.iter().map(|group| group.id).collect();
 
-    // Batch the member lookup so the list does not fan out one query per group.
+    // Batch the MEMBER lookup. Note this is the only batched part: the loop below
+    // still issues a config query and a count query per group, plus one
+    // `person_split_config` lookup per member, so the endpoint is 2 + members queries
+    // per group. Tracked as #110 rather than fixed here.
     let all_members =
         repositories::split_group::list_members_for_groups(&state.db, group_ids).await?;
     let mut members_by_group: HashMap<Uuid, Vec<Uuid>> = HashMap::new();

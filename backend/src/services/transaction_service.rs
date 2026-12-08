@@ -75,7 +75,17 @@ async fn resolve_group_members(
 /// equal to each other; the spare pennies are NOT handed out one at a time, because
 /// unequal shares among the others are harder to explain than a slightly lighter payer.
 ///
-/// This matches the frontend's "Split equally" button, which already worked this way.
+/// Relationship to the frontend's "Split equally" button (`equalSplits`): they agree in
+/// DIRECTION and differ in MECHANISM. Both leave the payer no worse off than anyone
+/// else. But `equalSplits` hands the spare pennies out one at a time, so the others end
+/// up a penny apart, whereas this gives every member the ceiling so they stay exactly
+/// equal. That mechanism difference is why `equalGroupShares` exists in the frontend:
+/// a group picker has to seed the division the server would derive, because the seeded
+/// amounts are submitted verbatim and stored as-is.
+///
+/// (A previous version of this header claimed the rule was "the opposite of" the
+/// frontend. It was describing the retired policy, and it was wrong about the
+/// relationship as well as the rule.)
 ///
 /// ⛔ DO NOT "FIX" THE EQUAL-MEMBER RULE INTO ONE-CENT-AT-A-TIME DISTRIBUTION.
 /// Keeping the other members exactly equal is a deliberate constraint: it is easier to

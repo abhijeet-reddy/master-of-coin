@@ -767,13 +767,29 @@ impl SplitSyncService {
             Ok(group_id) => group_id,
             Err(e) => {
                 for (split, _) in &splits {
+                    // Preserve the existing attempt count rather than resetting it.
+                    //
+                    // Writing 0 here defeated `MAX_RETRY_COUNT`: a PERMANENT refusal
+                    // (a member who will never be mapped) would be retried without
+                    // limit by anything that retries failed records, because every
+                    // attempt put the counter back to zero.
+                    let attempts = SplitSyncRecordRepository::find_by_split_and_provider(
+                        &self.pool,
+                        split.id,
+                        provider_id,
+                    )
+                    .ok()
+                    .flatten()
+                    .map(|existing| existing.retry_count)
+                    .unwrap_or(0);
+
                     self.upsert_sync_record(
                         split.id,
                         provider_id,
                         Some(external_expense_id.clone()),
                         SyncStatus::Failed,
                         Some(e.to_string()),
-                        0,
+                        attempts,
                     );
                 }
                 return Err(e);

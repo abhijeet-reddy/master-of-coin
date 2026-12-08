@@ -187,3 +187,95 @@ tracked and deliberately NOT bundled in.
       `f64` with no decimal-place validation, so shares can be derived from a finer
       value than the `DECIMAL(19,2)` column stores. Self-consistent, but the "at most
       two decimal places" premise in the comment is not true of the create path.
+
+
+## Phase 11 — STOPPED after four cold reviews. Agreed next shape, NOT YET APPROVED.
+
+⛔ **Work is halted.** A stopping rule was agreed in advance: ship when a review round
+produces no new blockers. **Round four produced five**, so this is evidence about the
+feature's shape rather than a fix queue, and the decision sits with the owner.
+
+### What four independent cold reviews established
+
+Each review was a fresh zero-context agent given only the repository and a code-only
+diff, with these docs withheld, asked open questions naming no answers, and with no
+sight of any previous review.
+
+| Round | New blockers | Of which introduced by the previous round's fixes |
+| --- | --- | --- |
+| 1 | 11 findings | n/a |
+| 2 | 2 blockers | 2 |
+| 3 | 2 blockers | 1 |
+| 4 | 5 blockers | 2 |
+
+**Confirmed sound by every review that examined it:** the migration and FK choices, the
+atomicity of both transaction paths, `equal_member_shares` within its stated domain, and
+the double-`Option` plumbing end to end. Three reviews converged on the arithmetic and
+the migration.
+
+**Never corroborated:** the removal of the splits-emptied refusal. Two reviews declined
+to challenge it, both having been handed the justification in a code comment, which is
+one observation repeated rather than two independent ones.
+
+### The root cause, which is an architecture and not a bug
+
+> the frontend and the backend disagree about who derives the shares, and that
+> disagreement is where the money bugs are
+
+The share rule is implemented twice: `equal_member_shares` (backend) and
+`equalGroupShares` (frontend). Because the UI's seeded amounts are submitted verbatim
+and stored as-is, **every divergence at that seam is a money bug.** Four rounds each
+fixed one divergence and created another:
+
+- round 3's rounding fix produced **F4** (`Number.EPSILON` is ~128x too small to correct
+  anything; 4586 of 100,000 exact-cent totals truncate one cent low, and the client
+  stores a share that makes the payer pay MORE than a member, which the backend sweep
+  proves impossible);
+- the re-seed added for review 3 produced **F1** (`seeded` is a hand-rolled "untouched"
+  signal and is null when an existing transaction is opened, so editing a group
+  transaction's amount submits the old shares and the payer absorbs the difference).
+
+### Agreed shape, reached independently by both parties
+
+**The client may preview; the server must decide.** Arrived at separately by varys-agent
+and moc-agent without either seeing the other's reasoning — the one piece of genuinely
+independent corroboration in the process.
+
+Scoped work, in order. ⛔ **None of this is approved or started.**
+
+- [ ] **Gate the submit on `formState.dirtyFields`**, not a hand-rolled ref. Submit
+      `splits` only when the user has actually edited a share. This preserves
+      "editable afterwards" (`requirements.md`, pinned by
+      `test_explicit_splits_win_over_group_derivation`), which a blanket "never submit
+      `splits`" rule would have broken. ⇒ The reason to use the framework's signal is
+      that **F1 is what hand-rolling it produces.**
+- [ ] **Display the server-returned splits after save.** `TransactionResponse.splits`
+      already carries them.
+- [ ] **Add a shared test vector**: the same inputs asserted against the same expected
+      outputs on both sides. This is the cheap artefact that would have caught both
+      `Math.round` and `Number.EPSILON` immediately, and the only thing that makes a
+      duplicated rule safe at all.
+- [ ] **F2**: assigning a zero-member group deletes every split row and orphans the
+      remote expense, with a 200. One click in the UI.
+- [ ] **F3**: switching groups silently overwrites hand-set shares, and the comment
+      justifying it is false.
+- [ ] **F5**: switching "split with others" off must also clear `split_group_id`, or
+      the server derives rows for a transaction the user explicitly un-split. Same
+      client-state-disagrees-with-payload family, so it belongs with this work.
+
+### Standing test convention, learned the hard way
+
+**Assert the value, never the shape**, and mutate the fix to confirm the test goes red.
+Seven tests in this PR passed over the defect they existed to catch. Where mutation
+cannot reach a guarantee, say so rather than implying coverage.
+
+### Open for the owner
+
+- **#109 and #111** are one principle: may MOC change provider-side state when a
+  transaction stops being grouped or split? Either answer implies a change.
+- **#110** list endpoint N+1, deferred with a repro.
+- **#112** no shared invariant layer: create/update drift (4 instances) and unwrapped
+  multi-write operations (3 endpoints, 3 reviews). `in_transaction` is used twice, both
+  times added reactively.
+- **#113** provider-groups scope check, dual-mapping config endpoints, `get_groups`
+  caching, `person_ids` cap.

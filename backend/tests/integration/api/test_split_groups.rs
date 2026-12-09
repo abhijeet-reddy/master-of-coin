@@ -49,18 +49,17 @@ use uuid::Uuid;
 // Helpers
 // ============================================================================
 
-fn get_test_db_pool() -> DbPool {
-    use diesel::PgConnection;
-    use diesel::r2d2::{self, ConnectionManager};
-    dotenvy::from_filename("../.env").ok();
-    let database_url =
-        std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for integration tests");
-    let manager = ConnectionManager::<PgConnection>::new(database_url);
-    r2d2::Pool::builder()
-        .max_size(5)
-        .build(manager)
-        .expect("Failed to create test database pool")
-}
+// ⛔ THERE WAS A LOCAL `get_test_db_pool()` HERE AND IT WAS THE DEFECT THIS PR CLAIMED TO
+// HAVE FIXED. A module-local item SHADOWS a glob import, so `use crate::common::*` was
+// silently overridden and every fixture in this file built its own `max_size(5)` pool with
+// no `min_idle` — the exact eager-population timeout documented in `common/mod.rs`.
+//
+// `test_pool_builds() == 1` stayed green throughout, because the counter only increments
+// inside the memoised initialiser. Its own doc comment concedes it cannot see a builder
+// written elsewhere in the tests; this file was that elsewhere, in the same diff.
+//
+// Found by an independent cold review, not by the counter. Do not reintroduce it: take the
+// pool from `crate::common` like every other test module.
 
 /// The `split_group_id` actually stored on a transaction row.
 ///

@@ -57,5 +57,19 @@ export const useSplitGroupPreview = (groupId: string | null, amount: number) =>
     queryKey: keys.splitGroups.preview(groupId ?? 'none', amount),
     queryFn: () => getSplitGroupPreview(groupId as string, amount),
     enabled: !!groupId && amount > 0,
-    staleTime: 5 * MINUTE,
+    // ⛔ NOT cached. The previous `staleTime: 5 * MINUTE` was keyed on (group, amount)
+    // only, so it could not see a MEMBERSHIP change — and `adjustShares` copies the
+    // previewed rows straight into the submitted splits, which makes a stale member list
+    // into stored money.
+    //
+    // In-app edits were already covered: `refresh()` invalidates `['split-groups']`,
+    // which is a prefix of this key, and `invalidateQueries` is prefix-matching. The
+    // residual was a membership change on ANOTHER surface — a second tab, or an agent
+    // writing through the API — then Adjust shares within five minutes. Narrow, and the
+    // consequence is a wrong person billed or a 422 on create.
+    //
+    // A membership version in the key would also work and is strictly more code. This
+    // endpoint is a read with no side effects over three cheap queries, so the cache was
+    // buying very little against that.
+    staleTime: 0,
   });

@@ -1030,8 +1030,53 @@ pub async fn update_transaction(
                         }
                     }
 
-                    let Some(anchor) = result_splits.first() else {
+                    // ⛔ THE ANCHOR MUST BELONG TO THIS PROVIDER. `result_splits.first()`
+                    // ignored `provider_id`, so on a transaction whose rows span two
+                    // providers a Splitwise expense could be re-anchored onto a row whose
+                    // person maps to SplitPro only. That row is never in the Splitwise push
+                    // bucket, so the expense would never be updated again and would keep
+                    // billing the departed members: the orphaned-expense class this
+                    // carry-forward exists to prevent, relocated rather than fixed (#117).
+                    //
+                    // Reachable without exotic state: the "spans more than one provider"
+                    // refusal above only fires when the group is mapped, so an UNMAPPED
+                    // group with multi-provider rows passes straight through to here.
+                    let mut anchor = None;
+                    for split in &result_splits {
+                        if let Some(cfg) =
+                            crate::repositories::person_split_config::find_by_person_id_conn(
+                                conn,
+                                split.person_id,
+                            )?
+                            && cfg.split_provider_id == provider_id
+                        {
+                            anchor = Some(split);
+                            break;
+                        }
+                    }
+
+                    // ⛔ NO SURVIVING ROWS AT ALL IS NOT THE AMBIGUOUS CASE. Emptying the
+                    // splits of a synced transaction is a supported operation and the only
+                    // way to un-split the 239 live transactions that carry an expense; the
+                    // un-split path handles the remote side. There is simply nothing to
+                    // anchor onto, which is what the original `first()` guard meant by
+                    // `continue`. The first version of this fix refused here and
+                    // `test_emptying_splits_on_a_synced_transaction_is_allowed` caught it.
+                    if result_splits.is_empty() {
                         continue;
+                    }
+
+                    // Refuse rather than guess. Carrying the expense onto a row that does
+                    // not belong to its provider is worse than declining the edit, because
+                    // the failure is silent and only visible on the other members' balances.
+                    let Some(anchor) = anchor else {
+                        return Err(ApiError::Validation(format!(
+                            "This transaction is linked to an expense on a provider that \
+                             none of the remaining people are mapped to, so the link would \
+                             be lost. Send `splits` explicitly, or unlink the expense \
+                             first. (provider {})",
+                            provider_id
+                        )));
                     };
                     let Some(source) = template.get(&provider_id) else {
                         continue;
@@ -1044,7 +1089,11 @@ pub async fn update_transaction(
                         anchor.id,
                         transaction_id
                     );
-                    SplitSyncRecordRepository::create_conn(
+                    // Upsert, not insert: the anchor may already hold a record for this
+                    // provider whose `external_expense_id` is NULL (what a refused or
+                    // failed push leaves), and `UNIQUE(split, provider)` would turn that
+                    // into a 409 on an ordinary group change, rolling back the whole edit.
+                    SplitSyncRecordRepository::upsert_for_split_and_provider_conn(
                         conn,
                         crate::models::split_sync_record::NewSplitSyncRecord {
                             transaction_split_id: anchor.id,

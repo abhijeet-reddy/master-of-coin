@@ -262,11 +262,20 @@ export function planSubmit(
   // "equal shares by default and editable afterwards" true without the client
   // computing anything.
   //
-  // `sharesEdited` must come from the form, not from a hand-rolled flag. The previous
+  // `sharesEdited` must come from the form, not from a hand-rolled flag. An earlier
   // version tracked it in a ref that was null whenever an existing transaction was
   // opened, so editing the amount of a saved group split silently resubmitted the old
-  // shares and the payer absorbed the difference. `dirtyFields` is maintained by the
-  // form library and cannot fall out of step with the inputs.
+  // shares and the payer absorbed the difference.
+  //
+  // ⛔ AND `dirtyFields` IS NOT MAINTAINED UNLESS SOMETHING SUBSCRIBES TO IT. This comment
+  // previously claimed it "cannot fall out of step with the inputs". It can and it did:
+  // `formState` is a lazy Proxy and the map is only computed once read during render, so
+  // reading it at submit time yields `{}` on the first submit of a session and a correct
+  // map on the second. A hand edit of 90.00 was discarded with a 200 OK.
+  //
+  // The caller MUST pass the value from a `useFormState` subscription, which
+  // `useTransactionForm` does. This function cannot verify that from here, which is why
+  // the subscription lives next to the only call site rather than being documented here.
   const sharesEdited = !!dirty?.splits;
   const grouped = v.split_enabled && !!v.split_group_id;
 

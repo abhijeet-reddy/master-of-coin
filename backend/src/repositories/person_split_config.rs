@@ -128,3 +128,19 @@ pub async fn find_by_external_user_id(
         ApiError::from(e)
     })
 }
+
+/// The person's provider mapping, on a caller-supplied connection.
+///
+/// `person_split_configs` is UNIQUE on `person_id`, so a person maps to at most one
+/// provider. Used by the carry-forward to pick an anchor row that actually belongs to the
+/// provider whose expense is being carried: `result_splits.first()` could otherwise park a
+/// Splitwise expense on a SplitPro-only row, where nothing would ever read it again.
+pub fn find_by_person_id_conn(
+    conn: &mut diesel::PgConnection,
+    person_id: Uuid,
+) -> Result<Option<PersonSplitConfig>, ApiError> {
+    Ok(person_split_configs::table
+        .filter(person_split_configs::person_id.eq(person_id))
+        .first::<PersonSplitConfig>(conn)
+        .optional()?)
+}

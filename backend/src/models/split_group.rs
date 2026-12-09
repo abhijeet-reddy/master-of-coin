@@ -2,7 +2,6 @@ use chrono::{DateTime, Utc};
 use diesel::{Identifiable, Insertable, Queryable, Selectable};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use validator::Validate;
 
 use crate::schema::{split_group_members, split_groups};
 use crate::types::SplitProviderType;
@@ -58,14 +57,25 @@ pub struct NewSplitGroupMember {
 // a typo'd field name returns 200 and silently does nothing, which is the single
 // most common way a feature like this ships broken.
 
-#[derive(Debug, Deserialize, Validate)]
+// ⛔ NO `Validate` DERIVE AND NO `#[validate]` ATTRIBUTES ON THESE TWO, DELIBERATELY.
+//
+// They used to carry `#[validate(length(min = 1, max = 100))]` on `name`, and no handler
+// ever called `.validate()`, so the attribute did nothing. That is the worse half of
+// duplication-drift: a dead rule sitting next to a live one, which the next person to add
+// a field will reasonably assume runs.
+//
+// The live rule is in the handlers and it is STRICTER rather than merely different: it
+// trims first, so a name of three spaces is rejected, where `length(min = 1)` would have
+// accepted it. Deleting the dead copy rather than wiring it up keeps one implementation of
+// one rule -- and the one that survives is the correct one.
+//
+// `SetSplitGroupConfigRequest` in `models/split_group_config.rs` DOES derive `Validate`
+// and its handler DOES call `.validate()`, which is why that one keeps its attributes. No
+// type in THIS file needs the derive any more, which is why the import is gone too.
+
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateSplitGroupRequest {
-    #[validate(length(
-        min = 1,
-        max = 100,
-        message = "Name must be between 1 and 100 characters"
-    ))]
     pub name: String,
     /// People in the group. May be empty at creation; members can be set later.
     /// The owner is NOT listed here and must not be: they are implicit.
@@ -73,14 +83,9 @@ pub struct CreateSplitGroupRequest {
     pub person_ids: Vec<Uuid>,
 }
 
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateSplitGroupRequest {
-    #[validate(length(
-        min = 1,
-        max = 100,
-        message = "Name must be between 1 and 100 characters"
-    ))]
     pub name: Option<String>,
 }
 

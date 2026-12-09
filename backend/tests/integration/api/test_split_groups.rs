@@ -829,7 +829,10 @@ async fn test_group_split_pushes_the_mapped_group_id_with_every_member() {
 async fn test_group_split_reconciles_odd_cents_in_the_pushed_expense() {
     let fx = setup_group_fixture(GroupFixtureOptions::default());
 
-    // 100.03 over five ways: 20.00 each, 3 cents to the payer.
+    // 100.03 over five ways: members take the ceiling 20.01, payer keeps 19.99.
+    // (The logger pays the LEAST, so the odd cents go to the members, not to him. An
+    // earlier version of this comment said "20.00 each, 3 cents to the payer", which is
+    // the retired smaller-half rule and contradicts the assertion below it.)
     let transaction = fx.add_group_transaction("Odd cents", "-100.03", "2026-12-01T12:00:00Z");
     fx.service
         .sync_transaction(transaction)
@@ -2445,7 +2448,9 @@ async fn test_changing_the_amount_re_derives_shares_that_sum_exactly() {
     let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
     assert_eq!(stored_splits(&ctx.pool, transaction_id).len(), 3);
 
-    // 100.02 across three members plus the owner: 25.00 each, 2 cents to the owner.
+    // 100.02 across three members plus the owner: members take 25.01, the owner keeps
+    // 24.99. (Not "25.00 each, 2 cents to the owner" as this comment used to say: that is
+    // the retired rule and it disagrees with the assertion below.)
     let response = put_authenticated(
         &ctx.server,
         &format!("/api/v1/transactions/{}", transaction_id),

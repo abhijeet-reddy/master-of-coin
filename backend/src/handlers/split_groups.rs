@@ -445,6 +445,25 @@ pub async fn get_config(
     owned_group(&state, user_id, group_id).await?;
 
     let configs = repositories::split_group_config::list_by_group(&state.db, group_id).await?;
+
+    // ⛔ REFUSE RATHER THAN PICK. `list_by_group` orders by (created_at, id), so taking
+    // `.next()` on a group mapped to BOTH providers returns the OLDEST mapping -- which is
+    // deterministic and not the same as correct, since the caller has no way to say which
+    // one it meant. The composite UNIQUE(group, provider) was widened specifically to allow
+    // two mappings, so this is reachable by design even though it is not reachable today
+    // (a SplitPro mapping cannot be created through the API: `get_groups` returns
+    // NotSupported, so there is nothing to map onto).
+    //
+    // When it becomes reachable the fix is a `provider_id` parameter on this endpoint. A
+    // refusal is what should stand until then: it has no effect on any current caller and
+    // it cannot misreport which provider a group is linked to.
+    if configs.len() > 1 {
+        return Err(ApiError::Validation(
+            "This group is mapped on more than one provider, so there is no single config              to return. Ask for the provider's mapping explicitly."
+                .to_string(),
+        ));
+    }
+
     let config = configs
         .into_iter()
         .next()
@@ -538,6 +557,19 @@ pub async fn delete_config(
     owned_group(&state, user_id, group_id).await?;
 
     let configs = repositories::split_group_config::list_by_group(&state.db, group_id).await?;
+
+    // ⛔ THE DESTRUCTIVE HALF OF THE SAME AMBIGUITY, AND THE REASON IT MATTERS MORE HERE.
+    // `.next()` unlinked the OLDEST mapping, so on a dual-mapped group "unlink" would
+    // silently detach the provider the caller was not looking at -- and under
+    // `PRINCIPLES.md` principle 1 an unlink is a change the other members can see.
+    // See `get_config` above for why this is unreachable today and what the real fix is.
+    if configs.len() > 1 {
+        return Err(ApiError::Validation(
+            "This group is mapped on more than one provider, so it is not clear which              mapping to remove. Name the provider explicitly."
+                .to_string(),
+        ));
+    }
+
     let config = configs
         .into_iter()
         .next()

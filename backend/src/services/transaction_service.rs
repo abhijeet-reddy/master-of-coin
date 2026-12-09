@@ -136,9 +136,22 @@ pub fn equal_member_shares(total: &BigDecimal, member_count: usize) -> Vec<BigDe
     // sub-cent tail falls to the payer rather than being invented into a member share.
     let total_cents = (total.abs() * &hundred).with_scale(0);
     // An amount too large for i64 cents is absurd but representable in DECIMAL(19,2),
-    // and `unwrap_or(0)` turned it into every-member-owes-nothing: a silent wrong
-    // answer where an error belongs. Saturating keeps the shares monotonic in the
-    // amount instead of collapsing them.
+    // and `unwrap_or(0)` turned it into every-member-owes-nothing: a silent wrong answer
+    // where an error belongs.
+    //
+    // ⛔ SATURATING IS NOT A FIX AND THIS COMMENT USED TO IMPLY IT WAS. It said
+    // "saturating keeps the shares monotonic in the amount", which is true and is not the
+    // invariant that matters: above i64::MAX cents (~9.2e14 currency units) the shares are
+    // derived from i64::MAX rather than from the real total, so **they no longer sum to the
+    // total** -- the one property every other line of this function maintains. Monotonic
+    // and correct are different claims.
+    //
+    // It is left saturating rather than returning an error because this function is
+    // infallible by signature and used at six call sites plus the preview endpoint; making
+    // it fallible for an input that cannot arise in a personal ledger would be a worse
+    // trade. The real fix, if such an amount ever becomes reachable, is an upper bound in
+    // `CreateTransactionRequest`/`UpdateTransactionRequest` validation, where a rejection
+    // belongs -- not here, where the only options are a wrong number or a panic.
     let total_cents: i64 = total_cents.to_string().parse().unwrap_or(i64::MAX);
 
     // Members take the ceiling so the payer keeps the smallest share...

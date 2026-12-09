@@ -44,6 +44,7 @@ export const keys = {
     config: (id: string) => ['split-groups', id, 'config'] as const,
     providerGroups: (providerId: string) =>
       ['split-groups', 'provider-groups', providerId] as const,
+    preview: (id: string, amount: number) => ['split-groups', id, 'preview', amount] as const,
   },
   jobs: {
     all: ['jobs'] as const,

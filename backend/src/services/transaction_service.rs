@@ -807,7 +807,39 @@ pub async fn update_transaction(
                 None => match &members_for_closure {
                     // A GROUP CHANGE derives across the NEW members: that is what
                     // changing the group means.
+                    //
+                    // ⛔ F2: refuse a group with NO members instead of deriving an empty
+                    // set. An empty derivation made every existing row `doomed`, and
+                    // with no surviving row to anchor to, the carry-forward was skipped
+                    // and the rows were deleted -- cascading their sync records and
+                    // orphaning the remote expense, with a 200. The caller asked to
+                    // change the group, not to empty the splits.
+                    //
+                    // ⛔ F3: refuse when the existing shares were HAND-SET. Re-deriving
+                    // was unconditional here, so switching groups silently replaced a
+                    // 90/10 split with equal shares. The comment that used to justify
+                    // this claimed there was never a hand-set amount to protect on a
+                    // grouped transaction, which `test_explicit_splits_win_over_group_derivation`
+                    // disproves. Refusing names the conflict instead of resolving it
+                    // one way in silence.
                     Some(members) if group_changed => {
+                        if members.is_empty() && !existing_split_rows.is_empty() {
+                            return Err(ApiError::Validation(
+                                "That split group has no members, so assigning it would \
+                                 remove every split on this transaction. Add members to \
+                                 the group, or clear the split group and the splits \
+                                 explicitly."
+                                    .to_string(),
+                            ));
+                        }
+                        if !existing_split_rows.is_empty() && !shares_were_derived {
+                            return Err(ApiError::Validation(
+                                "This transaction's shares were set by hand, so changing \
+                                 the group would overwrite them. Send `splits` explicitly \
+                                 with the new group if you want them re-divided."
+                                    .to_string(),
+                            ));
+                        }
                         let shares = equal_member_shares(&updated.amount, members.len());
                         Some(members.iter().copied().zip(shares).collect())
                     }

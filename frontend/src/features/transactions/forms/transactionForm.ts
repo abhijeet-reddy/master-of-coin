@@ -210,7 +210,11 @@ export type TxSubmitPlan =
 const opt = (s: string) => (s.trim() ? s.trim() : undefined);
 
 /** Everything the submit needs to do, decided without side effects. */
-export function planSubmit(v: TxFormValues, editing?: Transaction): TxSubmitPlan {
+export function planSubmit(
+  v: TxFormValues,
+  editing?: Transaction,
+  dirty?: { splits?: unknown }
+): TxSubmitPlan {
   const isEdit = !!editing;
   const size = effectiveAmount(v, isEdit);
   const amount = v.kind === 'income' ? size : -size;
@@ -251,17 +255,40 @@ export function planSubmit(v: TxFormValues, editing?: Transaction): TxSubmitPlan
       },
     };
   }
+  // ---- Who decides the shares --------------------------------------------------
+  //
+  // With a group set, the SERVER derives the shares. `splits` is omitted so it can,
+  // and sent ONLY when the owner has actually edited one -- which is what keeps
+  // "equal shares by default and editable afterwards" true without the client
+  // computing anything.
+  //
+  // `sharesEdited` must come from the form, not from a hand-rolled flag. The previous
+  // version tracked it in a ref that was null whenever an existing transaction was
+  // opened, so editing the amount of a saved group split silently resubmitted the old
+  // shares and the payer absorbed the difference. `dirtyFields` is maintained by the
+  // form library and cannot fall out of step with the inputs.
+  const sharesEdited = !!dirty?.splits;
+  const grouped = v.split_enabled && !!v.split_group_id;
+
   // Splits: an edit that turned splitting off must send [] to clear them.
-  const splits = v.split_enabled
-    ? v.splits.map((s) => ({ person_id: s.person_id, amount: Number(s.amount) }))
-    : isEdit
+  const splits = !v.split_enabled
+    ? isEdit
       ? []
-      : undefined;
+      : undefined
+    : grouped && !sharesEdited
+      ? undefined
+      : v.splits.map((s) => ({ person_id: s.person_id, amount: Number(s.amount) }));
+
   // The group label follows the same asymmetry as splits above, and for the same
   // reason: on CREATE an empty picker means "omit the field", but on EDIT it has to
   // be an explicit null, because the server reads absent as "leave it alone". Sending
   // undefined on an edit would make clearing the group silently impossible.
-  const splitGroupId = v.split_group_id || (isEdit ? null : undefined);
+  //
+  // And turning splitting OFF must clear the group too. Hiding the split section left
+  // `split_group_id` in form state, so saving an explicitly un-split transaction still
+  // sent a group and the server derived a row per member and pushed to the provider.
+  const keepGroup = v.split_enabled ? v.split_group_id : '';
+  const splitGroupId = keepGroup || (isEdit ? null : undefined);
   const body: CreateTransactionRequest = {
     ...core,
     account_id: v.account_id,

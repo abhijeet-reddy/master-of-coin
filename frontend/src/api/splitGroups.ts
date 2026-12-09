@@ -1,6 +1,7 @@
 import { apiClient, toApiError } from './client';
 import type {
   ProviderGroup,
+  SplitGroupPreview,
   SetSplitGroupConfigRequest,
   SplitGroup,
   SplitGroupConfig,
@@ -92,5 +93,23 @@ export async function getProviderGroups(providerId: string): Promise<ProviderGro
   const response = await apiClient.get<ProviderGroup[]>(
     `/integrations/providers/${providerId}/groups`
   );
+  return response.data;
+}
+
+/**
+ * Server-derived shares for a prospective group split.
+ *
+ * The UI performs no share arithmetic: all calculation happens on the backend and the
+ * client only displays it. This is how the dialog can show what a split WILL be before
+ * the transaction is saved without re-implementing the rule -- which it used to do, and
+ * which drifted from the server by a cent on about 1% of amounts.
+ */
+export async function getSplitGroupPreview(
+  id: string,
+  amount: number
+): Promise<SplitGroupPreview> {
+  const response = await apiClient.get<SplitGroupPreview>(`/split-groups/${id}/preview`, {
+    params: { amount },
+  });
   return response.data;
 }

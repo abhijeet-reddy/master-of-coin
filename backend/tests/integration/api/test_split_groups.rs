@@ -2897,6 +2897,324 @@ async fn test_create_refuses_a_split_for_a_non_member() {
     );
 }
 
+/// F2: assigning a ZERO-MEMBER group is refused, not silently destructive.
+///
+/// Deriving across an empty member list produced an empty split set, which made every
+/// existing row `doomed`. With no surviving row to anchor to, the carry-forward was
+/// skipped, the rows were deleted, their sync records cascaded, and the remote expense
+/// was orphaned -- with a 200. The caller asked to change the group, not to empty the
+/// splits. And the UI offered empty groups in the picker, so it was one click.
+#[tokio::test]
+async fn test_assigning_an_empty_group_is_refused_and_changes_nothing() {
+    let ctx = setup_api_group_ctx("emptygroup").await;
+
+    let created: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/transactions",
+            &ctx.token,
+            &json!({
+                "account_id": ctx.account_id,
+                "category_id": ctx.category_id,
+                "title": "Must survive an empty group",
+                "amount": -90.00,
+                "date": "2026-12-01T12:00:00Z",
+                "split_group_id": ctx.group_a,
+                "skip_split_sync": true,
+            }),
+        )
+        .await,
+    );
+    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+    let splits_before = stored_splits(&ctx.pool, transaction_id);
+    assert_eq!(splits_before.len(), 3);
+
+    let empty: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/split-groups",
+            &ctx.token,
+            &json!({"name": "Nobody at all"}),
+        )
+        .await,
+    );
+    let empty_id = empty["id"].as_str().unwrap();
+
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({"split_group_id": empty_id}),
+    )
+    .await;
+    assert_eq!(
+        response.status_code().as_u16(),
+        422,
+        "Assigning an empty group must be refused. Body: {:?}",
+        response.text()
+    );
+
+    // ASSERT THE VALUE: the rows and the label are exactly as they were.
+    assert_eq!(
+        stored_splits(&ctx.pool, transaction_id),
+        splits_before,
+        "Not one share may have moved"
+    );
+    assert_eq!(
+        stored_split_group_id(&ctx.pool, transaction_id),
+        Some(ctx.group_a),
+        "The label must still point at the ORIGINAL group"
+    );
+}
+
+/// F3: switching groups does not silently overwrite hand-set shares.
+///
+/// Re-derivation on a group change was unconditional, so a deliberate 90/10 split was
+/// replaced with equal shares, 200 OK, no warning. The comment justifying it claimed a
+/// grouped transaction never carries hand-set amounts, which
+/// `test_explicit_splits_win_over_group_derivation` disproves.
+#[tokio::test]
+async fn test_switching_groups_refuses_to_overwrite_hand_set_shares() {
+    let ctx = setup_api_group_ctx("handset").await;
+
+    // A group transaction with DELIBERATELY uneven shares.
+    let created: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/transactions",
+            &ctx.token,
+            &json!({
+                "account_id": ctx.account_id,
+                "category_id": ctx.category_id,
+                "title": "Hand-tuned group split",
+                "amount": -100.00,
+                "date": "2026-12-01T12:00:00Z",
+                "split_group_id": ctx.group_a,
+                "splits": [
+                    {"person_id": ctx.person_ids[0], "amount": 90.00},
+                    {"person_id": ctx.person_ids[1], "amount": 10.00},
+                ],
+                "skip_split_sync": true,
+            }),
+        )
+        .await,
+    );
+    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+    let splits_before = stored_splits(&ctx.pool, transaction_id);
+
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({"split_group_id": ctx.group_b}),
+    )
+    .await;
+    assert_eq!(
+        response.status_code().as_u16(),
+        422,
+        "A group switch must not silently re-divide hand-set shares. Body: {:?}",
+        response.text()
+    );
+    assert!(
+        response.text().contains("set by hand"),
+        "and must say why, got: {:?}",
+        response.text()
+    );
+
+    // ASSERT THE VALUE: 90/10 intact, label unmoved.
+    assert_eq!(
+        stored_splits(&ctx.pool, transaction_id),
+        splits_before,
+        "The 90/10 division must be exactly as it was"
+    );
+    assert_eq!(
+        stored_split_group_id(&ctx.pool, transaction_id),
+        Some(ctx.group_a)
+    );
+
+    // But sending `splits` WITH the new group is accepted: that is the caller saying
+    // explicitly what the division becomes.
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({
+            "split_group_id": ctx.group_b,
+            "splits": [
+                {"person_id": ctx.person_ids[2], "amount": 50.00},
+                {"person_id": ctx.person_ids[3], "amount": 50.00},
+            ],
+        }),
+    )
+    .await;
+    assert_status(&response, 200);
+    assert_eq!(
+        stored_split_group_id(&ctx.pool, transaction_id),
+        Some(ctx.group_b)
+    );
+}
+
+/// The preview endpoint returns exactly what a save would store.
+///
+/// This is the whole point of it: the UI performs no share arithmetic, so the preview
+/// is the only way it can show the split before saving. If the preview and the stored
+/// result could disagree, we would have reintroduced the two-implementations defect
+/// with extra steps — so this test asserts them equal BY VALUE rather than asserting
+/// the preview merely looks plausible.
+#[tokio::test]
+async fn test_preview_matches_what_a_save_actually_stores() {
+    let ctx = setup_api_group_ctx("preview").await;
+
+    // An amount that does NOT divide evenly, so rounding is exercised.
+    // 100.02 over four ways: members take the ceiling 25.01, payer keeps 24.99.
+    let preview: serde_json::Value = extract_json(
+        get_authenticated(
+            &ctx.server,
+            &format!(
+                "/api/v1/split-groups/{}/preview?amount=-100.02",
+                ctx.group_a
+            ),
+            &ctx.token,
+        )
+        .await,
+    );
+
+    assert_eq!(preview["split_ways"], 4, "Three members plus the owner");
+    assert_eq!(preview["payer_amount"], "24.99");
+    let previewed: Vec<String> = preview["members"]
+        .as_array()
+        .expect("members array")
+        .iter()
+        .map(|m| m["amount"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(previewed, vec!["25.01", "25.01", "25.01"]);
+
+    // Now actually save the same group at the same amount and compare.
+    let created: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/transactions",
+            &ctx.token,
+            &json!({
+                "account_id": ctx.account_id,
+                "category_id": ctx.category_id,
+                "title": "Preview must match the save",
+                "amount": -100.02,
+                "date": "2026-12-01T12:00:00Z",
+                "split_group_id": ctx.group_a,
+                "skip_split_sync": true,
+            }),
+        )
+        .await,
+    );
+    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+
+    let stored: Vec<String> = stored_splits(&ctx.pool, transaction_id)
+        .into_iter()
+        .map(|(_, amount)| format!("{:.2}", amount))
+        .collect();
+    assert_eq!(
+        stored, previewed,
+        "The preview must equal what the save stored, to the cent"
+    );
+
+    let members_total: BigDecimal = stored_splits(&ctx.pool, transaction_id)
+        .into_iter()
+        .map(|(_, amount)| amount)
+        .sum();
+    assert_eq!(
+        dec("100.02") - members_total,
+        dec("24.99"),
+        "And the payer's derived share must equal the previewed one"
+    );
+}
+
+/// The preview is scoped to its owner and writes nothing.
+#[tokio::test]
+async fn test_preview_is_owner_scoped_and_writes_nothing() {
+    let ctx = setup_api_group_ctx("previewown").await;
+    let other = setup_api_group_ctx("previewother").await;
+
+    let response = get_authenticated(
+        &ctx.server,
+        &format!(
+            "/api/v1/split-groups/{}/preview?amount=-50.00",
+            other.group_a
+        ),
+        &ctx.token,
+    )
+    .await;
+    assert!(
+        response.status_code().as_u16() >= 400,
+        "Previewing another user's group must fail, got {}",
+        response.status_code()
+    );
+
+    // A preview must not create anything: no transaction, no split rows.
+    let before: serde_json::Value =
+        extract_json(get_authenticated(&ctx.server, "/api/v1/transactions", &ctx.token).await);
+    let count_before = before["transactions"]
+        .as_array()
+        .or_else(|| before.as_array())
+        .expect("array")
+        .len();
+
+    let response = get_authenticated(
+        &ctx.server,
+        &format!("/api/v1/split-groups/{}/preview?amount=-77.77", ctx.group_a),
+        &ctx.token,
+    )
+    .await;
+    assert_status(&response, 200);
+
+    let after: serde_json::Value =
+        extract_json(get_authenticated(&ctx.server, "/api/v1/transactions", &ctx.token).await);
+    assert_eq!(
+        after["transactions"]
+            .as_array()
+            .or_else(|| after.as_array())
+            .expect("array")
+            .len(),
+        count_before,
+        "A preview must write nothing"
+    );
+}
+
+/// A zero-member group previews as the owner paying everything, not as an error.
+#[tokio::test]
+async fn test_preview_of_an_empty_group_gives_the_whole_amount_to_the_payer() {
+    let ctx = setup_api_group_ctx("previewempty").await;
+
+    let empty: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/split-groups",
+            &ctx.token,
+            &json!({"name": "Nobody yet"}),
+        )
+        .await,
+    );
+    let empty_id = empty["id"].as_str().unwrap();
+
+    let preview: serde_json::Value = extract_json(
+        get_authenticated(
+            &ctx.server,
+            &format!("/api/v1/split-groups/{}/preview?amount=-60.00", empty_id),
+            &ctx.token,
+        )
+        .await,
+    );
+    assert_eq!(preview["split_ways"], 1, "Just the owner");
+    assert!(
+        preview["members"].as_array().unwrap().is_empty(),
+        "No members, no member shares"
+    );
+    assert_eq!(
+        preview["payer_amount"], "60.00",
+        "The whole amount falls to the payer"
+    );
+}
+
 /// A duplicate group name is a 409, not a 500.
 ///
 /// Pins a claim a code comment used to make while being false: it said `ApiError::from`

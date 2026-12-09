@@ -1,6 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
 import { keys } from '@/api/keys';
-import { getProviderGroups, getSplitGroup, getSplitGroups } from '@/api/splitGroups';
+import {
+  getProviderGroups,
+  getSplitGroup,
+  getSplitGroupPreview,
+  getSplitGroups,
+} from '@/api/splitGroups';
 import { getPeople } from '@/api/people';
 import { listProviders } from '@/api/integrations';
 
@@ -38,4 +43,19 @@ export const useProviderGroups = (providerId: string | null) =>
     enabled: !!providerId,
     staleTime: 5 * MINUTE,
     retry: false,
+  });
+
+/**
+ * Server-derived shares for a group at a given amount, for DISPLAY only.
+ *
+ * Disabled until there is both a group and a non-zero amount, so picking a group before
+ * typing an amount costs nothing. Keyed on (group, amount) so React Query caches each
+ * amount rather than refetching as the user retypes the same figure.
+ */
+export const useSplitGroupPreview = (groupId: string | null, amount: number) =>
+  useQuery({
+    queryKey: keys.splitGroups.preview(groupId ?? 'none', amount),
+    queryFn: () => getSplitGroupPreview(groupId as string, amount),
+    enabled: !!groupId && amount > 0,
+    staleTime: 5 * MINUTE,
   });

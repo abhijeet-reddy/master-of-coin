@@ -747,6 +747,12 @@ pub fn create_router(state: AppState) -> Router {
             })),
         )
         .route(
+            "/split-groups/:id/preview",
+            get(handlers::split_groups::preview).layer(middleware::from_fn(|auth, req, next| {
+                require_scope(ResourceType::People, OperationType::Read, auth, req, next)
+            })),
+        )
+        .route(
             "/split-groups/:id/members",
             put(handlers::split_groups::set_members).layer(middleware::from_fn(
                 |auth, req, next| {

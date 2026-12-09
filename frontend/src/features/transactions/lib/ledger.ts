@@ -128,30 +128,25 @@ export function equalSplits(total: number, people: number): string[] {
   });
 }
 
-/**
- * Equal shares for the `people` others in a saved split group, mirroring the backend.
+/*
+ * `equalGroupShares` used to live here, mirroring the server's group deriver.
  *
- * Distinct from `equalSplits` on purpose. That function hands the spare pennies out
- * one at a time, so the others end up a penny apart; this one gives every member the
- * same ceiling share and lets the payer keep the remainder. Both leave the payer no
- * worse off than anyone else, but a group split has to match what the server derives,
- * because the seeded amounts are sent explicitly and stored as-is.
+ * DELETED DELIBERATELY. The owner's instruction is that all calculation happens on the
+ * backend and the UI only views it, so there is no client-side share arithmetic for
+ * group splits at all. The server supplies the figures via
+ * `GET /split-groups/:id/preview`.
  *
- * The ceiling is used only when it fits: for a total tiny relative to the group it
- * would add up to more than the whole bill, so the floor is used instead.
+ * ⛔ Do not reintroduce it. Two implementations of one rule drifted by a cent on about
+ * 1% of ordinary amounts -- `Math.round` versus the server's truncation, then
+ * `Number.EPSILON` which is ~128x too small to correct anything -- and because seeded
+ * values are submitted verbatim and stored as-is, the divergence was persisted. At
+ * 2.01 the client stored a member share that made the PAYER pay more than a member,
+ * which the backend's own property test proves impossible.
+ *
+ * `equalSplits` above is NOT the same case and stays: it serves FREE-FORM splitting,
+ * duplicates nothing (the server never derives free-form shares, it stores what is
+ * sent), so it has no counterpart to diverge from.
  */
-export function equalGroupShares(total: number, people: number): string[] {
-  if (people <= 0) return [];
-  if (!(total > 0)) return Array.from({ length: people }, () => '0.00');
-  // TRUNCATE, matching the server's `with_scale(0)`. `Math.round` here disagreed on
-  // sub-cent input: at 1.005 the UI seeded one cent more per member than the server
-  // would derive, and seeded values are submitted verbatim and stored as-is.
-  const cents = Math.trunc(total * 100 + Number.EPSILON);
-  const ways = people + 1;
-  const ceilEach = Math.ceil(cents / ways);
-  const each = people * ceilEach <= cents ? ceilEach : Math.floor(cents / ways);
-  return Array.from({ length: people }, () => (each / 100).toFixed(2));
-}
 
 /** Difference between the two legs of a transfer; null when they match to the cent. */
 export function transferDelta(own: string, linked: string): number | null {

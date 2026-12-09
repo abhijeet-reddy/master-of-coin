@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { Fragment } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { Controller, useFieldArray, useFormContext, useWatch } from 'react-hook-form';
 import { Link } from 'react-router-dom';
@@ -16,7 +16,8 @@ import {
 import type { TxFormValues } from '../../forms/transactionForm';
 import { usePeople } from '../../hooks/useTxQueries';
 import { groupOptions, useSplitGroups, wouldBlockSync } from '@/features/split-groups';
-import { equalGroupShares, equalSplits, round2 } from '../../lib/ledger';
+import { useSplitGroupPreview } from '@/features/split-groups/hooks/useSplitGroupQueries';
+import { equalSplits, round2 } from '../../lib/ledger';
 import { personOptions } from '../../lib/options';
 import { FormAlert } from '../FormAlert';
 import styles from './Dialogs.module.css';
@@ -57,54 +58,42 @@ export function SplitFields({ currency }: { currency: string }) {
    * convenience only: the server re-derives them when `splits` is omitted and is the
    * authority on the division, which is by members PLUS you.
    */
-  // The shares this component last seeded, so an amount change can tell derived rows
-  // (safe to recompute) from hand-edited ones (must be left alone).
-  const seeded = useRef<string[] | null>(null);
-
-  const seedFrom = (group: { members: { person_id: string }[] }, amount: number) => {
-    // equalGroupShares, not equalSplits: a group split must match what the server
-    // derives, and equalSplits leaves the others a penny apart.
-    const shares = equalGroupShares(amount, group.members.length);
-    replace(group.members.map((m, i) => ({ person_id: m.person_id, amount: shares[i] ?? '' })));
-    seeded.current = shares;
-  };
+  // ---- The UI performs NO share arithmetic for groups ------------------------
+  //
+  // The owner's instruction is that all calculation happens on the backend and the
+  // client only views it. So there is no local deriver here: the server supplies the
+  // figures and this component displays them.
+  //
+  // That deleted a whole class of defect rather than fixing one. The old code carried
+  // its own copy of the rule, the two drifted by a cent on about 1% of amounts, and
+  // because seeded values are submitted verbatim the divergence was persisted. It also
+  // tracked "has the user edited a share" by hand, in a ref that was null whenever an
+  // existing transaction was opened, so editing the amount of a saved group split
+  // silently kept the old shares and the payer absorbed the difference.
+  //
+  // Both are gone by construction: one implementation, and `formState.dirtyFields` is
+  // the edited-signal instead of anything hand-rolled.
+  const preview = useSplitGroupPreview(splitGroupId || null, total);
 
   const pickGroup = (id: string | null) => {
     setValue('split_group_id', id ?? '', { shouldDirty: true });
-    if (!id) {
-      seeded.current = null;
-      return;
-    }
-    const group = groups.data?.find((g) => g.id === id);
-    if (!group) return;
-    seedFrom(group, total);
+    // Clear any rows: with a group set and no hand edits, the server derives them.
+    replace([]);
   };
 
-  // Re-seed when the AMOUNT changes while a group is picked.
-  //
-  // Without this, picking a group at 100.00 and then typing 400.00 left the rows at the
-  // old shares and submitted cleanly, because the form only rejects shares summing to
-  // MORE than the amount. The payer silently absorbed the whole difference.
-  //
-  // Only rows this component seeded are recomputed. Once the owner edits a share by
-  // hand the current values no longer match what was seeded, and they are left alone,
-  // which mirrors the server's own rule for when it will re-derive.
-  useEffect(() => {
-    if (!splitGroupId) return;
-    const group = groups.data?.find((g) => g.id === splitGroupId);
-    if (!group) return;
-    const current = splits.map((s) => s.amount);
-    const untouched =
-      seeded.current !== null &&
-      seeded.current.length === current.length &&
-      seeded.current.every((value, i) => value === current[i]);
-    if (!untouched) return;
-    const next = equalGroupShares(total, group.members.length);
-    if (next.length === current.length && next.every((value, i) => value === current[i])) return;
-    seedFrom(group, total);
-    // `splits` is deliberately not a dependency: it changes as a result of seeding.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [total, splitGroupId, groups.data]);
+  // Copying the server's previewed figures into editable rows is how "equal shares by
+  // default and editable afterwards" survives without the client computing anything.
+  // Marking the array dirty is what makes `planSubmit` send `splits` at all.
+  const adjustShares = () => {
+    const rows = preview.data?.members ?? [];
+    if (rows.length === 0) return;
+    replace(rows.map((m) => ({ person_id: m.person_id, amount: m.amount })));
+    setValue('splits', rows.map((m) => ({ person_id: m.person_id, amount: m.amount })), {
+      shouldDirty: true,
+    });
+  };
+
+  const showingPreview = !!splitGroupId && fields.length === 0;
 
   return (
     <div className={styles.section}>
@@ -133,15 +122,58 @@ export function SplitFields({ currency }: { currency: string }) {
           syncing this transaction will be refused until they are.
         </FormAlert>
       ) : null}
-      <p className={styles.hint}>
-        Split this transaction with others. Enter the amount each person owes.
-      </p>
+      {showingPreview ? (
+        <div>
+          {preview.isPending && total > 0 ? (
+            <p className={styles.hint}>Working out the shares...</p>
+          ) : preview.error ? (
+            <FormAlert>Could not work out the shares. Try again.</FormAlert>
+          ) : preview.data ? (
+            <>
+              <dl className={styles.totals}>
+                {preview.data.members.map((m) => (
+                  <Fragment key={m.person_id}>
+                    <dt>{m.person_name}</dt>
+                    <dd>
+                      <Money
+                        amount={Number(m.amount)}
+                        currency={currency}
+                        sign={SignDisplay.Never}
+                      />
+                    </dd>
+                  </Fragment>
+                ))}
+                <dt>Your share</dt>
+                <dd>
+                  <Money
+                    amount={Number(preview.data.payer_amount)}
+                    currency={currency}
+                    sign={SignDisplay.Never}
+                  />
+                </dd>
+              </dl>
+              <p className={styles.hint}>
+                Split {preview.data.split_ways} ways, worked out when you save.
+              </p>
+              <Button size={ControlSize.Sm} variant={ButtonVariant.Ghost} onClick={adjustShares}>
+                Adjust shares
+              </Button>
+            </>
+          ) : (
+            <p className={styles.hint}>Enter an amount to see the shares.</p>
+          )}
+        </div>
+      ) : (
+        <p className={styles.hint}>
+          Split this transaction with others. Enter the amount each person owes.
+        </p>
+      )}
       {people.data && people.data.length === 0 ? (
         <p className={styles.hint}>
           No people yet. <Link to="/people">Add someone on the People page</Link> first.
         </p>
       ) : null}
-      {fields.map((f, i) => (
+      {(showingPreview ? [] : fields).map((f, i) => (
         <div key={f.id} className={styles.splitRow}>
           <Field label={`Person ${i + 1}`} required error={errs?.[i]?.person_id?.message}>
             <Controller

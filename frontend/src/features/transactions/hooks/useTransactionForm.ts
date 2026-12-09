@@ -54,7 +54,10 @@ export function useTransactionForm(input: TxFormInput, onSaved: () => void) {
 
   const submit = form.handleSubmit(async (values) => {
     try {
-      await save.mutateAsync(planSubmit(values, editing));
+      // Pass the form's own dirty map: with a group set, `splits` is only submitted
+      // when the owner actually edited a share, and that signal has to come from the
+      // form rather than a hand-tracked flag.
+      await save.mutateAsync(planSubmit(values, editing, form.formState.dirtyFields));
       onSaved();
     } catch (err) {
       const e = toApiError(err);

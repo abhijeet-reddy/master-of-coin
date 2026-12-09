@@ -73,3 +73,19 @@ export interface SplitGroupConfig {
   created_at: string;
   updated_at: string;
 }
+
+/** Server-derived shares for a prospective group split. The UI only displays these. */
+export interface SplitGroupPreview {
+  split_group_id: string;
+  /** How many ways the amount divides: members plus the owner. */
+  split_ways: number;
+  members: SplitGroupPreviewMember[];
+  /** The owner's share, which the server derives and never stores as a split row. */
+  payer_amount: string;
+}
+
+export interface SplitGroupPreviewMember {
+  person_id: string;
+  person_name: string;
+  amount: string;
+}

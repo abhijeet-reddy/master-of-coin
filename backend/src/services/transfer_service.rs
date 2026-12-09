@@ -151,6 +151,7 @@ pub async fn create_transfer(
         amount: -from_amount_bd,
         date: request.date,
         notes: request.notes.clone(),
+        split_group_id: None,
     };
 
     // To-side transaction: positive amount (inflow)
@@ -162,6 +163,7 @@ pub async fn create_transfer(
         amount: to_amount_bd,
         date: request.date,
         notes: request.notes.clone(),
+        split_group_id: None,
     };
 
     // 11. Call repository to create transfer atomically
@@ -378,6 +380,7 @@ pub async fn convert_transaction_to_transfer(
         amount: new_leg_amount,
         date: original.date,
         notes: original.notes.clone(),
+        split_group_id: None,
     };
 
     // 10. Atomically insert the new leg + the transfers row.

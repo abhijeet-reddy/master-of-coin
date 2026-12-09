@@ -24,7 +24,7 @@ use crate::schema::{
     accounts, person_split_configs, split_providers, transaction_splits, transactions,
 };
 use crate::services::split_provider::{
-    CreateExternalExpense, ExpenseUser, ExternalExpenseDetail, SplitProvider,
+    CreateExternalExpense, ExpenseUser, ExternalExpenseDetail, SplitProvider, SplitProviderError,
     UpdateExternalExpense, all_providers,
 };
 use crate::types::{CurrencyCode, SplitProviderType};
@@ -220,10 +220,229 @@ impl SplitSyncService {
                     .entry(config.split_provider_id)
                     .or_insert_with(Vec::new)
                     .push((split, config));
+            } else {
+                // A split whose person has no provider mapping is dropped here, and
+                // the money does NOT vanish quietly: `cost` stays the full
+                // transaction amount while the payer's owed share is computed as
+                // `|amount| - sum(surviving splits)`, so this person's share rolls
+                // into the payer's and the push still reports success.
+                //
+                // Changing that for free-form splits is a behaviour change outside
+                // this feature's scope, so the drop stays — but it stops being
+                // invisible.
+                //
+                // NOT fully prevented for group splits either, despite what this
+                // comment used to claim: a group with no provider mapping returns
+                // early from `resolve_group_id_for_push` before the member-mapping
+                // check, by design, so an unmapped member's share still rolls onto the
+                // payer there. The refusal only covers groups that are actually mapped.
+                tracing::warn!(
+                    "Split {} for person {} has no split provider mapping; it will be \
+                     omitted from the pushed expense and its share will fall to the payer",
+                    split.id,
+                    split.person_id
+                );
             }
         }
 
         grouped
+    }
+
+    /// Resolve the provider group id to push a transaction's expense into, and refuse
+    /// the push if the group cannot be honoured faithfully.
+    ///
+    /// Returns `Ok(None)` when the expense should be pushed with no group, which is
+    /// the case for every free-form split and for a group that has no mapping on this
+    /// provider yet. A group with no mapping is a convenience-only group and must not
+    /// fail.
+    ///
+    /// Everything else is an error rather than a degraded push, because the push is
+    /// fire-and-forget: `handlers/transactions.rs` only logs a sync failure, so a
+    /// "warn and carry on" here would be indistinguishable from silence while the
+    /// money landed on the wrong person.
+    ///
+    /// This function itself only returns the error. Recording it is the CALLER's job:
+    /// both call sites write a `Failed` sync record carrying the reason before
+    /// propagating, because the normal failure bookkeeping lives in the error arm of
+    /// `create_expense`/`update_expense` and a refusal never reaches that arm. Without
+    /// that, a refusal would be a 201/200 with nothing but a log line, which is
+    /// exactly the silence this validation exists to replace.
+    async fn resolve_group_id_for_push(
+        &self,
+        transaction: &Transaction,
+        provider_id: Uuid,
+        provider: &Arc<dyn SplitProvider>,
+        credentials: &serde_json::Value,
+        payer_external_id: &str,
+        pushed: &[(TransactionSplit, PersonSplitConfig)],
+    ) -> ApiResult<Option<i64>> {
+        let Some(split_group_id) = transaction.split_group_id else {
+            return Ok(None);
+        };
+
+        // 1. No mapping for this provider means "no group", not "fail".
+        //
+        // THIS CHECK COMES FIRST, deliberately. It used to run after the member-mapping
+        // check below, which made a group with no provider mapping REFUSE to sync if any
+        // member happened to be unmapped. That contradicted this function's own
+        // contract, broke behaviour that worked before groups existed (the same people
+        // and the same splits sync fine without a group label), and disagreed with the
+        // frontend, which shows no warning for an unmapped group. A group with no
+        // mapping is a convenience-only group: it pre-fills split rows and nothing more,
+        // so it must push exactly as a free-form split does.
+        let Some(config) = repositories::split_group_config::find_by_group_and_provider(
+            &self.pool,
+            split_group_id,
+            provider_id,
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
+
+        // 2. Every split ROW ON THIS TRANSACTION must be mapped to this provider.
+        //
+        //    Keyed off the rows actually being pushed, NOT the group's current
+        //    membership, which is what this used to check and was wrong in both
+        //    directions. A person removed from the group but still holding a row was
+        //    pushed as a participant without ever being validated, which became the
+        //    normal state once membership edits deliberately stopped touching history.
+        //    And a group member with no row on this transaction could block the push,
+        //    so adding an unmapped person to a group broke syncing for every past
+        //    transaction labelled with it, naming someone who was never on it.
+        //
+        //    What matters is who the provider will be told about. `pushed` holds the
+        //    rows that survived `group_splits_by_provider`, which silently drops any
+        //    row whose person has no mapping for this provider and rolls their share
+        //    onto the payer. So compare the two sets: anything missing from `pushed` is
+        //    a share about to vanish.
+        let all_rows =
+            repositories::transaction::list_splits_for_transaction(&self.pool, transaction.id)
+                .await?;
+        let pushed_ids: std::collections::HashSet<Uuid> =
+            pushed.iter().map(|(split, _)| split.id).collect();
+
+        // Distinguish "mapped nowhere" from "mapped to the OTHER provider". Both are
+        // absent from `pushed`, but the remedies are opposite: the first needs a
+        // mapping, the second already HAS one, and `person_split_configs` is
+        // UNIQUE(person_id), so "map them to this provider" could only be obeyed by
+        // DESTROYING the mapping they have. A message whose only remedy is destructive
+        // is worse than no message.
+        let mut unmapped = Vec::new();
+        let mut elsewhere = Vec::new();
+        for row in &all_rows {
+            if pushed_ids.contains(&row.id) {
+                continue;
+            }
+            let name = repositories::person::find_by_id(&self.pool, row.person_id)
+                .await
+                .map(|person| person.name)
+                .unwrap_or_else(|_| row.person_id.to_string());
+            match repositories::person_split_config::find_by_person_id(&self.pool, row.person_id)
+                .await?
+            {
+                Some(_) => elsewhere.push(name),
+                None => unmapped.push(name),
+            }
+        }
+        if !elsewhere.is_empty() {
+            return Err(ApiError::Validation(format!(
+                "This transaction's splits span more than one split provider: {} are \
+                 mapped to a different provider than this group. One transaction can \
+                 only sync to one provider, so either move this group's mapping, or \
+                 split with people who share a provider.",
+                elsewhere.join(", ")
+            )));
+        }
+        if !unmapped.is_empty() {
+            return Err(ApiError::Validation(format!(
+                "Cannot sync this split group: {} are on this transaction but have no \
+                 split provider mapping, so their share would silently fall to you. Map \
+                 them, or remove their split, before syncing.",
+                unmapped.join(", ")
+            )));
+        }
+
+        // The external ids the provider will actually be told about.
+        let member_external_ids: Vec<String> = pushed
+            .iter()
+            .map(|(_, config)| config.external_user_id.clone())
+            .collect();
+
+        // 3. The stored id has to be a number the provider will accept. A value that
+        //    does not parse is a hard error naming the group, never a silent `None`
+        //    that would file the expense in the ungrouped bucket.
+        let external_group_id: i64 = config.external_group_id.parse().map_err(|_| {
+            ApiError::Validation(format!(
+                "Split group is mapped to '{}', which is not a valid provider group id. \
+                 Re-pick the group mapping.",
+                config.external_group_id
+            ))
+        })?;
+
+        // 4. The group must still exist on the provider and must contain everyone.
+        //    Splitwise mis-files or rejects an expense whose users are not in the
+        //    group, and that failure surfaces as a successful-looking sync.
+        let provider_groups = match provider.get_groups(credentials).await {
+            Ok(groups) => groups,
+            Err(SplitProviderError::NotSupported(_)) => {
+                return Err(ApiError::Validation(
+                    "This provider cannot list its groups, so a split group mapping \
+                     cannot be verified before pushing. Remove the group mapping for \
+                     this provider."
+                        .to_string(),
+                ));
+            }
+            Err(e) => {
+                return Err(ApiError::External(format!(
+                    "Failed to read provider groups: {}",
+                    e
+                )));
+            }
+        };
+
+        let provider_group = provider_groups
+            .iter()
+            .find(|group| group.external_group_id == config.external_group_id)
+            .ok_or_else(|| {
+                ApiError::Validation(format!(
+                    "The mapped provider group '{}' no longer exists or is not visible. \
+                     Re-pick the group mapping.",
+                    config.external_group_id
+                ))
+            })?;
+
+        let provider_member_ids: std::collections::HashSet<&str> = provider_group
+            .members
+            .iter()
+            .map(|member| member.external_user_id.as_str())
+            .collect();
+
+        let missing: Vec<&str> = member_external_ids
+            .iter()
+            .map(|id| id.as_str())
+            .filter(|id| !provider_member_ids.contains(id))
+            .collect();
+        if !missing.is_empty() {
+            return Err(ApiError::Validation(format!(
+                "These people are on this transaction but not in the provider group \
+                 '{}': {}. Add them to the provider group before syncing.",
+                provider_group.name,
+                missing.join(", ")
+            )));
+        }
+
+        // 5. The payer is a member of the split too — their share is the remainder
+        //    MOC never stores — so they must be in the provider group as well.
+        if !provider_member_ids.contains(payer_external_id) {
+            return Err(ApiError::Validation(format!(
+                "You are not a member of the provider group '{}', so the expense \
+                 cannot be filed there.",
+                provider_group.name
+            )));
+        }
+
+        Ok(Some(external_group_id))
     }
 
     /// Sync a group of splits to a provider (create expense)
@@ -346,13 +565,62 @@ impl SplitSyncService {
             (users, transaction.amount.abs().to_string())
         };
 
+        // Resolve and validate the split group BEFORE building the payload, so a
+        // group that cannot be honoured never reaches the provider.
+        //
+        // A refusal is recorded as a Failed sync record first. It never reaches the
+        // error arm below, which is where failures are normally written, so without
+        // this the caller would get a 201 and the only trace would be a log line.
+        let group_id = match self
+            .resolve_group_id_for_push(
+                transaction,
+                provider_id,
+                provider,
+                &credentials,
+                &payer_external_id,
+                &splits,
+            )
+            .await
+        {
+            Ok(group_id) => group_id,
+            Err(e) => {
+                for (split, _) in &splits {
+                    // Preserve the existing attempt count, not the `retry_count`
+                    // argument, which is 0 on every call from `sync_splits_group`.
+                    // Writing 0 left MAX_RETRY_COUNT decorative on this path: a
+                    // permanent refusal reset the counter on every attempt. The update
+                    // arm was fixed first; this is the other half. Retrying is manual
+                    // only (`POST /splits/:id/retry-sync`); nothing sweeps failures.
+                    let attempts = SplitSyncRecordRepository::find_by_split_and_provider(
+                        &self.pool,
+                        split.id,
+                        provider_id,
+                    )
+                    .ok()
+                    .flatten()
+                    .map(|existing| existing.retry_count)
+                    .unwrap_or(retry_count);
+
+                    self.upsert_sync_record(
+                        split.id,
+                        provider_id,
+                        None,
+                        SyncStatus::Failed,
+                        Some(e.to_string()),
+                        attempts,
+                    );
+                }
+                return Err(e);
+            }
+        };
+
         // Create expense request
         let request = CreateExternalExpense {
             description: transaction.title.clone(),
             cost: expense_cost,
             currency_code: account.currency.as_str().to_string(),
             date: transaction.date,
-            group_id: None, // TODO: Support groups
+            group_id,
             users,
             notes: transaction.notes.clone(),
         };
@@ -517,11 +785,61 @@ impl SplitSyncService {
             (users, transaction.amount.abs().to_string())
         };
 
+        // Resolve and validate the split group on the update path too.
+        //
+        // This matters more than it looks: `UpdateExternalExpense` had no group field
+        // at all, and SplitPro's `update_expense` sent `groupId: null` unconditionally,
+        // so a grouped expense was moved OUT of its group by any edit. The update
+        // handler re-pushes on every PUT, so that was one request away.
+        let group_id = match self
+            .resolve_group_id_for_push(
+                transaction,
+                provider_id,
+                provider,
+                &credentials,
+                &payer_external_id,
+                &splits,
+            )
+            .await
+        {
+            Ok(group_id) => group_id,
+            Err(e) => {
+                for (split, _) in &splits {
+                    // Preserve the existing attempt count rather than resetting it.
+                    //
+                    // Writing 0 here defeated `MAX_RETRY_COUNT`: a PERMANENT refusal
+                    // (a member who will never be mapped) would be retried without
+                    // limit by anything that retries failed records, because every
+                    // attempt put the counter back to zero.
+                    let attempts = SplitSyncRecordRepository::find_by_split_and_provider(
+                        &self.pool,
+                        split.id,
+                        provider_id,
+                    )
+                    .ok()
+                    .flatten()
+                    .map(|existing| existing.retry_count)
+                    .unwrap_or(0);
+
+                    self.upsert_sync_record(
+                        split.id,
+                        provider_id,
+                        Some(external_expense_id.clone()),
+                        SyncStatus::Failed,
+                        Some(e.to_string()),
+                        attempts,
+                    );
+                }
+                return Err(e);
+            }
+        };
+
         // Create update request
         let request = UpdateExternalExpense {
             description: Some(transaction.title.clone()),
             cost: Some(expense_cost),
             date: Some(transaction.date),
+            group_id,
             users: Some(users),
             notes: transaction.notes.clone(),
         };
@@ -2075,6 +2393,7 @@ impl SplitSyncService {
                 "Imported from Splitwise (expense #{})",
                 expense.external_expense_id
             )),
+            split_group_id: None,
         };
 
         let transaction =
@@ -2210,6 +2529,7 @@ impl SplitSyncService {
                 "Imported from Splitwise (expense #{})",
                 expense.external_expense_id
             )),
+            split_group_id: None,
         };
 
         let transaction =

@@ -128,6 +128,26 @@ export function equalSplits(total: number, people: number): string[] {
   });
 }
 
+/*
+ * `equalGroupShares` used to live here, mirroring the server's group deriver.
+ *
+ * DELETED DELIBERATELY. The owner's instruction is that all calculation happens on the
+ * backend and the UI only views it, so there is no client-side share arithmetic for
+ * group splits at all. The server supplies the figures via
+ * `GET /split-groups/:id/preview`.
+ *
+ * ⛔ Do not reintroduce it. Two implementations of one rule drifted by a cent on about
+ * 1% of ordinary amounts -- `Math.round` versus the server's truncation, then
+ * `Number.EPSILON` which is ~128x too small to correct anything -- and because seeded
+ * values are submitted verbatim and stored as-is, the divergence was persisted. At
+ * 2.01 the client stored a member share that made the PAYER pay more than a member,
+ * which the backend's own property test proves impossible.
+ *
+ * `equalSplits` above is NOT the same case and stays: it serves FREE-FORM splitting,
+ * duplicates nothing (the server never derives free-form shares, it stores what is
+ * sent), so it has no counterpart to diverge from.
+ */
+
 /** Difference between the two legs of a transfer; null when they match to the cent. */
 export function transferDelta(own: string, linked: string): number | null {
   const d = round2(Math.abs(toNumber(own)) - Math.abs(toNumber(linked)));

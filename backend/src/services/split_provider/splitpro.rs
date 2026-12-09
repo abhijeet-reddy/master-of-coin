@@ -7,7 +7,7 @@ use crate::types::SplitProviderType;
 use super::superjson;
 use super::{
     CreateExternalExpense, ExternalExpenseDetail, ExternalExpenseResult, ExternalExpenseUser,
-    SplitProvider, SplitProviderError, UpdateExternalExpense,
+    ExternalGroup, SplitProvider, SplitProviderError, UpdateExternalExpense,
 };
 
 /// SplitPro API provider implementation.
@@ -466,13 +466,17 @@ impl SplitProvider for SplitProProvider {
             SplitProviderError::ApiError(format!("Failed to convert amount: {}", e))
         })?;
 
-        // Build the expense data
+        // Build the expense data.
+        //
+        // `groupId` was hardcoded `null` here. It is now threaded from the request so
+        // a mapped split group reaches SplitPro, and so an ungrouped transaction keeps
+        // sending `null` exactly as before.
         let expense_data = json!({
             "paidBy": paid_by,
             "name": request.description,
             "category": "general",
             "amount": amount_bigint.to_string(),
-            "groupId": null,
+            "groupId": request.group_id,
             "splitType": "EXACT",
             "currency": request.currency_code,
             "participants": participants,
@@ -596,13 +600,17 @@ impl SplitProvider for SplitProProvider {
             .map(|d| d.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
             .unwrap_or(existing.date);
 
+        // `groupId` was hardcoded `null` here too, which moved a grouped expense OUT
+        // of its group on every edit. Since the update path re-pushes unconditionally
+        // (`handlers/transactions.rs:112`), that was one PUT away from un-grouping
+        // every grouped expense. It is now threaded from the request.
         let expense_data = json!({
             "expenseId": external_expense_id,
             "paidBy": paid_by,
             "name": description,
             "category": "general",
             "amount": amount_bigint.to_string(),
-            "groupId": null,
+            "groupId": request.group_id,
             "splitType": "EXACT",
             "currency": existing.currency_code,
             "participants": participants,
@@ -761,6 +769,28 @@ impl SplitProvider for SplitProProvider {
             Err(SplitProviderError::NotFound(_)) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    /// SplitPro group listing is not implemented.
+    ///
+    /// SplitPro's `expense.addOrEditExpense` mutation does accept a `groupId`, and
+    /// this client now forwards one, so a mapping stored against a SplitPro provider
+    /// WILL be sent. What is missing is discovery: no group-listing tRPC procedure is
+    /// called anywhere in this client, and none could be verified without calling a
+    /// live instance. So the owner cannot pick a SplitPro mapping from a list, and the
+    /// pre-push membership check has nothing to validate against.
+    ///
+    /// Returning `NotSupported` makes that explicit instead of presenting an empty
+    /// list, which would read as "this provider has no groups" and would let a push
+    /// skip validation silently. If a procedure turns up, this is the only place that
+    /// changes.
+    async fn get_groups(
+        &self,
+        _credentials: &Value,
+    ) -> Result<Vec<ExternalGroup>, SplitProviderError> {
+        Err(SplitProviderError::NotSupported(
+            "SplitPro group listing is not implemented".to_string(),
+        ))
     }
 
     async fn validate_credentials(&self, credentials: &Value) -> Result<bool, SplitProviderError> {

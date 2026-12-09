@@ -708,6 +708,82 @@ pub fn create_router(state: AppState) -> Router {
                 require_scope(ResourceType::People, OperationType::Write, auth, req, next)
             })),
         )
+        // Split groups - with scope enforcement.
+        //
+        // Reuses ResourceType::People rather than adding a SplitGroups resource. A new
+        // resource type would mean edits in four places (the enum, the ApiKeyScopes
+        // struct, has_permission, and the "at least one scope" guard in
+        // api_key_service) and, because scopes are stored as JSONB per key, every
+        // EXISTING api key would silently lack the new scope and start getting 403s.
+        // A split group is made of the same people the People scope already governs.
+        .route(
+            "/split-groups",
+            get(handlers::split_groups::list).layer(middleware::from_fn(|auth, req, next| {
+                require_scope(ResourceType::People, OperationType::Read, auth, req, next)
+            })),
+        )
+        .route(
+            "/split-groups",
+            post(handlers::split_groups::create).layer(middleware::from_fn(|auth, req, next| {
+                require_scope(ResourceType::People, OperationType::Write, auth, req, next)
+            })),
+        )
+        .route(
+            "/split-groups/:id",
+            get(handlers::split_groups::get).layer(middleware::from_fn(|auth, req, next| {
+                require_scope(ResourceType::People, OperationType::Read, auth, req, next)
+            })),
+        )
+        .route(
+            "/split-groups/:id",
+            put(handlers::split_groups::update).layer(middleware::from_fn(|auth, req, next| {
+                require_scope(ResourceType::People, OperationType::Write, auth, req, next)
+            })),
+        )
+        .route(
+            "/split-groups/:id",
+            delete(handlers::split_groups::delete).layer(middleware::from_fn(|auth, req, next| {
+                require_scope(ResourceType::People, OperationType::Write, auth, req, next)
+            })),
+        )
+        .route(
+            "/split-groups/:id/preview",
+            get(handlers::split_groups::preview).layer(middleware::from_fn(|auth, req, next| {
+                require_scope(ResourceType::People, OperationType::Read, auth, req, next)
+            })),
+        )
+        .route(
+            "/split-groups/:id/members",
+            put(handlers::split_groups::set_members).layer(middleware::from_fn(
+                |auth, req, next| {
+                    require_scope(ResourceType::People, OperationType::Write, auth, req, next)
+                },
+            )),
+        )
+        .route(
+            "/split-groups/:id/config",
+            get(handlers::split_groups::get_config).layer(middleware::from_fn(
+                |auth, req, next| {
+                    require_scope(ResourceType::People, OperationType::Read, auth, req, next)
+                },
+            )),
+        )
+        .route(
+            "/split-groups/:id/config",
+            put(handlers::split_groups::set_config).layer(middleware::from_fn(
+                |auth, req, next| {
+                    require_scope(ResourceType::People, OperationType::Write, auth, req, next)
+                },
+            )),
+        )
+        .route(
+            "/split-groups/:id/config",
+            delete(handlers::split_groups::delete_config).layer(middleware::from_fn(
+                |auth, req, next| {
+                    require_scope(ResourceType::People, OperationType::Write, auth, req, next)
+                },
+            )),
+        )
         // Person split config routes - with scope enforcement (uses People scope)
         .route(
             "/people/:id/split-config",
@@ -872,6 +948,10 @@ pub fn create_router(state: AppState) -> Router {
         .route(
             "/integrations/providers/:id/friends",
             get(handlers::split_providers::get_provider_friends),
+        )
+        .route(
+            "/integrations/providers/:id/groups",
+            get(handlers::split_groups::get_provider_groups),
         )
         // Investment providers - with scope enforcement (uses Accounts scope)
         .route(

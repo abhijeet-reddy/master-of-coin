@@ -217,6 +217,70 @@ impl SplitSyncRecordRepository {
     }
 
     /// Find all failed sync records for retry
+    // ---- Connection-scoped variants, for composing writes in one transaction ----
+
+    pub fn find_by_split_id_conn(
+        conn: &mut diesel::PgConnection,
+        transaction_split_id: Uuid,
+    ) -> ApiResult<Vec<SplitSyncRecord>> {
+        Ok(split_sync_records::table
+            .filter(split_sync_records::transaction_split_id.eq(transaction_split_id))
+            .load::<SplitSyncRecord>(conn)?)
+    }
+
+    pub fn find_by_split_and_provider_conn(
+        conn: &mut diesel::PgConnection,
+        transaction_split_id: Uuid,
+        split_provider_id: Uuid,
+    ) -> ApiResult<Option<SplitSyncRecord>> {
+        Ok(split_sync_records::table
+            .filter(split_sync_records::transaction_split_id.eq(transaction_split_id))
+            .filter(split_sync_records::split_provider_id.eq(split_provider_id))
+            .first::<SplitSyncRecord>(conn)
+            .optional()?)
+    }
+
+    pub fn create_conn(
+        conn: &mut diesel::PgConnection,
+        new_record: NewSplitSyncRecord,
+    ) -> ApiResult<SplitSyncRecord> {
+        Ok(diesel::insert_into(split_sync_records::table)
+            .values(&new_record)
+            .get_result::<SplitSyncRecord>(conn)?)
+    }
+
+    /// Insert, or update the existing row for the same `(split, provider)` pair.
+    ///
+    /// `split_sync_records` carries `UNIQUE(transaction_split_id, split_provider_id)`, so a
+    /// plain insert on a pair that already has a row raises a unique violation — which, now
+    /// that `UniqueViolation` maps to 409, would surface to the caller as "that already
+    /// exists" on an ordinary group change and roll the whole edit back.
+    ///
+    /// The carry-forward needs insert-or-update rather than insert: the anchor row may
+    /// already hold a record for this provider (including one whose `external_expense_id`
+    /// is NULL, the shape a refused or failed push leaves behind), and the point of the
+    /// carry-forward is to make that row point at the surviving expense.
+    pub fn upsert_for_split_and_provider_conn(
+        conn: &mut diesel::PgConnection,
+        new_record: NewSplitSyncRecord,
+    ) -> ApiResult<SplitSyncRecord> {
+        Ok(diesel::insert_into(split_sync_records::table)
+            .values(&new_record)
+            .on_conflict((
+                split_sync_records::transaction_split_id,
+                split_sync_records::split_provider_id,
+            ))
+            .do_update()
+            .set((
+                split_sync_records::external_expense_id.eq(&new_record.external_expense_id),
+                split_sync_records::sync_status.eq(&new_record.sync_status),
+                split_sync_records::last_sync_at.eq(new_record.last_sync_at),
+                split_sync_records::last_error.eq(&new_record.last_error),
+                split_sync_records::retry_count.eq(new_record.retry_count),
+            ))
+            .get_result::<SplitSyncRecord>(conn)?)
+    }
+
     pub fn find_failed_records(
         pool: &DbPool,
         max_retry_count: i32,

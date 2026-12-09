@@ -144,6 +144,14 @@ export const routes: RouteObject[] = [
                 { title: 'People' }
               ),
               route(
+                'split-groups',
+                page(
+                  () => import('@/features/split-groups/pages/SplitGroupsPage'),
+                  (m) => m.SplitGroupsPage
+                ),
+                { title: 'Split groups' }
+              ),
+              route(
                 'people/:id',
                 page(
                   () => import('@/features/people/pages/PersonDetailPage'),

@@ -37,6 +37,13 @@ export const txFormSchema = z
     time: z.string().regex(TIME_RE, 'Time is required'),
     notes: z.string().max(2000, 'Keep notes under 2000 characters'),
     split_enabled: z.boolean(),
+    /**
+     * The saved group this split came from, or '' for a free-form split.
+     *
+     * Picking a group seeds the rows below; the backend re-derives them when `splits`
+     * is omitted, so this is a label plus a convenience, never the source of truth.
+     */
+    split_group_id: z.string(),
     splits: z.array(
       z.object({
         person_id: z.string().min(1, 'Pick a person'),
@@ -134,6 +141,7 @@ export function txFormDefaults(src: TxFormSource, now: Date = new Date()): TxFor
     ...nowParts(now),
     notes: '',
     split_enabled: false,
+    split_group_id: '',
     splits: [],
     participants: [],
     user_index: -1,
@@ -167,6 +175,7 @@ export function txFormDefaults(src: TxFormSource, now: Date = new Date()): TxFor
     ...shared,
     ...fromApiDateTime(tx.date),
     split_enabled: splits.length > 0,
+    split_group_id: tx.split_group_id ?? '',
     splits,
     participants,
     user_index: participants.length ? findUserIndex(tx) : -1,
@@ -201,7 +210,11 @@ export type TxSubmitPlan =
 const opt = (s: string) => (s.trim() ? s.trim() : undefined);
 
 /** Everything the submit needs to do, decided without side effects. */
-export function planSubmit(v: TxFormValues, editing?: Transaction): TxSubmitPlan {
+export function planSubmit(
+  v: TxFormValues,
+  editing?: Transaction,
+  dirty?: { splits?: unknown }
+): TxSubmitPlan {
   const isEdit = !!editing;
   const size = effectiveAmount(v, isEdit);
   const amount = v.kind === 'income' ? size : -size;
@@ -242,16 +255,54 @@ export function planSubmit(v: TxFormValues, editing?: Transaction): TxSubmitPlan
       },
     };
   }
+  // ---- Who decides the shares --------------------------------------------------
+  //
+  // With a group set, the SERVER derives the shares. `splits` is omitted so it can,
+  // and sent ONLY when the owner has actually edited one -- which is what keeps
+  // "equal shares by default and editable afterwards" true without the client
+  // computing anything.
+  //
+  // `sharesEdited` must come from the form, not from a hand-rolled flag. An earlier
+  // version tracked it in a ref that was null whenever an existing transaction was
+  // opened, so editing the amount of a saved group split silently resubmitted the old
+  // shares and the payer absorbed the difference.
+  //
+  // ⛔ AND `dirtyFields` IS NOT MAINTAINED UNLESS SOMETHING SUBSCRIBES TO IT. This comment
+  // previously claimed it "cannot fall out of step with the inputs". It can and it did:
+  // `formState` is a lazy Proxy and the map is only computed once read during render, so
+  // reading it at submit time yields `{}` on the first submit of a session and a correct
+  // map on the second. A hand edit of 90.00 was discarded with a 200 OK.
+  //
+  // The caller MUST pass the value from a `useFormState` subscription, which
+  // `useTransactionForm` does. This function cannot verify that from here, which is why
+  // the subscription lives next to the only call site rather than being documented here.
+  const sharesEdited = !!dirty?.splits;
+  const grouped = v.split_enabled && !!v.split_group_id;
+
   // Splits: an edit that turned splitting off must send [] to clear them.
-  const splits = v.split_enabled
-    ? v.splits.map((s) => ({ person_id: s.person_id, amount: Number(s.amount) }))
-    : isEdit
+  const splits = !v.split_enabled
+    ? isEdit
       ? []
-      : undefined;
+      : undefined
+    : grouped && !sharesEdited
+      ? undefined
+      : v.splits.map((s) => ({ person_id: s.person_id, amount: Number(s.amount) }));
+
+  // The group label follows the same asymmetry as splits above, and for the same
+  // reason: on CREATE an empty picker means "omit the field", but on EDIT it has to
+  // be an explicit null, because the server reads absent as "leave it alone". Sending
+  // undefined on an edit would make clearing the group silently impossible.
+  //
+  // And turning splitting OFF must clear the group too. Hiding the split section left
+  // `split_group_id` in form state, so saving an explicitly un-split transaction still
+  // sent a group and the server derived a row per member and pushed to the provider.
+  const keepGroup = v.split_enabled ? v.split_group_id : '';
+  const splitGroupId = keepGroup || (isEdit ? null : undefined);
   const body: CreateTransactionRequest = {
     ...core,
     account_id: v.account_id,
     ...(splits ? { splits } : {}),
+    ...(splitGroupId === undefined ? {} : { split_group_id: splitGroupId }),
   };
   return editing ? { kind: 'update', id: editing.id, body } : { kind: 'create', body };
 }

@@ -24,6 +24,12 @@ pub struct Transaction {
     pub updated_at: DateTime<Utc>,
     pub is_deleted: bool,
     pub deleted_at: Option<DateTime<Utc>>,
+    /// The split group this transaction was split by, when it was.
+    ///
+    /// NULL for every free-form split and for every transaction that predates the
+    /// feature, which is what keeps the existing behaviour untouched. Must stay LAST
+    /// to match the column order in `schema.rs`: Diesel maps `Queryable` by position.
+    pub split_group_id: Option<Uuid>,
 }
 
 #[derive(Debug, Insertable)]
@@ -36,6 +42,10 @@ pub struct NewTransaction {
     pub amount: BigDecimal,
     pub date: DateTime<Utc>,
     pub notes: Option<String>,
+    /// `None` for every construction site that has nothing to do with splitting.
+    /// Adding this field deliberately breaks all of them at compile time rather than
+    /// letting any of them quietly default.
+    pub split_group_id: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -56,6 +66,15 @@ pub struct UpdateTransaction {
     pub amount: Option<BigDecimal>,
     pub date: Option<DateTime<Utc>>,
     pub notes: Option<String>,
+    /// `None` = leave the column alone, `Some(None)` = set it to NULL,
+    /// `Some(Some(id))` = set it.
+    ///
+    /// Every other field here is a plain `Option` and therefore CANNOT be cleared:
+    /// the repository applies each one under `if let Some(..)`, so a JSON `null`
+    /// is indistinguishable from an omitted field and becomes a no-op. Clearing a
+    /// group has to be expressible, so this field is the first double-`Option` on
+    /// the transaction update path.
+    pub split_group_id: Option<Option<Uuid>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -106,6 +125,14 @@ pub struct CreateTransactionRequest {
     /// preserving the existing behaviour of syncing on create.
     #[serde(default)]
     pub skip_split_sync: bool,
+
+    /// Split this transaction by a saved group instead of naming each person.
+    ///
+    /// When set and `splits` is omitted, equal shares are generated for every member
+    /// plus the owner. When set together with `splits`, the given splits win: that is
+    /// how a group split stays editable.
+    #[serde(default)]
+    pub split_group_id: Option<Uuid>,
 }
 
 // Custom validator for amount not being zero
@@ -162,6 +189,33 @@ pub struct UpdateTransactionRequest {
 
     #[validate(nested)]
     pub splits: Option<Vec<TransactionSplitInput>>,
+
+    /// Set, change, or clear the split group.
+    ///
+    /// Absent leaves it alone, `null` clears it, a value sets it.
+    ///
+    /// The double-`Option` is load-bearing twice over. First, this struct has no
+    /// `#[serde(deny_unknown_fields)]` — deliberately, because the frontend posts
+    /// create-shaped bodies to the update endpoint, so rejecting unknown fields here
+    /// would break an existing contract — which means a field MISSING from this struct
+    /// is accepted, dropped, and answered with a 200. Second, a plain `Option` could
+    /// not express "clear", because the repository applies updates under
+    /// `if let Some(..)`, which makes a JSON `null` a no-op.
+    #[serde(default, deserialize_with = "deserialize_optional_uuid_field")]
+    pub split_group_id: Option<Option<Uuid>>,
+}
+
+/// Deserialize a double-`Option` UUID: absent stays `None`, `null` becomes
+/// `Some(None)`, a value becomes `Some(Some(v))`.
+///
+/// The `Uuid` counterpart of `models::person::deserialize_optional_field`.
+fn deserialize_optional_uuid_field<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<Uuid>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::deserialize(deserializer)?))
 }
 
 // Custom validator for optional amount not being zero
@@ -348,6 +402,11 @@ pub struct TransactionResponse {
     /// Computed date when the transaction will be permanently purged (None if not deleted)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permanent_delete_at: Option<DateTime<Utc>>,
+    /// The split group this transaction was split by, or null for a free-form split.
+    ///
+    /// Always serialised, including when null: a client needs to tell "no group" from
+    /// "the server does not know about groups", and omitting the key conflates them.
+    pub split_group_id: Option<Uuid>,
 }
 
 impl From<Transaction> for TransactionResponse {
@@ -368,6 +427,7 @@ impl From<Transaction> for TransactionResponse {
             updated_at: transaction.updated_at,
             deleted_at: transaction.deleted_at,
             permanent_delete_at: None, // Computed in service layer
+            split_group_id: transaction.split_group_id,
         }
     }
 }
@@ -418,6 +478,7 @@ impl From<crate::repositories::transaction::TransactionWithDebtInfo> for Transac
             updated_at: info.transaction.updated_at,
             deleted_at,
             permanent_delete_at: None, // Computed in service layer
+            split_group_id: info.transaction.split_group_id,
         }
     }
 }

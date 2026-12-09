@@ -38,6 +38,14 @@ export const keys = {
     detail: (id: string) => ['people', id] as const,
     splitConfig: (id: string) => ['people', id, 'split-config'] as const,
   },
+  splitGroups: {
+    all: ['split-groups'] as const,
+    detail: (id: string) => ['split-groups', id] as const,
+    config: (id: string) => ['split-groups', id, 'config'] as const,
+    providerGroups: (providerId: string) =>
+      ['split-groups', 'provider-groups', providerId] as const,
+    preview: (id: string, amount: number) => ['split-groups', id, 'preview', amount] as const,
+  },
   jobs: {
     all: ['jobs'] as const,
     list: (params?: ListJobsParams) => ['jobs', params ?? {}] as const,

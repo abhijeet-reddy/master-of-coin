@@ -109,6 +109,7 @@ pub async fn create_debt_transaction(
         amount: amount.clone(),
         date: request.date,
         notes: request.notes.clone(),
+        split_group_id: None,
     };
 
     let transaction =
@@ -292,6 +293,7 @@ pub async fn update_expense_details(
         amount: Some(signed_amount.clone()),
         date: None,
         notes: None,
+        split_group_id: None,
     };
     repositories::transaction::update_transaction(pool, transaction_id, update).await?;
 

@@ -75,10 +75,43 @@ pub struct UpdateExternalExpense {
     pub cost: Option<String>,
     /// Updated date
     pub date: Option<DateTime<Utc>>,
+    /// Group the expense belongs to, when the transaction is in a split group.
+    ///
+    /// `None` means "leave the provider's own grouping alone": Splitwise omits the
+    /// parameter (an omitted `group_id` does not change the expense's group), and
+    /// SplitPro sends `groupId: null`, which is what it has always sent.
+    ///
+    /// Without this field an edit could not carry the group, and SplitPro's
+    /// hardcoded `groupId: null` moved a grouped expense OUT of its group on every
+    /// edit — and the update path re-pushes unconditionally.
+    pub group_id: Option<i64>,
     /// Updated users list (if provided, replaces all users)
     pub users: Option<Vec<ExpenseUser>>,
     /// Updated notes
     pub notes: Option<String>,
+}
+
+/// A group that exists on the external platform (e.g. a Splitwise group).
+///
+/// MOC split groups MAP onto these rather than shadowing them, so the expense lands
+/// in the group the owner already shares with those people.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExternalGroup {
+    /// ID of the group on the external platform, as a string for storage symmetry
+    /// with `person_split_configs.external_user_id`
+    pub external_group_id: String,
+    /// Group name as shown on the provider
+    pub name: String,
+    /// Everyone in the group, including the owner themselves
+    pub members: Vec<ExternalGroupMember>,
+}
+
+/// A member of an external group
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExternalGroupMember {
+    pub external_user_id: String,
+    pub first_name: String,
+    pub last_name: String,
 }
 
 /// Result of creating/updating an expense
@@ -116,6 +149,14 @@ pub enum SplitProviderError {
 
     #[error("Configuration error: {0}")]
     ConfigurationError(String),
+
+    /// The provider has no equivalent of the requested capability.
+    ///
+    /// Distinct from `ApiError`: it is a permanent property of the provider, not a
+    /// failed call, so it must never be retried and must not be reported as an
+    /// outage.
+    #[error("Not supported by this provider: {0}")]
+    NotSupported(String),
 }
 
 impl SplitProviderError {

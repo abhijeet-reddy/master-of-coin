@@ -479,6 +479,7 @@ pub async fn import_transactions(
                 .merchant_name
                 .clone()
                 .map(|m| format!("Imported from bank - Merchant: {}", m)),
+            split_group_id: None,
         };
 
         match repositories::transaction::create_transaction(pool, user_id, new_txn).await {

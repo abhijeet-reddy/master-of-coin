@@ -75,6 +75,23 @@ impl IntoResponse for ApiError {
                     diesel::result::Error::NotFound => {
                         (StatusCode::NOT_FOUND, "Resource not found".to_string())
                     }
+                    // A unique violation is the caller asking for something that
+                    // already exists, not a server fault. Without this arm it fell
+                    // through to a 500 "internal database error", which is both the
+                    // wrong status and an unhelpful message for an ordinary duplicate.
+                    diesel::result::Error::DatabaseError(
+                        diesel::result::DatabaseErrorKind::UniqueViolation,
+                        _,
+                    ) => (StatusCode::CONFLICT, "That already exists".to_string()),
+                    // A foreign key violation means the caller referenced something
+                    // that is not there; also theirs, not ours.
+                    diesel::result::Error::DatabaseError(
+                        diesel::result::DatabaseErrorKind::ForeignKeyViolation,
+                        _,
+                    ) => (
+                        StatusCode::BAD_REQUEST,
+                        "That references something which does not exist".to_string(),
+                    ),
                     _ => (
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "An internal database error occurred".to_string(),

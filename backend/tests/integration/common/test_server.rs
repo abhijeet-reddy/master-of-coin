@@ -5,8 +5,6 @@
 //! setup, and provides convenient access to the test server.
 
 use axum_test::TestServer;
-use diesel::PgConnection;
-use diesel::r2d2::{self, ConnectionManager};
 use master_of_coin_backend::services::exchange_rate_service::{
     ExchangeRateProvider, MockExchangeRateProvider,
 };
@@ -109,26 +107,18 @@ fn create_test_config() -> Config {
 
 /// Creates a database connection pool for testing.
 ///
-/// This function creates a connection pool with test-appropriate settings:
-/// - Smaller pool size (5 connections)
-/// - Uses test database URL
-/// - Configured for integration test workloads
+/// The process-wide test database pool.
 ///
-/// # Returns
+/// ⛔ This used to be a SECOND COPY of the six lines in `common::get_test_db_pool`,
+/// documented as "matches test_server's pool config" at the other end. The duplication was
+/// therefore known and written down, and still produced a defect: 426 of the 488 per-run
+/// pool constructions came from here, and raising the size at the other copy would not
+/// have touched this one. A comment asserting that two copies agree is not a mechanism
+/// keeping them in agreement.
 ///
-/// A database connection pool
-///
-/// # Panics
-///
-/// Panics if the database connection pool cannot be created
+/// It delegates now. Keep it delegating.
 fn create_test_db_pool() -> master_of_coin_backend::DbPool {
-    let database_url = get_test_database_url();
-    let manager = ConnectionManager::<PgConnection>::new(database_url);
-
-    r2d2::Pool::builder()
-        .max_size(5)
-        .build(manager)
-        .expect("Failed to create test database pool")
+    super::get_test_db_pool()
 }
 
 /// Helper to get the base URL for a test server.

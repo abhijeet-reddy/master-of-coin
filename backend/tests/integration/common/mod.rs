@@ -33,11 +33,28 @@ pub fn get_test_database_url() -> String {
 /// Exists to be ASSERTED, not inspected: `api::test_harness` pins it at exactly 1.
 ///
 /// The suite used to build a fresh pool per call site: 62 calls to `get_test_db_pool`
-/// plus 426 to `create_test_server`, so 488 pools per run, each `max_size(5)` and
-/// populated eagerly by `Pool::builder().build()`. Against 10 test threads that was
-/// enough concurrent connection pressure for `build()` itself to time out, and whichever
-/// test was unlucky panicked with "Failed to create test database pool" BEFORE reaching
-/// any application code.
+/// plus 426 to `create_test_server`, so 488 pools per run, each `max_size(5)`.
+///
+/// The mechanism, read out of r2d2 0.8.10 rather than guessed, because the obvious guess
+/// is wrong in a way that matters:
+///
+/// - `Builder::min_idle` defaults to `None` (`config.rs:57`).
+/// - `Pool::build` calls `wait_for_initialization`, which blocks until
+///   `num_conns == min_idle.unwrap_or(max_size)` (`lib.rs:391-404`).
+/// - So with `min_idle` unset, every `build()` BLOCKED until all 5 of its connections
+///   were established, with the default 30s `connection_timeout` as its budget.
+/// - On timeout it returns `Error(internals.last_error.take())`, i.e. `Error(None)`: a
+///   timeout carrying no inner cause. That is exactly what the panics showed.
+///
+/// ⛔ IT WAS NOT `max_connections` EXHAUSTION, and do not "fix" it by raising that.
+/// Postgres allowed 300, the measured peak during a failing run was 111, and
+/// "too many clients" appears zero times in six full run logs. The binding constraint was
+/// `build()`'s own 30s wait for five connections while hundreds of short-lived pools
+/// churned establishments: roughly 488 x 5 = 2,440 connections opened per run, cumulative,
+/// where this now opens 4.
+///
+/// Whichever test was unlucky panicked with "Failed to create test database pool" BEFORE
+/// reaching any application code.
 ///
 /// Measured before this changed: 5 of 6 full runs red, 6 different victim tests, every
 /// one panicking at `common/mod.rs` or `common/test_server.rs`. The failure rate tracked
@@ -60,9 +77,16 @@ static TEST_POOL: OnceLock<DbPool> = OnceLock::new();
 /// lines, so raising the size in one would not have touched the other.
 /// `test_pool_builds()` is asserted to be exactly 1, so a per-call builder goes red.
 ///
-/// `min_idle(Some(4))` is load-bearing rather than tuning: it lets `build()` return once a
-/// handful of connections exist instead of waiting for all 64. That removes the eager
-/// population step that was the actual failure, rather than merely making it rarer.
+/// `min_idle(Some(4))` is load-bearing rather than tuning. Without it, `build()` would
+/// block until all 64 connections existed (see `POOL_BUILDS` for the r2d2 code path);
+/// with it, `build()` returns once 4 do. That removes the eager-population wait that was
+/// the actual failure, rather than merely making it rarer.
+///
+/// ⛔ Raising `max_size` WITHOUT setting `min_idle` would make this one build wait for all
+/// of `max_size` and reintroduce the same timeout, in a single place where it would fail
+/// every run rather than occasionally. That hazard is ASSERTED, not merely described:
+/// `api::test_harness` checks `min_idle()` is `Some` and small. A comment claiming an
+/// invariant holds is a wish; the test is the mechanism.
 pub fn get_test_db_pool() -> DbPool {
     TEST_POOL
         .get_or_init(|| {

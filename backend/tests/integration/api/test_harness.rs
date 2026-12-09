@@ -47,4 +47,25 @@ async fn test_the_suite_builds_exactly_one_connection_pool() {
     assert_eq!(first.max_size(), 64, "max_size is the shared pool's");
     assert_eq!(second.max_size(), first.max_size());
     assert_eq!(third.max_size(), first.max_size());
+
+    // ⛔ AND THE OTHER HALF OF THE FIX, ASSERTED RATHER THAN WRITTEN IN A COMMENT.
+    //
+    // `Pool::build` blocks until `num_conns == min_idle.unwrap_or(max_size)`
+    // (r2d2 0.8.10, lib.rs:391-404), and `min_idle` DEFAULTS TO `None`. So leaving it
+    // unset makes the one remaining build wait for all 64 connections and reintroduces
+    // the exact timeout this replaced, in a single place where it would fail every run
+    // rather than occasionally. Raising `max_size` without setting `min_idle` is the
+    // obvious tidy-up and it is the wrong move.
+    //
+    // This was a do-not comment until it was pointed out that a comment asserting an
+    // invariant is a wish, not a mechanism keeping it true. `Pool::min_idle()` is public,
+    // so the invariant is assertable, so it is asserted.
+    let min_idle = first
+        .min_idle()
+        .expect("min_idle must be Some(..): None makes build() wait for all of max_size");
+    assert!(
+        min_idle <= 8,
+        "min_idle is what build() waits for, so it must be SMALL in absolute terms, not \
+         merely smaller than max_size. Got {min_idle}."
+    );
 }

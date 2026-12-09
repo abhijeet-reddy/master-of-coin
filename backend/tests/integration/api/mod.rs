@@ -30,6 +30,7 @@ mod test_debt_transactions;
 mod test_drift_detection;
 mod test_duplicate_detection;
 mod test_exchange_rates;
+mod test_harness;
 mod test_import_api;
 mod test_import_service;
 mod test_jobs;

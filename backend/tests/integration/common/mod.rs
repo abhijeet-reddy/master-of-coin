@@ -10,6 +10,9 @@ pub use factories::*;
 pub use request_helpers::*;
 pub use test_server::*;
 
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use diesel::PgConnection;
 use diesel::prelude::*;
 use diesel::r2d2::{self, ConnectionManager};
@@ -25,15 +28,59 @@ pub fn get_test_database_url() -> String {
     std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for integration tests")
 }
 
-/// Build a standalone DB pool for tests that need direct DB access outside the
-/// TestServer (e.g. to clean up created rows). Matches test_server's pool config.
+/// How many connection pools this process has actually constructed.
+///
+/// Exists to be ASSERTED, not inspected: `api::test_harness` pins it at exactly 1.
+///
+/// The suite used to build a fresh pool per call site: 62 calls to `get_test_db_pool`
+/// plus 426 to `create_test_server`, so 488 pools per run, each `max_size(5)` and
+/// populated eagerly by `Pool::builder().build()`. Against 10 test threads that was
+/// enough concurrent connection pressure for `build()` itself to time out, and whichever
+/// test was unlucky panicked with "Failed to create test database pool" BEFORE reaching
+/// any application code.
+///
+/// Measured before this changed: 5 of 6 full runs red, 6 different victim tests, every
+/// one panicking at `common/mod.rs` or `common/test_server.rs`. The failure rate tracked
+/// load (the one green run was also the fastest), which is why it survived so long: the
+/// victim moved every time, so it read as an unrelated flaky test rather than as one bug.
+static POOL_BUILDS: AtomicUsize = AtomicUsize::new(0);
+
+/// The one pool. See [`get_test_db_pool`].
+static TEST_POOL: OnceLock<DbPool> = OnceLock::new();
+
+/// The process-wide test database pool, for tests needing direct DB access outside the
+/// TestServer (e.g. to clean up created rows, or to assert stored rows by value).
+///
+/// ONE pool, shared by every test in the binary. `DbPool` is an `r2d2::Pool`, which is an
+/// `Arc` internally, so cloning hands out another handle to the same connections rather
+/// than opening more.
+///
+/// ⛔ DO NOT reintroduce a per-call `Pool::builder()`, and do not "match" this config in a
+/// second function. That duplication WAS the defect: there were two copies of these six
+/// lines, so raising the size in one would not have touched the other.
+/// `test_pool_builds()` is asserted to be exactly 1, so a per-call builder goes red.
+///
+/// `min_idle(Some(4))` is load-bearing rather than tuning: it lets `build()` return once a
+/// handful of connections exist instead of waiting for all 64. That removes the eager
+/// population step that was the actual failure, rather than merely making it rarer.
 pub fn get_test_db_pool() -> DbPool {
-    let database_url = get_test_database_url();
-    let manager = ConnectionManager::<PgConnection>::new(database_url);
-    r2d2::Pool::builder()
-        .max_size(5)
-        .build(manager)
-        .expect("Failed to create test database pool")
+    TEST_POOL
+        .get_or_init(|| {
+            POOL_BUILDS.fetch_add(1, Ordering::SeqCst);
+            let database_url = get_test_database_url();
+            let manager = ConnectionManager::<PgConnection>::new(database_url);
+            r2d2::Pool::builder()
+                .max_size(64)
+                .min_idle(Some(4))
+                .build(manager)
+                .expect("Failed to create test database pool")
+        })
+        .clone()
+}
+
+/// How many pools have been built: 1 once anything has asked for the pool.
+pub fn test_pool_builds() -> usize {
+    POOL_BUILDS.load(Ordering::SeqCst)
 }
 
 /// Hard-delete a test user by id. Cascades to schedules, background_jobs,

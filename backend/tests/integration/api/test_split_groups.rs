@@ -3150,15 +3150,39 @@ async fn test_preview_is_owner_scoped_and_writes_nothing() {
         response.status_code()
     );
 
-    // A preview must not create anything: no transaction, no split rows.
-    let before: serde_json::Value =
-        extract_json(get_authenticated(&ctx.server, "/api/v1/transactions", &ctx.token).await);
-    let count_before = before["transactions"]
-        .as_array()
-        .or_else(|| before.as_array())
-        .expect("array")
-        .len();
+    // A preview must write nothing. Asserted BY VALUE against a real ledger, not by
+    // comparing list lengths: a length is blind to a preview that MUTATED an existing
+    // split row instead of adding one, which is the more plausible way for a read
+    // endpoint that calls the share deriver to go wrong.
+    let created: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/transactions",
+            &ctx.token,
+            &json!({
+                "account_id": ctx.account_id,
+                "category_id": ctx.category_id,
+                "title": "Existing grouped transaction",
+                "amount": -120.00,
+                "date": "2026-12-01T12:00:00Z",
+                "split_group_id": ctx.group_a,
+                "skip_split_sync": true,
+            }),
+        )
+        .await,
+    );
+    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
 
+    let splits_before = stored_splits(&ctx.pool, transaction_id);
+    let ids_before = stored_split_ids(&ctx.pool, transaction_id);
+    assert_eq!(
+        splits_before.len(),
+        3,
+        "Fixture precondition: group A has three members"
+    );
+
+    // Preview a DIFFERENT amount from the stored one, so a preview that wrote its
+    // derived shares through would change the stored values rather than coincide.
     let response = get_authenticated(
         &ctx.server,
         &format!("/api/v1/split-groups/{}/preview?amount=-77.77", ctx.group_a),
@@ -3167,16 +3191,16 @@ async fn test_preview_is_owner_scoped_and_writes_nothing() {
     .await;
     assert_status(&response, 200);
 
-    let after: serde_json::Value =
-        extract_json(get_authenticated(&ctx.server, "/api/v1/transactions", &ctx.token).await);
     assert_eq!(
-        after["transactions"]
-            .as_array()
-            .or_else(|| after.as_array())
-            .expect("array")
-            .len(),
-        count_before,
-        "A preview must write nothing"
+        stored_splits(&ctx.pool, transaction_id),
+        splits_before,
+        "A preview must write nothing: the stored person/amount pairs must be identical, \
+         to the cent, not merely the same in number"
+    );
+    assert_eq!(
+        stored_split_ids(&ctx.pool, transaction_id),
+        ids_before,
+        "And the split rows must be the SAME rows, not replacements that happen to agree"
     );
 }
 

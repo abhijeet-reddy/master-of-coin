@@ -148,7 +148,17 @@ pub async fn delete_group(pool: &DbPool, group_id: Uuid) -> Result<(), ApiError>
     Ok(())
 }
 
-/// Member rows of one group.
+/// Member rows of one group, in a TOTAL order.
+///
+/// `created_at` alone is not a total order here: `set_members` deletes and re-inserts
+/// every member in ONE statement inside one transaction, and Postgres `now()` is
+/// transaction-scoped, so every row of a group shares an identical `created_at` and the
+/// remaining order is whatever the plan happens to produce. `person_id` breaks the tie.
+///
+/// No current caller is known to be order-sensitive, and the money cannot be: under
+/// logger-pays-least every member takes the same share, so member order can never change
+/// any member's amount. This is a trap for the next reader rather than a live defect, and
+/// it is cheaper to remove than to document.
 pub async fn list_members(
     pool: &DbPool,
     group_id: Uuid,
@@ -161,7 +171,10 @@ pub async fn list_members(
     tokio::task::spawn_blocking(move || {
         split_group_members::table
             .filter(split_group_members::split_group_id.eq(group_id))
-            .order(split_group_members::created_at.asc())
+            .order((
+                split_group_members::created_at.asc(),
+                split_group_members::person_id.asc(),
+            ))
             .load::<SplitGroupMember>(&mut conn)
     })
     .await
@@ -192,7 +205,11 @@ pub async fn list_members_for_groups(
     tokio::task::spawn_blocking(move || {
         split_group_members::table
             .filter(split_group_members::split_group_id.eq_any(group_ids))
-            .order(split_group_members::created_at.asc())
+            // Same tiebreak as `list_members`, for the same reason.
+            .order((
+                split_group_members::created_at.asc(),
+                split_group_members::person_id.asc(),
+            ))
             .load::<SplitGroupMember>(&mut conn)
     })
     .await

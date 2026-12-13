@@ -256,4 +256,63 @@ describe('SplitFields, mounted', () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(rows().map((r) => r.amount)).toEqual(['25.01', '25.00', '25.00']);
   });
+
+  /**
+   * ⛔ THE DISCRIMINATING TEST FOR A SUSPECTED SECOND DISPLAY DEFECT.
+   *
+   * browser-agent read, on a live beta build at amount 100.01 after Split equally: row inputs
+   * summing **75.03** while the summary line read **"Others 75.00 / My share 25.01"**. Neither
+   * figure is a sum of the other's rows:
+   *
+   *   equalSplits(100.01, 3)      -> 25.01/25.00/25.00   sum 75.01
+   *   equalGroupShares(100.01, 3) -> 25.01/25.01/25.01    sum 75.03   <- matches the INPUTS
+   *   observed "Others"           -> 75.00 = 25.00 x3                 <- matches NEITHER
+   *
+   * ⇒ 75.00 is `equalGroupShares(100.00, 3)`, i.e. the derivation for the PREVIOUS amount. So
+   * the hypothesis is that `others` -- which comes from `useWatch` -- lags the values the
+   * effect has already written into the inputs, leaving the summary one amount behind.
+   *
+   * ⛔ THIS MATTERS BEYOND COSMETICS BECAUSE MY OWN FIX DEPENDS ON IT. The payer-share
+   * sentence now renders `mine`, and `mine` is `total - others`. If `others` can lag, then the
+   * figure I just corrected inherits the lag on the amount-change path -- the fix would be
+   * right on the edit path browser-agent is about to verify and wrong on another.
+   *
+   * ⇒ So this asserts the INVARIANT rather than any particular number: whatever the rows say,
+   * the summary must agree with them. It fails if the summary lags, and it keeps holding if
+   * either rule changes.
+   */
+  it('⛔ the summary agrees with the row inputs after an amount change', async () => {
+    const { rows, getAllByRole, getByText, container } = mountWith({
+      amount: '100.00',
+      split_group_id: '',
+      splits: [],
+    });
+
+    fireEvent.click(getAllByRole('combobox')[0]);
+    fireEvent.click(getByText('Trip'));
+    await waitFor(() => expect(rows().map((r) => r.amount)).toEqual(['25.00', '25.00', '25.00']));
+
+    // 60.00 over three members plus the payer is 15.00 each -- exact, so the rows move and
+    // there is no remainder to argue about.
+    fireEvent.click(getByText('set-amount-60'));
+    await waitFor(() => expect(rows().map((r) => r.amount)).toEqual(['15.00', '15.00', '15.00']));
+
+    // Let any trailing render settle, so a PASS here cannot be a race that happened to win.
+    await new Promise((r) => setTimeout(r, 50));
+
+    const rowTotal = rows().reduce((sum, r) => sum + Number(r.amount), 0);
+    const totals = container.querySelector('dl')?.textContent ?? '';
+
+    // Read the summary's figures out of the rendered text rather than re-deriving them: the
+    // question is what the OWNER sees, and a recomputation here could not disagree with the
+    // component for the reason being tested.
+    const shown = (totals.match(/\d+[.,]\d{2}/g) ?? []).map((n) => Number(n.replace(',', '.')));
+    expect(rowTotal).toBe(45);
+    expect(
+      shown,
+      `⛔ the summary must contain the row total ${rowTotal}; rendered: ${totals}`
+    ).toContain(rowTotal);
+    // And the payer's figure, which is the one the corrected sentence shows.
+    expect(shown, `⛔ the payer share must be 15.00; rendered: ${totals}`).toContain(15);
+  });
 });

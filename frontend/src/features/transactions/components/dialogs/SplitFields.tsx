@@ -26,6 +26,16 @@ import { personOptions } from '../../lib/options';
 import { FormAlert } from '../FormAlert';
 import styles from './Dialogs.module.css';
 
+/**
+ * "N ways", pluralised.
+ *
+ * ⛔ Both call sites read `${n} ways` unconditionally, so a group with no members rendered
+ * **"Splits 1 ways, including you"** -- found by a click-test, not by a test. One line, no
+ * money, and it was offered to the owner as a ship-or-polish DECISION, which is the wrong
+ * shape for a grammar bug: a decision costs his attention, and this costs a function.
+ */
+const ways = (n: number) => `${n} way${n === 1 ? '' : 's'}`;
+
 /** "I paid, others owe me": one row per person with the amount they owe. */
 export function SplitFields({ currency }: { currency: string }) {
   const { control, register, setValue, formState } = useFormContext<TxFormValues>();
@@ -180,8 +190,8 @@ export function SplitFields({ currency }: { currency: string }) {
         <Field
           label="Split group"
           hint={
-            pickedGroup
-              ? `Splits ${pickedGroup.split_ways} ways, including you`
+            pickedGroup && (pickedGroup.members?.length ?? 0) > 0
+              ? `Splits ${ways(pickedGroup.split_ways)}, including you`
               : 'Optional: use a saved group instead of picking people'
           }
         >
@@ -238,7 +248,7 @@ export function SplitFields({ currency }: { currency: string }) {
           total_split`). So this now agrees with the totals row AND with the provider. */}
       {splitGroupId && fields.length > 0 ? (
         <p className={styles.hint}>
-          Split {fields.length + 1} ways with {pickedGroup?.name ?? 'the group'}. Your share
+          Split {ways(fields.length + 1)} with {pickedGroup?.name ?? 'the group'}. Your share
           is <Money amount={mine} currency={currency} sign={SignDisplay.Never} />
           . Edit any row to change it.
         </p>

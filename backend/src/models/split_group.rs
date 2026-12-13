@@ -168,40 +168,9 @@ pub struct ProviderGroupMemberResponse {
     pub full_name: String,
 }
 
-/// Server-derived shares for a prospective group split, for the UI to DISPLAY.
-///
-/// The client performs no share arithmetic: the owner's instruction is that all
-/// calculation happens on the backend and the UI only views it. So the preview exists
-/// to let the UI show what the split WILL be before the transaction is saved, without
-/// re-implementing the rule. Deleting the client-side deriver removed a whole class of
-/// defect (two implementations of one rule, drifting by a cent), and this endpoint is
-/// what makes that deletion possible rather than merely a loss of function.
-///
-/// Read-only and writes nothing.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SplitGroupPreviewResponse {
-    pub split_group_id: Uuid,
-    /// How many ways the amount divides: members plus the owner.
-    pub split_ways: i64,
-    /// One entry per member, in the order the rows would be created.
-    pub members: Vec<SplitGroupPreviewMember>,
-    /// The owner's share, which MOC derives and never stores as a split row.
-    pub payer_amount: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SplitGroupPreviewMember {
-    pub person_id: Uuid,
-    pub person_name: String,
-    pub amount: String,
-}
-
-/// Query for `GET /split-groups/:id/preview`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SplitGroupPreviewQuery {
-    /// Signed transaction amount, as the rest of the API takes it. Treated as a
-    /// magnitude: the sign only decides which way the split rows are signed, which
-    /// does not change the shares.
-    pub amount: f64,
-}
+// ⛔ THE PREVIEW DTOs WERE DELETED WITH THEIR ENDPOINT on 2026-12-12.
+//
+// `SplitGroupPreviewResponse`, `SplitGroupPreviewMember` and `SplitGroupPreviewQuery`
+// served `GET /split-groups/:id/preview`, which existed so the UI could display shares
+// it was forbidden to compute. The owner reversed that: the frontend calculates and the
+// backend validates, so there is nothing to preview.

@@ -1,4 +1,4 @@
-import { Fragment } from 'react';
+import { useEffect, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { Controller, useFieldArray, useFormContext, useWatch } from 'react-hook-form';
 import { Link } from 'react-router-dom';
@@ -16,8 +16,7 @@ import {
 import type { TxFormValues } from '../../forms/transactionForm';
 import { usePeople } from '../../hooks/useTxQueries';
 import { groupOptions, useSplitGroups, wouldBlockSync } from '@/features/split-groups';
-import { useSplitGroupPreview } from '@/features/split-groups/hooks/useSplitGroupQueries';
-import { equalSplits, round2 } from '../../lib/ledger';
+import { equalGroupShares, equalSplits, payerShare, round2 } from '../../lib/ledger';
 import { personOptions } from '../../lib/options';
 import { FormAlert } from '../FormAlert';
 import styles from './Dialogs.module.css';
@@ -40,6 +39,17 @@ export function SplitFields({ currency }: { currency: string }) {
   const options = personOptions(people.data);
   const groupChoices = groupOptions(groups.data);
   const pickedGroup = groups.data?.find((g) => g.id === splitGroupId);
+
+  // ⛔ EXPLICIT MODE, SET BY USER ACTIONS. NEVER INFERRED FROM A DIFF.
+  //
+  // Two earlier attempts asked "did the rows change?" — first a hand-rolled ref, then
+  // react-hook-form's `dirtyFields` — and both produced money bugs: the ref was null on
+  // reopening a saved transaction, and the dirty map read an emptied array as an edit.
+  //
+  // This is not that. `equal` becomes `manual` because the owner typed in a row, which is
+  // an event on a specific control, not a state derived by comparing arrays. Picking a
+  // group sets it back to `equal`.
+  const [shareMode, setShareMode] = useState<'equal' | 'manual'>('equal');
 
   const splitEqually = () => {
     equalSplits(total, fields.length).forEach((v, i) =>
@@ -73,27 +83,45 @@ export function SplitFields({ currency }: { currency: string }) {
   //
   // Both are gone by construction: one implementation, and `formState.dirtyFields` is
   // the edited-signal instead of anything hand-rolled.
-  const preview = useSplitGroupPreview(splitGroupId || null, total);
-
+  // ⛔ PICKING A GROUP NOW FILLS THE ROWS. It used to `replace([])` and leave the server to
+  // derive them, which is what the 2026-12-12 ruling reversed: the frontend calculates.
+  //
+  // That old line was also the cause of a money bug. With the dirty map subscribed,
+  // `replace([])` wrote `dirtyFields.splits = []`, the submit gate tested `!!dirty?.splits`,
+  // and `!![]` is true — so picking a group sent `splits: []` and the transaction billed
+  // nobody. There is no gate any more: the rows exist, and they are always sent.
   const pickGroup = (id: string | null) => {
     setValue('split_group_id', id ?? '', { shouldDirty: true });
-    // Clear any rows: with a group set and no hand edits, the server derives them.
-    replace([]);
+    setShareMode('equal');
+
+    const group = groups.data?.find((g) => g.id === id);
+    const memberIds = group?.members?.map((m) => m.person_id) ?? [];
+    if (memberIds.length === 0) {
+      replace([]);
+      return;
+    }
+
+    const shares = equalGroupShares(total, memberIds.length);
+    replace(memberIds.map((person_id, i) => ({ person_id, amount: shares[i] })));
   };
 
-  // Copying the server's previewed figures into editable rows is how "equal shares by
-  // default and editable afterwards" survives without the client computing anything.
-  // Marking the array dirty is what makes `planSubmit` send `splits` at all.
-  const adjustShares = () => {
-    const rows = preview.data?.members ?? [];
-    if (rows.length === 0) return;
-    replace(rows.map((m) => ({ person_id: m.person_id, amount: m.amount })));
-    setValue('splits', rows.map((m) => ({ person_id: m.person_id, amount: m.amount })), {
-      shouldDirty: true,
-    });
-  };
-
-  const showingPreview = !!splitGroupId && fields.length === 0;
+  // ⛔ RE-DERIVE ON AN AMOUNT CHANGE WHILE IN `equal` MODE.
+  //
+  // Without this, picking a group and then editing the amount leaves the rows on the old
+  // total — and since the rows are now ALWAYS submitted, the payer silently absorbs the
+  // difference. That is review 6's F4 reborn under the new shape, so it is closed here
+  // rather than discovered later.
+  //
+  // `manual` skips it, which is why the mode has to be explicit: re-deriving over a hand
+  // edit would be the opposite defect.
+  const groupSize = splitGroupId ? fields.length : 0;
+  useEffect(() => {
+    if (shareMode !== 'equal' || groupSize === 0) return;
+    const shares = equalGroupShares(total, groupSize);
+    shares.forEach((v, i) => setValue(`splits.${i}.amount`, v, { shouldDirty: true }));
+    // `fields` is intentionally absent: this reacts to the TOTAL, not to row identity.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [total, shareMode, groupSize]);
 
   return (
     <div className={styles.section}>
@@ -122,47 +150,18 @@ export function SplitFields({ currency }: { currency: string }) {
           syncing this transaction will be refused until they are.
         </FormAlert>
       ) : null}
-      {showingPreview ? (
-        <div>
-          {preview.isPending && total > 0 ? (
-            <p className={styles.hint}>Working out the shares...</p>
-          ) : preview.error ? (
-            <FormAlert>Could not work out the shares. Try again.</FormAlert>
-          ) : preview.data ? (
-            <>
-              <dl className={styles.totals}>
-                {preview.data.members.map((m) => (
-                  <Fragment key={m.person_id}>
-                    <dt>{m.person_name}</dt>
-                    <dd>
-                      <Money
-                        amount={Number(m.amount)}
-                        currency={currency}
-                        sign={SignDisplay.Never}
-                      />
-                    </dd>
-                  </Fragment>
-                ))}
-                <dt>Your share</dt>
-                <dd>
-                  <Money
-                    amount={Number(preview.data.payer_amount)}
-                    currency={currency}
-                    sign={SignDisplay.Never}
-                  />
-                </dd>
-              </dl>
-              <p className={styles.hint}>
-                Split {preview.data.split_ways} ways, worked out when you save.
-              </p>
-              <Button size={ControlSize.Sm} variant={ButtonVariant.Ghost} onClick={adjustShares}>
-                Adjust shares
-              </Button>
-            </>
-          ) : (
-            <p className={styles.hint}>Enter an amount to see the shares.</p>
-          )}
-        </div>
+      {/* ⛔ NO PREVIEW ENDPOINT. The rows below ARE the shares, computed here when the
+          group was picked. The server used to compute a preview and the UI displayed it;
+          the 12 Dec ruling reverses that, so there is nothing to fetch and nothing to be
+          stale. `payerShare` is the remainder and is display-only — the backend has no
+          payer row and recomputes the same remainder when it pushes. */}
+      {splitGroupId && fields.length > 0 ? (
+        <p className={styles.hint}>
+          Split {fields.length + 1} ways with {pickedGroup?.name ?? 'the group'}. Your share
+          is <Money amount={Number(payerShare(total, fields.length))} currency={currency}
+            sign={SignDisplay.Never} />
+          . Edit any row to change it.
+        </p>
       ) : (
         <p className={styles.hint}>
           Split this transaction with others. Enter the amount each person owes.
@@ -173,7 +172,7 @@ export function SplitFields({ currency }: { currency: string }) {
           No people yet. <Link to="/people">Add someone on the People page</Link> first.
         </p>
       ) : null}
-      {(showingPreview ? [] : fields).map((f, i) => (
+      {fields.map((f, i) => (
         <div key={f.id} className={styles.splitRow}>
           <Field label={`Person ${i + 1}`} required error={errs?.[i]?.person_id?.message}>
             <Controller
@@ -191,7 +190,12 @@ export function SplitFields({ currency }: { currency: string }) {
             />
           </Field>
           <Field label="Owes" required error={errs?.[i]?.amount?.message}>
-            <Input numeric inputMode="decimal" {...register(`splits.${i}.amount`)} />
+            <Input
+              numeric
+              inputMode="decimal"
+              {...register(`splits.${i}.amount`)}
+              onInput={() => setShareMode('manual')}
+            />
           </Field>
           <div className={styles.rowAction}>
             <IconButton

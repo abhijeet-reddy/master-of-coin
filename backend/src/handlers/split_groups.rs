@@ -17,7 +17,6 @@ use axum::{
     http::StatusCode,
 };
 use std::collections::{HashMap, HashSet};
-use std::str::FromStr;
 use uuid::Uuid;
 
 use crate::{
@@ -64,8 +63,14 @@ async fn build_group_response(
     let members = repositories::split_group::list_members(&state.db, group_id).await?;
     let configs = repositories::split_group_config::list_by_group(&state.db, group_id).await?;
 
-    // The first mapping is reported inline. There is at most one per provider, and in
-    // practice only Splitwise can be mapped, because SplitPro cannot list its groups.
+    // The group's ORIGINAL mapping is reported inline: `list_by_group` orders by
+    // `(created_at ASC, id ASC)` in the query, so this is deterministic rather than
+    // whatever row the database returned first. One per provider is possible by schema;
+    // only Splitwise can actually be mapped today, because SplitPro cannot list its groups.
+    //
+    // ⇒ `config` stays a single value rather than becoming a list. Making it a list is an API
+    // shape change that four frontend files read, for a state no code can currently produce --
+    // so it waits for a second listable provider, and arrives with a test.
     let config = match configs.into_iter().next() {
         Some(config) => {
             let provider =
@@ -277,74 +282,12 @@ pub async fn get(
     Ok(Json(response))
 }
 
-/// Server-derived shares for a prospective group split
-/// GET /split-groups/:id/preview?amount=-100.00
-///
-/// Exists because the UI performs no share arithmetic. The owner's instruction is that
-/// all calculation happens on the backend and the UI only views it, so the UI needs a
-/// way to SHOW what a split will be before the transaction is saved without
-/// re-implementing the rule.
-///
-/// That matters beyond convenience: the client used to carry its own deriver, and two
-/// implementations of one rule drifted by a cent on about 1% of ordinary amounts, in
-/// the direction that made the payer pay more than a member. Those seeded values were
-/// submitted verbatim and stored. Deleting the client deriver removes that class of
-/// defect entirely, and this endpoint is what makes the deletion possible rather than
-/// a loss of function.
-///
-/// Reads only. It writes nothing, so it carries none of the partial-write exposure
-/// that multi-write service operations do.
-pub async fn preview(
-    State(state): State<AppState>,
-    Extension(auth_context): Extension<AuthContext>,
-    Path(group_id): Path<Uuid>,
-    axum::extract::Query(query): axum::extract::Query<
-        crate::models::split_group::SplitGroupPreviewQuery,
-    >,
-) -> Result<Json<crate::models::SplitGroupPreviewResponse>, ApiError> {
-    let user_id = auth_context.user_id();
-    tracing::debug!(
-        "Previewing split group {} at amount {} for user {}",
-        group_id,
-        query.amount,
-        user_id
-    );
-
-    owned_group(&state, user_id, group_id).await?;
-
-    let members = repositories::split_group::list_members(&state.db, group_id).await?;
-
-    // Same conversion the create path uses, so the preview cannot disagree with what a
-    // save would store: parse through the string form rather than a float cast.
-    let amount = bigdecimal::BigDecimal::from_str(&query.amount.to_string())
-        .map_err(|_| ApiError::Validation("Invalid amount".to_string()))?;
-
-    // THE one deriver. Not a copy of it, and not a second implementation.
-    let shares = crate::services::transaction_service::equal_member_shares(&amount, members.len());
-
-    let mut member_previews = Vec::with_capacity(members.len());
-    let mut members_total = bigdecimal::BigDecimal::from(0);
-    for (member, share) in members.iter().zip(shares) {
-        let person = repositories::person::find_by_id(&state.db, member.person_id).await?;
-        members_total += &share;
-        member_previews.push(crate::models::SplitGroupPreviewMember {
-            person_id: member.person_id,
-            person_name: person.name,
-            amount: format!("{:.2}", share),
-        });
-    }
-
-    // The owner's share is the remainder, exactly as it is derived at push time and
-    // never stored as a row.
-    let payer_amount = amount.abs() - members_total;
-
-    Ok(Json(crate::models::SplitGroupPreviewResponse {
-        split_group_id: group_id,
-        split_ways: members.len() as i64 + 1,
-        members: member_previews,
-        payer_amount: format!("{:.2}", payer_amount),
-    }))
-}
+// ⛔ `GET /split-groups/:id/preview` WAS HERE AND IS DELETED.
+//
+// It existed so the UI could display the shares without computing them, under the
+// 2026-12-08 instruction that all calculation happened on the backend. The owner reversed
+// that on 2026-12-12: the frontend calculates and the backend validates. The client has the
+// rule now, so there is nothing to ask the server for and no cache to go stale.
 
 /// Rename a split group
 /// PUT /split-groups/:id
@@ -446,24 +389,21 @@ pub async fn get_config(
 
     let configs = repositories::split_group_config::list_by_group(&state.db, group_id).await?;
 
-    // ⛔ REFUSE RATHER THAN PICK. `list_by_group` orders by (created_at, id), so taking
-    // `.next()` on a group mapped to BOTH providers returns the OLDEST mapping -- which is
-    // deterministic and not the same as correct, since the caller has no way to say which
-    // one it meant. The composite UNIQUE(group, provider) was widened specifically to allow
-    // two mappings, so this is reachable by design even though it is not reachable today
-    // (a SplitPro mapping cannot be created through the API: `get_groups` returns
-    // NotSupported, so there is nothing to map onto).
+    // ⛔ THE OLDEST MAPPING WINS, DETERMINISTICALLY AND ON PURPOSE.
     //
-    // When it becomes reachable the fix is a `provider_id` parameter on this endpoint. A
-    // refusal is what should stand until then: it has no effect on any current caller and
-    // it cannot misreport which provider a group is linked to.
-    if configs.len() > 1 {
-        return Err(ApiError::Validation(
-            "This group is mapped on more than one provider, so there is no single config              to return. Ask for the provider's mapping explicitly."
-                .to_string(),
-        ));
-    }
-
+    // `list_by_group` orders by `(created_at ASC, id ASC)` -- explicitly, in the query, not by
+    // whatever Postgres happens to return -- so `.next()` here is the FIRST mapping the group
+    // ever had. That is the rule: a group's original provider link is the one reported.
+    //
+    // There used to be a `configs.len() > 1` refusal above this. It was deleted on
+    // 2026-12-12 as dead code guarding a hypothetical: the composite UNIQUE(group, provider)
+    // permits two mappings, but **no code can create the second one** -- SplitPro's
+    // `get_groups` returns `NotSupported`, so there is nothing to map onto, and the refusal
+    // was unreachable and untested.
+    //
+    // ⇒ When a second provider can list its groups, this endpoint takes a `provider_id`
+    // parameter and returns the mapping asked for, AND it arrives with a test. Until then an
+    // ordered pick is honest and a 422 on an impossible state is not.
     let config = configs
         .into_iter()
         .next()
@@ -558,18 +498,18 @@ pub async fn delete_config(
 
     let configs = repositories::split_group_config::list_by_group(&state.db, group_id).await?;
 
-    // ⛔ THE DESTRUCTIVE HALF OF THE SAME AMBIGUITY, AND THE REASON IT MATTERS MORE HERE.
-    // `.next()` unlinked the OLDEST mapping, so on a dual-mapped group "unlink" would
-    // silently detach the provider the caller was not looking at -- and under
-    // `PRINCIPLES.md` principle 1 an unlink is a change the other members can see.
-    // See `get_config` above for why this is unreachable today and what the real fix is.
-    if configs.len() > 1 {
-        return Err(ApiError::Validation(
-            "This group is mapped on more than one provider, so it is not clear which              mapping to remove. Name the provider explicitly."
-                .to_string(),
-        ));
-    }
-
+    // ⛔ THE DESTRUCTIVE HALF, SO THE DETERMINISM MATTERS MORE HERE THAN IN `get_config`.
+    //
+    // Same rule, same ordering guarantee: `list_by_group` orders by `(created_at ASC, id ASC)`
+    // in the query, so this unlinks the group's ORIGINAL provider mapping, and the repository
+    // call below deletes **that provider's row only** -- it takes a `split_provider_id` and
+    // filters on it, so there is no path here that drops more than one mapping.
+    //
+    // A `configs.len() > 1` refusal stood here until 2026-12-12 and was deleted with its twin
+    // in `get_config`: unreachable (SplitPro cannot list groups, so a second mapping cannot be
+    // created) and untested. ⇒ Under `PRINCIPLES.md` principle 1 an unlink is visible to the
+    // other members, so when a second provider becomes mappable this endpoint must name the
+    // provider rather than infer it -- with a test.
     let config = configs
         .into_iter()
         .next()

@@ -240,15 +240,6 @@ impl SplitSyncRecordRepository {
             .optional()?)
     }
 
-    pub fn create_conn(
-        conn: &mut diesel::PgConnection,
-        new_record: NewSplitSyncRecord,
-    ) -> ApiResult<SplitSyncRecord> {
-        Ok(diesel::insert_into(split_sync_records::table)
-            .values(&new_record)
-            .get_result::<SplitSyncRecord>(conn)?)
-    }
-
     /// Insert, or update the existing row for the same `(split, provider)` pair.
     ///
     /// `split_sync_records` carries `UNIQUE(transaction_split_id, split_provider_id)`, so a

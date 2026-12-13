@@ -128,25 +128,57 @@ export function equalSplits(total: number, people: number): string[] {
   });
 }
 
-/*
- * `equalGroupShares` used to live here, mirroring the server's group deriver.
+/**
+ * Equal shares for a SAVED GROUP's members, in integer cents. The payer is a member too,
+ * so a 4-member group splits five ways.
  *
- * DELETED DELIBERATELY. The owner's instruction is that all calculation happens on the
- * backend and the UI only views it, so there is no client-side share arithmetic for
- * group splits at all. The server supplies the figures via
- * `GET /split-groups/:id/preview`.
+ * ⛔ THIS DUPLICATES `equal_member_shares` IN THE RUST BACKEND, BY DECISION.
  *
- * ⛔ Do not reintroduce it. Two implementations of one rule drifted by a cent on about
- * 1% of ordinary amounts -- `Math.round` versus the server's truncation, then
- * `Number.EPSILON` which is ~128x too small to correct anything -- and because seeded
- * values are submitted verbatim and stored as-is, the divergence was persisted. At
- * 2.01 the client stored a member share that made the PAYER pay more than a member,
- * which the backend's own property test proves impossible.
+ * It was deleted on 2026-12-08 under the instruction that all calculation happens on the
+ * backend and the UI only views it. The owner reversed that on 2026-12-12: the frontend
+ * calculates and the backend validates. The duplication is a cost he is choosing, recorded
+ * in `DECISION-splits-frontend-calculates-2026-12-12.md`, and the thing that keeps the two
+ * implementations honest is the shared test vector asserted by both suites.
  *
- * `equalSplits` above is NOT the same case and stays: it serves FREE-FORM splitting,
- * duplicates nothing (the server never derives free-form shares, it stores what is
- * sent), so it has no counterpart to diverge from.
+ * ⛔ DO NOT "SIMPLIFY" THE CONDITIONAL ON `each`. Members take the ceiling so the payer
+ * keeps the smallest share — the owner's rule is that the person who logs the transaction
+ * pays the least. But the bare ceiling overcharges the members when the remainder is small
+ * relative to the group, and the payer's remainder goes NEGATIVE: 84 measured cases, worst
+ * being 1 cent across 8 members giving the payer -0.07.
+ *
+ * ⛔ AND DO NOT REUSE `equalSplits` ABOVE. It is a different rule: it hands the remainder
+ * pennies to the members one at a time, so their shares differ by a cent and the USER keeps
+ * the floor. On 100.01 with 3 members it returns 25.01/25.00/25.00 with the user on 25.00,
+ * where this returns 25.01/25.01/25.01 with the payer on 24.98.
+ *
+ * Integer arithmetic throughout, with ONE conversion to cents. `total` is a positive
+ * magnitude — the sign lives on the transaction, never here — which matters because
+ * `Math.round` is half-toward-positive-infinity and would disagree with Postgres
+ * `numeric`'s half-away-from-zero on a negative input.
  */
+export function equalGroupShares(total: number, members: number): string[] {
+  if (members <= 0) return [];
+  if (!(total > 0)) return Array.from({ length: members }, () => '0.00');
+
+  const cents = Math.round(total * 100);
+  const ways = members + 1;
+  const ceilEach = Math.floor(cents / ways) + (cents % ways > 0 ? 1 : 0);
+  const each = members * ceilEach <= cents ? ceilEach : Math.floor(cents / ways);
+
+  return Array.from({ length: members }, () => (each / 100).toFixed(2));
+}
+
+/**
+ * What the payer keeps: the remainder after the members' shares. Displayed, never stored —
+ * the backend has no payer row and computes the same remainder at push time.
+ */
+export function payerShare(total: number, members: number): string {
+  if (!(total > 0)) return '0.00';
+  const cents = Math.round(total * 100);
+  const shares = equalGroupShares(total, members);
+  const taken = shares.reduce((sum, s) => sum + Math.round(Number(s) * 100), 0);
+  return ((cents - taken) / 100).toFixed(2);
+}
 
 /** Difference between the two legs of a transfer; null when they match to the cent. */
 export function transferDelta(own: string, linked: string): number | null {

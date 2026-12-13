@@ -181,16 +181,23 @@ describe('useTransactionForm submit wiring', () => {
     expect(payload.body.splits?.map((s) => s.amount)).toEqual([40, 25.01, 25.01]);
   });
 
-  it('omits splits when the group is picked and Adjust shares was never clicked', async () => {
-    const { getByText } = render(<Harness groupId="g2" adjust={false} />);
+  it('ALWAYS sends splits when splitting is enabled, with no edit at all', async () => {
+    // ⛔ THIS TEST ASSERTED THE OPPOSITE UNTIL 2026-12-12 and it was green over a money
+    // bug. It checked that picking a group OMITTED `splits` so the server would derive
+    // them — and the shipped UI sent `splits: []` on that same flow, because `pickGroup`
+    // called `replace([])` and the dirty map read an emptied array as an edit. The harness
+    // used `setValue` rather than `pickGroup`, so it never touched the line that broke.
+    //
+    // The ruling deleted the server's derivation arm, so "omit and let the server decide"
+    // is no longer a thing the API supports. Inverted, and pinned by value.
+    const { getByTestId, getByText } = render(<Harness groupId="g2" adjust />);
 
+    await waitFor(() => getByTestId('row-0'));
     fireEvent.click(getByText('save'));
 
     await waitFor(() => expect(saved.length).toBe(1));
-    const payload = saved[0] as { body: { splits?: unknown } };
+    const payload = saved[0] as { body: { splits?: Array<{ amount: number }> } };
 
-    // The server derives them. Sending the previewed figures back would make the client
-    // authoritative over money it did not compute.
-    expect(payload.body.splits).toBeUndefined();
+    expect(payload.body.splits?.map((s) => s.amount)).toEqual([25.01, 25.01, 25.01]);
   });
 });

@@ -88,8 +88,9 @@ pub enum TransactionType {
 pub struct TransactionSplitInput {
     pub person_id: Uuid,
     /// Amount must be positive and non-zero
-    #[validate(range(min = 0.01, message = "Split amount must be greater than 0"))]
-    pub amount: f64,
+    #[validate(custom(function = "crate::models::transaction_split::validate_positive_decimal"))]
+    #[serde(deserialize_with = "crate::utils::decimal::deserialize_money")]
+    pub amount: BigDecimal,
 }
 
 // Request DTOs
@@ -107,8 +108,9 @@ pub struct CreateTransactionRequest {
     pub title: String,
 
     /// Amount must be non-zero (can be negative for expenses)
-    #[validate(custom(function = "validate_amount_not_zero"))]
-    pub amount: f64,
+    #[validate(custom(function = "validate_decimal_not_zero"))]
+    #[serde(deserialize_with = "crate::utils::decimal::deserialize_money")]
+    pub amount: BigDecimal,
 
     pub date: DateTime<Utc>,
 
@@ -136,14 +138,17 @@ pub struct CreateTransactionRequest {
 }
 
 // Custom validator for amount not being zero
-fn validate_amount_not_zero(amount: f64) -> Result<(), validator::ValidationError> {
-    if amount == 0.0 {
+/// A transaction amount may be negative (an expense) or positive (income) but never zero.
+fn validate_decimal_not_zero(amount: &BigDecimal) -> Result<(), validator::ValidationError> {
+    use bigdecimal::Zero;
+    if amount.is_zero() {
         let mut error = validator::ValidationError::new("amount_zero");
-        error.message = Some("Transaction amount cannot be zero".into());
+        error.message = Some("Amount cannot be zero".into());
         return Err(error);
     }
     Ok(())
 }
+
 
 // Schema-level validation for CreateTransactionRequest
 fn validate_transaction_request(
@@ -159,9 +164,10 @@ fn validate_transaction_request(
             })?;
         }
 
-        // Validate splits sum using the function from transaction_split module
-        let split_amounts: Vec<f64> = splits.iter().map(|s| s.amount).collect();
-        transaction_split::validate_splits_sum(&split_amounts, req.amount)?;
+        // Exact decimals, normalised to 2dp at the DTO boundary, so what is validated here
+        // is what gets stored.
+        let split_amounts: Vec<BigDecimal> = splits.iter().map(|s| s.amount.clone()).collect();
+        transaction_split::validate_splits_sum(&split_amounts, &req.amount)?;
     }
     Ok(())
 }
@@ -179,8 +185,10 @@ pub struct UpdateTransactionRequest {
     pub title: Option<String>,
 
     /// Amount must be non-zero if provided
-    #[validate(custom(function = "validate_optional_amount_not_zero"))]
-    pub amount: Option<f64>,
+    // `validator` unwraps the Option and hands the inner value to the function.
+    #[validate(custom(function = "validate_decimal_not_zero"))]
+    #[serde(default, deserialize_with = "crate::utils::decimal::deserialize_money_opt")]
+    pub amount: Option<BigDecimal>,
 
     pub date: Option<DateTime<Utc>>,
 
@@ -218,15 +226,6 @@ where
     Ok(Some(Option::deserialize(deserializer)?))
 }
 
-// Custom validator for optional amount not being zero
-fn validate_optional_amount_not_zero(amount: f64) -> Result<(), validator::ValidationError> {
-    if amount == 0.0 {
-        let mut error = validator::ValidationError::new("amount_zero");
-        error.message = Some("Transaction amount cannot be zero".into());
-        return Err(error);
-    }
-    Ok(())
-}
 
 // Filter for querying transactions (renamed from TransactionFilters to match mod.rs export)
 #[derive(Debug, Clone, Default, Deserialize, Validate)]

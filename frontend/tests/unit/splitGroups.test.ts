@@ -200,32 +200,43 @@ describe('planSubmit with a split group', () => {
   });
 
   /**
-   * With a group set and no hand edits, `splits` is OMITTED so the server derives.
-   * Sent only when the form reports the array dirty -- which must come from the form
-   * library, not a hand-rolled flag: the previous hand-rolled version was null on the
-   * edit path and silently resubmitted stale shares.
+   * ⛔ `splits` IS ALWAYS SENT. THERE IS NO GATE, SO THERE IS NOTHING TO INFER.
+   *
+   * Two tests used to live here and both encoded the gate the 2026-12-12 ruling deleted:
+   *
+   *  - "omits splits for a group split the user has not edited" asserted
+   *    `'splits' in plan.body === false`. That was the server-derives path, which no longer
+   *    exists -- so it failed, and it is the only frontend test that has been red.
+   *
+   *  - ⛔ "sends splits for a group split once the user has edited one" passed a THIRD
+   *    argument, `{ splits: [{ amount: true }] }`, to a `planSubmit` that takes two. The
+   *    extra argument was silently ignored and the assertion passed because splits are now
+   *    always sent -- **a test passing for a reason unrelated to what it claimed to check.**
+   *    It would have gone on passing if the dirty-map logic had been reinstated wrongly.
+   *
+   * ⇒ Replaced by the invariant that actually holds: splitting enabled means the rows go,
+   * whatever anyone has or has not touched. Three attempts to infer "did the owner edit this"
+   * produced two money bugs; the rule now has no input to get wrong.
    */
-  it('omits splits for a group split the user has not edited', () => {
+  it('always sends splits when splitting is enabled, edited or not', () => {
     const plan = planSubmit({
       ...base,
       split_enabled: true,
       split_group_id: 'g1',
       splits: [{ person_id: 'p1', amount: '25.00' }],
     });
-    expect('splits' in plan.body).toBe(false);
+    expect(plan.body.splits).toEqual([{ person_id: 'p1', amount: 25 }]);
   });
 
-  it('sends splits for a group split once the user has edited one', () => {
-    const plan = planSubmit(
-      {
-        ...base,
-        split_enabled: true,
-        split_group_id: 'g1',
-        splits: [{ person_id: 'p1', amount: '90.00' }],
-      },
-      undefined,
-      { splits: [{ amount: true }] }
-    );
+  it('sends the edited amounts verbatim, with no re-derivation', () => {
+    // 90.00 against a 100.00 total is NOT an equal split, so this would differ from any
+    // derived value -- which is what makes it evidence that nothing re-divided it.
+    const plan = planSubmit({
+      ...base,
+      split_enabled: true,
+      split_group_id: 'g1',
+      splits: [{ person_id: 'p1', amount: '90.00' }],
+    });
     expect(plan.body.splits).toEqual([{ person_id: 'p1', amount: 90 }]);
   });
 

@@ -413,7 +413,7 @@ async fn test_user_isolation() {
 ```rust
 #[tokio::test]
 async fn test_database_operation() {
-    let pool = create_test_db_pool();
+    let pool = get_test_db_pool();
     let mut conn = pool.get().unwrap();
 
     // Use factories to create test data

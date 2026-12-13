@@ -48,18 +48,12 @@ use uuid::Uuid;
 // Helpers
 // ============================================================================
 
-fn get_test_db_pool() -> master_of_coin_backend::DbPool {
-    use diesel::PgConnection;
-    use diesel::r2d2::{self, ConnectionManager};
-    dotenvy::from_filename("../.env").ok();
-    let database_url =
-        std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for integration tests");
-    let manager = ConnectionManager::<PgConnection>::new(database_url);
-    r2d2::Pool::builder()
-        .max_size(5)
-        .build(manager)
-        .expect("Failed to create test database pool")
-}
+// ⛔ A MODULE-LOCAL `get_test_db_pool()` WAS HERE, AND IT SHADOWED `use crate::common::*`.
+//
+// It built its own `max_size(5)` pool per call. Rust resolves a module-local item ahead of a
+// glob import without a warning, so this file never used the shared `OnceLock` pool even
+// though it imports it -- which is why "one pool instead of many" was true of the common
+// module and false of five test files. Removed 2026-12-12; the glob import now resolves.
 
 fn create_test_split_provider(
     pool: &master_of_coin_backend::DbPool,

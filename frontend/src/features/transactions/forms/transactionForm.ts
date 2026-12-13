@@ -210,11 +210,7 @@ export type TxSubmitPlan =
 const opt = (s: string) => (s.trim() ? s.trim() : undefined);
 
 /** Everything the submit needs to do, decided without side effects. */
-export function planSubmit(
-  v: TxFormValues,
-  editing?: Transaction,
-  dirty?: { splits?: unknown }
-): TxSubmitPlan {
+export function planSubmit(v: TxFormValues, editing?: Transaction): TxSubmitPlan {
   const isEdit = !!editing;
   const size = effectiveAmount(v, isEdit);
   const amount = v.kind === 'income' ? size : -size;
@@ -259,34 +255,25 @@ export function planSubmit(
   //
   // With a group set, the SERVER derives the shares. `splits` is omitted so it can,
   // and sent ONLY when the owner has actually edited one -- which is what keeps
-  // "equal shares by default and editable afterwards" true without the client
-  // computing anything.
+  // ⛔ THE CLIENT ALWAYS SENDS `splits`. THERE IS NO GATE.
   //
-  // `sharesEdited` must come from the form, not from a hand-rolled flag. An earlier
-  // version tracked it in a ref that was null whenever an existing transaction was
-  // opened, so editing the amount of a saved group split silently resubmitted the old
-  // shares and the payer absorbed the difference.
+  // The owner ruled on 2026-12-12 that the frontend calculates and the backend validates,
+  // so there is no "absent means derive" arm left on the server to trigger. That deletes
+  // the question this code used to answer, and with it two money bugs:
   //
-  // ⛔ AND `dirtyFields` IS NOT MAINTAINED UNLESS SOMETHING SUBSCRIBES TO IT. This comment
-  // previously claimed it "cannot fall out of step with the inputs". It can and it did:
-  // `formState` is a lazy Proxy and the map is only computed once read during render, so
-  // reading it at submit time yields `{}` on the first submit of a session and a correct
-  // map on the second. A hand edit of 90.00 was discarded with a 200 OK.
+  //   - a hand-rolled `seeded` ref that was null whenever a saved transaction was
+  //     reopened, so editing the amount resubmitted stale shares;
+  //   - `formState.dirtyFields`, which is a lazy Proxy and read `{}` on a session's first
+  //     submit — and once subscribed, read an emptied array as an edit, so picking a group
+  //     sent `splits: []` and the transaction billed nobody.
   //
-  // The caller MUST pass the value from a `useFormState` subscription, which
-  // `useTransactionForm` does. This function cannot verify that from here, which is why
-  // the subscription lives next to the only call site rather than being documented here.
-  const sharesEdited = !!dirty?.splits;
-  const grouped = v.split_enabled && !!v.split_group_id;
-
-  // Splits: an edit that turned splitting off must send [] to clear them.
+  // Three attempts to infer "did the owner edit this" produced two money bugs and one
+  // near-miss. Nothing is inferred now: the rows exist and they go.
   const splits = !v.split_enabled
     ? isEdit
       ? []
       : undefined
-    : grouped && !sharesEdited
-      ? undefined
-      : v.splits.map((s) => ({ person_id: s.person_id, amount: Number(s.amount) }));
+    : v.splits.map((s) => ({ person_id: s.person_id, amount: Number(s.amount) }));
 
   // The group label follows the same asymmetry as splits above, and for the same
   // reason: on CREATE an empty picker means "omit the field", but on EDIT it has to

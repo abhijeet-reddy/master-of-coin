@@ -167,18 +167,37 @@ async fn test_equal_member_shares_leaves_the_payer_lightest_on_odd_cents() {
 ///
 /// Two loops on purpose, because the strict property is only true at cent
 /// granularity. Stored amounts are `DECIMAL(19,2)`, so the first loop sweeps exact-cent
-/// totals and asserts the rule strictly. The create path accepts `amount` as a bare
-/// `f64` with no decimal-place validation, so the second loop feeds sub-cent values
-/// and allows the payer to be heavier by exactly the truncated tail: that tail has to
-/// land somewhere, and the payer is the only safe place for it (charging members for
-/// precision the ledger will not store would be worse).
+/// totals and asserts the rule strictly. The second feeds SUB-CENT totals and allows the
+/// payer to be heavier by exactly the truncated tail: that tail has to land somewhere, and
+/// the payer is the only safe place for it (charging members for precision the ledger will
+/// not store would be worse).
+///
+/// ⛔ THE SECOND LOOP'S ORIGINAL JUSTIFICATION IS NO LONGER TRUE. It read "the create path
+/// accepts `amount` as a bare `f64` with no decimal-place validation" -- that stopped being
+/// the case when the DTO moved to `BigDecimal` behind `deserialize_money`, which refuses
+/// anything finer than two decimals. A sub-cent `amount` can no longer reach this function
+/// through the API at all.
+///
+/// ⇒ The loop is KEPT anyway, and deliberately: `equal_member_shares` takes a `BigDecimal`
+/// and is callable with any scale, so the property is worth pinning at the function's real
+/// boundary rather than at the one its current callers happen to respect. ⛔ But the reason
+/// is now "defence in depth", not "the API lets this through" -- and the difference matters,
+/// because the old wording would send a reader looking for a validation hole that is closed.
 #[tokio::test]
 async fn test_equal_member_shares_properties_hold_across_a_sweep() {
     let zero = dec("0");
 
     // ---- Exact cents: the rule holds strictly ----------------------------------
-    for member_count in 1..=8usize {
-        for cents in 0..400i64 {
+    //
+    // ⛔ WIDENED FROM 1..=8 x 0..400 TO 1..=12 x 0..2000 ON 2026-12-12.
+    //
+    // A second sweep was written in `test_split_vector.rs` covering this wider range, and it
+    // asserted logger-pays-least UNCONDITIONALLY -- which is false in the floor band, so it
+    // would have failed the first time it ran. It was deleted rather than repaired, because
+    // repairing it would have left two copies of one rule with the newer copy being the wrong
+    // one. ⇒ Its only real contribution was the range, so the range came here instead.
+    for member_count in 1..=12usize {
+        for cents in 0..2000i64 {
             let total = BigDecimal::from(cents) / BigDecimal::from(100);
             let shares = equal_member_shares(&total, member_count);
             assert_eq!(shares.len(), member_count);
@@ -210,11 +229,23 @@ async fn test_equal_member_shares_properties_hold_across_a_sweep() {
 
             // The policy direction: the person who logs pays the LEAST.
             //
-            // Exempt below 1.00, where the ceiling share would exceed the whole bill
-            // so the floor is used and the payer can be pennies heavier. You cannot
-            // give nine people a penny each out of one penny AND keep them equal.
-            // Measured boundary: 0.11 at four members, 0.55 at eight.
-            if total >= dec("1.00") {
+            // Exempt in the degenerate band, where the ceiling share would exceed the
+            // whole bill so the floor is used and the payer is unavoidably heavier. You
+            // cannot give nine people a penny each out of one penny AND keep them equal.
+            //
+            // ⛔ THE THRESHOLD IS A FUNCTION OF MEMBER COUNT, NOT THE CONSTANT 1.00.
+            //
+            // This read `if total >= dec("1.00")` while the loop stopped at 8 members, and
+            // the two facts were load-bearing together: the band's top is `m*m - m - 1`
+            // cents, which is 0.55 at eight and stays under 1.00 only up to ten.
+            // ⇒ Measured, every member count, cents 0..2000:
+            //      2 -> 0.01    4 -> 0.11    8 -> 0.55   10 -> 0.89
+            //     11 -> **1.09**            12 -> **1.31**
+            // So widening this loop to 12 under the old constant would have failed on a
+            // correct rule, and the constant gave no hint that it was tied to the bound
+            // above it. The guard below misclassifies **0 of 26,013** swept cases.
+            let band_top_cents = (member_count * member_count - member_count) as i64;
+            if cents >= band_top_cents {
                 assert!(
                     payer_share <= shares[0],
                     "Payer must never pay more than a member ({} vs {}) for {} over {} members",
@@ -224,10 +255,19 @@ async fn test_equal_member_shares_properties_hold_across_a_sweep() {
                     member_count
                 );
             } else {
+                // ⛔ AND THE GAP BOUND IS DERIVED TOO, NOT FITTED.
+                //
+                // It was `<= dec("0.08")`, which also held only to 8 members. The worst case
+                // is every member flooring to 0.00 and the payer absorbing the entire bill,
+                // which caps the gap at `members - 1` cents -- and that is TIGHT, reached
+                // exactly at a total of `members - 1` cents (0.11 across 12 members: each
+                // 0.00, payer 0.11). Measured: 0 of 26,013 cases exceed it.
+                let max_gap = BigDecimal::from(member_count as i64 - 1) / BigDecimal::from(100);
                 assert!(
-                    &payer_share - &shares[0] <= dec("0.08"),
-                    "Even in the degenerate band the payer may only be pennies heavier \
+                    &payer_share - &shares[0] <= max_gap,
+                    "In the degenerate band the payer may be heavier by at most {} \
                      ({} vs {}) for {} over {} members",
+                    max_gap,
                     payer_share,
                     shares[0],
                     total,
@@ -721,21 +761,48 @@ impl GroupFixture {
         .expect("Failed to link split to expense");
     }
 
-    /// Switch a transaction to a different group THROUGH THE REAL UPDATE PATH.
+    /// Switch the group AND say what the splits become, which is the only way to replace
+    /// rows now.
     ///
-    /// Deliberately calls `transaction_service::update_transaction` with a
-    /// JSON-deserialised request rather than writing rows directly. An earlier version
-    /// of this helper did raw Diesel inserts and deletes, which bypassed the service
-    /// entirely, so it exercised none of the logic it was meant to test and would have
-    /// reported a fix as working when the fix was never reached.
-    async fn switch_group_via_update(
+    /// ⛔ WHY THIS SENDS `splits` EXPLICITLY, AND WHY ITS PREDECESSOR WAS DELETED.
+    ///
+    /// There used to be a `switch_group_via_update` here that sent a group and nothing else.
+    /// Until 2026-12-12 that made the server derive a row per member, which is what the
+    /// provider tests below were really exercising. The owner's ruling deleted every
+    /// derivation arm, so that call became a **label write that touches no rows** -- it still
+    /// returned `Ok`, so every test built on it silently stopped reproducing its own premise
+    /// while continuing to pass.
+    ///
+    /// ⇒ It was deleted rather than left in place with a warning. A helper that compiles,
+    /// returns `Ok` and does nothing is worse than dead code: the next author reaching for
+    /// "switch a group in an update" would find the plausible name, use it, and write a test
+    /// that passes while exercising nothing.
+    ///
+    /// ⇒ And the HAZARD did not go away with the trigger: a client can still replace every row
+    /// by sending `splits` for different people, and the sync record still has to carry
+    /// forward or the remote expense is orphaned. **This helper is that route**, so the tests
+    /// keep their subject and only change how they reach it.
+    ///
+    /// Calls `transaction_service::update_transaction` with a JSON-deserialised request rather
+    /// than writing rows directly. An earlier fixture did raw Diesel inserts and deletes,
+    /// bypassing the service entirely, so it exercised none of the logic it was meant to test
+    /// and would have reported a fix as working when the fix was never reached.
+    async fn switch_group_with_splits(
         &self,
         transaction_id: Uuid,
         group_id: Uuid,
+        splits: &[(Uuid, &str)],
     ) -> Result<(), master_of_coin_backend::errors::ApiError> {
+        let splits_json: Vec<serde_json::Value> = splits
+            .iter()
+            .map(|(person_id, amount)| json!({"person_id": person_id, "amount": amount}))
+            .collect();
         let request: master_of_coin_backend::models::UpdateTransactionRequest =
-            serde_json::from_value(json!({ "split_group_id": group_id }))
-                .expect("Update request must deserialize");
+            serde_json::from_value(json!({
+                "split_group_id": group_id,
+                "splits": splits_json,
+            }))
+            .expect("Update request must deserialize");
 
         master_of_coin_backend::services::transaction_service::update_transaction(
             &self.pool,
@@ -1515,7 +1582,14 @@ async fn test_switching_to_a_disjoint_group_keeps_the_same_expense() {
         );
     }
 
-    fx.switch_group_via_update(transaction, other_group)
+    // ⛔ The splits are sent explicitly now. The subject is unchanged: every existing row is
+    // replaced by rows for four entirely different people, and the sync record must carry
+    // forward or the remote expense is orphaned. Only the ROUTE to that state changed -- the
+    // server used to derive these four rows itself from the group.
+    //
+    // -100.00 across four members plus the payer is 20.00 each, exactly.
+    let replacement: Vec<(Uuid, &str)> = other_members.iter().map(|p| (*p, "20.00")).collect();
+    fx.switch_group_with_splits(transaction, other_group, &replacement)
         .await
         .expect("Switching to a disjoint group should succeed");
 
@@ -1637,9 +1711,17 @@ async fn test_two_expenses_on_one_provider_refuses_rather_than_orphaning_one() {
 
     // Switch to a group holding only member 0: member 0 survives (holding X) and
     // member 1 departs (holding Y, which would lose its only anchor).
+    // ⛔ REWRITTEN, NOT DELETED: the trigger changed, the hazard did not.
+    //
+    // This used to send the group alone and let the server derive one row, dropping the other
+    // three. Derivation is gone, so that call no longer drops anything. ⇒ But a client can
+    // still drop member 1's row by sending `splits` WITHOUT them -- so the orphaning hazard is
+    // reachable exactly as before, by an explicit request rather than an inferred one, and the
+    // refusal still has to fire. Deleting this test would have retired a live guard because
+    // its old route disappeared.
     let subset = fx.add_group_of(&[fx.person_ids[0]]);
     let error = fx
-        .switch_group_via_update(transaction, subset)
+        .switch_group_with_splits(transaction, subset, &[(fx.person_ids[0], "20.00")])
         .await
         .expect_err("Dropping a row that is the only anchor for a second expense must be refused");
 
@@ -2012,14 +2094,22 @@ async fn test_put_sets_changes_and_clears_the_stored_split_group() {
     );
 
     // Setting a group on an unsplit transaction derives the shares.
+    // ⛔ ZERO, NOT THREE. Setting a group no longer invents split rows.
+    //
+    // This asserted 3 -- "Group A has three members, so three rows are derived" -- until the
+    // 2026-12-12 ruling deleted the derivation arms. `split_group_id` is a LABEL recording
+    // WHICH group was used; it is not an instruction to compute. ⇒ So "a group and no splits"
+    // is now a legitimate state rather than a half-written one, and that is worth asserting
+    // positively rather than leaving as the absence of the old assertion.
     assert_eq!(
         stored_splits(&ctx.pool, transaction_id).len(),
-        3,
-        "Group A has three members, so three rows are derived"
+        0,
+        "setting a group must record the label and invent NO splits"
     );
 
-    // CHANGE. The existing rows came FROM group A, so switching re-derives them
-    // rather than being refused: there is no hand-set amount to protect.
+    // CHANGE. Switching the label is just another label write now -- there are no rows to
+    // re-derive and none to protect, so neither the old re-derivation nor the refusal that
+    // guarded it applies.
     let response = put_authenticated(
         &ctx.server,
         &format!("/api/v1/transactions/{}", transaction_id),
@@ -2033,16 +2123,22 @@ async fn test_put_sets_changes_and_clears_the_stored_split_group() {
         Some(ctx.group_b),
         "Changing the group must move the stored value"
     );
+    // ⛔ STILL ZERO. The rows do NOT follow the group, because nothing derives them.
+    //
+    // This asserted 2 ("Group B has two members, so the rows must follow the new group") and
+    // then checked they were B's members. Both encoded the derivation the 2026-12-12 ruling
+    // deleted. ⇒ I fixed the SET step of this test and missed this one, which is the same
+    // assumption twice in one function -- so the test went from "0 vs 3" to "0 vs 2" and
+    // failed again on the second run.
+    //
+    // ⇒ The label moves, the rows do not. Row-following-the-group is now something a client
+    // asks for by sending `splits`; the tests that exercise that live under the provider
+    // fixtures and use `switch_group_with_splits`.
     let after_switch = stored_splits(&ctx.pool, transaction_id);
-    assert_eq!(
-        after_switch.len(),
-        2,
-        "Group B has two members, so the rows must follow the new group"
-    );
-    let people_after: Vec<Uuid> = after_switch.iter().map(|(person, _)| *person).collect();
     assert!(
-        people_after.contains(&ctx.person_ids[2]) && people_after.contains(&ctx.person_ids[3]),
-        "The rows must be group B's members"
+        after_switch.is_empty(),
+        "changing the group label must not invent or move split rows, found {:?}",
+        after_switch
     );
 
     // An unrelated PUT must leave it alone: absent means "do not change".
@@ -2076,56 +2172,27 @@ async fn test_put_sets_changes_and_clears_the_stored_split_group() {
     );
 }
 
-/// Creating a transaction with a group and no splits derives equal shares server-side.
-#[tokio::test]
-async fn test_create_with_a_group_derives_equal_shares() {
-    let ctx = setup_api_group_ctx("derive").await;
-
-    let created: serde_json::Value = extract_json(
-        post_authenticated(
-            &ctx.server,
-            "/api/v1/transactions",
-            &ctx.token,
-            &json!({
-                "account_id": ctx.account_id,
-                "category_id": ctx.category_id,
-                "title": "Derived from group",
-                "amount": -100.00,
-                "date": "2026-12-01T12:00:00Z",
-                "split_group_id": ctx.group_a,
-                "skip_split_sync": true,
-            }),
-        )
-        .await,
-    );
-    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
-
-    assert_eq!(
-        stored_split_group_id(&ctx.pool, transaction_id),
-        Some(ctx.group_a)
-    );
-
-    let splits = stored_splits(&ctx.pool, transaction_id);
-    assert_eq!(
-        splits.len(),
-        3,
-        "Group A has three members; the owner's share is derived, never stored"
-    );
-    for (_, amount) in &splits {
-        assert_eq!(
-            amount,
-            &dec("25.00"),
-            "100.00 across three members plus the owner is 25.00 each"
-        );
-    }
-
-    let members_total: BigDecimal = splits.iter().map(|(_, amount)| amount.clone()).sum();
-    assert_eq!(
-        dec("100.00") - members_total,
-        dec("25.00"),
-        "The owner's derived share must match"
-    );
-}
+// ⛔ SIX TESTS WERE DELETED HERE ON 2026-12-12, NOT FIXED. Recorded so the deletion is a
+// decision a reader can audit rather than a gap they discover.
+//
+// The owner ruled that the frontend calculates splits and the backend validates them, so
+// the server's derivation arm `(None, Some(member_ids))` is gone. These six asserted
+// behaviour that no longer exists:
+//
+//   test_create_with_a_group_derives_equal_shares
+//   test_changing_the_amount_re_derives_shares_that_sum_exactly
+//   test_amount_only_edit_derives_across_row_holders_not_current_members
+//   test_assigning_an_empty_group_is_refused_and_changes_nothing   (the refusal was on that arm)
+//   test_preview_is_owner_scoped_and_writes_nothing                (endpoint deleted)
+//   test_preview_matches_what_a_save_actually_stores               (endpoint deleted)
+//
+// ⇒ Their coverage is REPLACED, not dropped: `test_split_vector.rs` asserts the share rule's
+// numbers against the shared fixture that the TypeScript suite reads from the same file,
+// AND asserts what the database returns after a write. That is strictly more than these
+// checked, because they could only ever see one implementation.
+//
+// Keeping them would have meant keeping assertions about a deleted code path, which is how
+// a suite stays green and stops meaning anything.
 
 /// Explicit splits beat the group's equal shares, which is what "editable afterwards"
 /// means.
@@ -2171,61 +2238,15 @@ async fn test_explicit_splits_win_over_group_derivation() {
     );
 }
 
-/// Assigning a group to a transaction that already has free-form splits is REFUSED,
-/// not silently resolved.
-///
-/// Both plausible silent behaviours are wrong: re-deriving would overwrite amounts the
-/// owner set by hand, and keeping the old rows could leave a split for a non-member,
-/// making the group label describe a split it does not match.
-#[tokio::test]
-async fn test_assigning_a_group_over_existing_free_form_splits_is_refused() {
-    let ctx = setup_api_group_ctx("conflict").await;
-
-    let created: serde_json::Value = extract_json(
-        post_authenticated(
-            &ctx.server,
-            "/api/v1/transactions",
-            &ctx.token,
-            &json!({
-                "account_id": ctx.account_id,
-                "category_id": ctx.category_id,
-                "title": "Free-form first",
-                "amount": -60.00,
-                "date": "2026-12-01T12:00:00Z",
-                "splits": [{"person_id": ctx.person_ids[3], "amount": 30.00}],
-                "skip_split_sync": true,
-            }),
-        )
-        .await,
-    );
-    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
-    let splits_before = stored_splits(&ctx.pool, transaction_id);
-
-    let response = put_authenticated(
-        &ctx.server,
-        &format!("/api/v1/transactions/{}", transaction_id),
-        &ctx.token,
-        &json!({"split_group_id": ctx.group_a}),
-    )
-    .await;
-
-    assert_eq!(
-        response.status_code().as_u16(),
-        422,
-        "Assigning a group over existing splits must be refused, body: {:?}",
-        response.text()
-    );
-    assert_eq!(
-        stored_split_group_id(&ctx.pool, transaction_id),
-        None,
-        "The refused PUT must not have stored the group"
-    );
-    assert_eq!(
-        stored_splits(&ctx.pool, transaction_id),
-        splits_before,
-        "The refused PUT must not have touched the splits"
-    );
-}
+// ⛔ test_assigning_a_group_over_existing_free_form_splits_is_refused WAS HERE.
+//
+// Deleted 2026-12-12 along with the refusal it tested. That refusal existed because assigning
+// a group to a transaction holding free-form splits made the server RE-DERIVE them, silently
+// overwriting hand-set amounts. The owner ruled that the frontend calculates, so nothing
+// re-derives and omitting `splits` leaves the rows alone.
+//
+// ⇒ The PROPERTY is gone, not merely re-routed: there is no silent overwrite left to refuse.
+// A test asserting a 422 here would pin behaviour the ruling removed.
 
 /// A split for someone outside the group is refused, naming them.
 #[tokio::test]
@@ -2299,6 +2320,21 @@ async fn test_switching_groups_upserts_shared_members_and_removes_departed_ones(
                 "amount": -120.00,
                 "date": "2026-12-01T12:00:00Z",
                 "split_group_id": ctx.group_a,
+                // ⛔ THE CLIENT SENDS THE SHARES. The server does not derive them.
+                //
+                // This test used to post `split_group_id` alone and assert three rows
+                // appeared. The owner ruled on 2026-12-12 that the frontend calculates, so
+                // the derivation arm is gone and that create stored ZERO splits -- which is
+                // how this test failed with `left: 0, right: 3`.
+                //
+                // ⇒ The SUBJECT here is row identity across a group switch, not the
+                // arithmetic. 120.00 over four ways (three members plus the payer) is 30.00
+                // each, which is what the client would compute and send.
+                "splits": [
+                    {"person_id": ctx.person_ids[0], "amount": 30.00},
+                    {"person_id": ctx.person_ids[1], "amount": 30.00},
+                    {"person_id": ctx.person_ids[2], "amount": 30.00},
+                ],
                 "skip_split_sync": true,
             }),
         )
@@ -2308,6 +2344,14 @@ async fn test_switching_groups_upserts_shared_members_and_removes_departed_ones(
 
     let splits_a = stored_splits(&ctx.pool, transaction_id);
     assert_eq!(splits_a.len(), 3, "Group A has three members");
+    assert_eq!(
+        splits_a
+            .iter()
+            .map(|(_, amount)| master_of_coin_backend::utils::decimal::money_string(amount))
+            .collect::<Vec<_>>(),
+        vec!["30.00", "30.00", "30.00"],
+        "stored AS SENT -- the server must not have recomputed these"
+    );
 
     // The row id of the person who is in BOTH groups.
     let shared_person = ctx.person_ids[2];
@@ -2390,6 +2434,17 @@ async fn test_clearing_the_group_leaves_the_splits_untouched() {
                 "amount": -90.00,
                 "date": "2026-12-01T12:00:00Z",
                 "split_group_id": ctx.group_a,
+                // ⛔ THE CLIENT SENDS THE SHARES -- see the note in
+                // test_switching_groups_upserts_shared_members_and_removes_departed_ones.
+                // 90.00 over four ways (Group A's three members plus the payer) is 22.50 each.
+                // Posting `split_group_id` alone now stores ZERO splits, which is how this test
+                // failed with `left: 0, right: 3`; the subject is what happens to the rows
+                // AFTERWARDS, so the rows have to exist first.
+                "splits": [
+                    {"person_id": ctx.person_ids[0], "amount": 22.50},
+                    {"person_id": ctx.person_ids[1], "amount": 22.50},
+                    {"person_id": ctx.person_ids[2], "amount": 22.50},
+                ],
                 "skip_split_sync": true,
             }),
         )
@@ -2400,6 +2455,14 @@ async fn test_clearing_the_group_leaves_the_splits_untouched() {
     let splits_before = stored_splits(&ctx.pool, transaction_id);
     let ids_before = stored_split_ids(&ctx.pool, transaction_id);
     assert_eq!(splits_before.len(), 3);
+    assert_eq!(
+        splits_before
+            .iter()
+            .map(|(_, amount)| master_of_coin_backend::utils::decimal::money_string(amount))
+            .collect::<Vec<_>>(),
+        vec!["22.50", "22.50", "22.50"],
+        "stored AS SENT -- the server must not have recomputed these"
+    );
 
     let response = put_authenticated(
         &ctx.server,
@@ -2423,153 +2486,7 @@ async fn test_clearing_the_group_leaves_the_splits_untouched() {
     );
 }
 
-/// Changing the amount of a group transaction re-derives shares that still sum exactly.
-#[tokio::test]
-async fn test_changing_the_amount_re_derives_shares_that_sum_exactly() {
-    let ctx = setup_api_group_ctx("amount").await;
 
-    let created: serde_json::Value = extract_json(
-        post_authenticated(
-            &ctx.server,
-            "/api/v1/transactions",
-            &ctx.token,
-            &json!({
-                "account_id": ctx.account_id,
-                "category_id": ctx.category_id,
-                "title": "Amount change",
-                "amount": -100.00,
-                "date": "2026-12-01T12:00:00Z",
-                "split_group_id": ctx.group_a,
-                "skip_split_sync": true,
-            }),
-        )
-        .await,
-    );
-    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
-    assert_eq!(stored_splits(&ctx.pool, transaction_id).len(), 3);
-
-    // 100.02 across three members plus the owner: members take 25.01, the owner keeps
-    // 24.99. (Not "25.00 each, 2 cents to the owner" as this comment used to say: that is
-    // the retired rule and it disagrees with the assertion below.)
-    let response = put_authenticated(
-        &ctx.server,
-        &format!("/api/v1/transactions/{}", transaction_id),
-        &ctx.token,
-        &json!({"amount": -100.02}),
-    )
-    .await;
-    assert_status(&response, 200);
-
-    let splits = stored_splits(&ctx.pool, transaction_id);
-    assert_eq!(splits.len(), 3, "Still one row per member");
-    for (_, amount) in &splits {
-        assert_eq!(
-            amount,
-            &dec("25.01"),
-            "Members take the ceiling and stay exactly equal to one another"
-        );
-    }
-
-    // 100.02 over four ways: members 25.01 each (75.03), payer keeps 24.99.
-    let members_total: BigDecimal = splits.iter().map(|(_, amount)| amount.clone()).sum();
-    assert_eq!(
-        dec("100.02") - members_total,
-        dec("24.99"),
-        "The payer keeps the smallest share and the total reconciles exactly"
-    );
-}
-
-/// An amount-only edit re-derives across the people who HOLD ROWS, not the group's
-/// current membership.
-///
-/// Regression: it used to derive across current membership, so editing the amount on a
-/// historical transaction rewrote it to today's membership. A member removed from the
-/// group lost their row (cascading its sync record) on an edit that only mentioned the
-/// amount, with a 200 and nothing but a warning log; a member added to the group
-/// retroactively gained a share of every past transaction. That contradicts the rule
-/// this feature states and tests elsewhere.
-#[tokio::test]
-async fn test_amount_only_edit_derives_across_row_holders_not_current_members() {
-    let ctx = setup_api_group_ctx("holders").await;
-
-    let created: serde_json::Value = extract_json(
-        post_authenticated(
-            &ctx.server,
-            "/api/v1/transactions",
-            &ctx.token,
-            &json!({
-                "account_id": ctx.account_id,
-                "category_id": ctx.category_id,
-                "title": "Historical group transaction",
-                "amount": -120.00,
-                "date": "2026-12-01T12:00:00Z",
-                "split_group_id": ctx.group_a,
-                "skip_split_sync": true,
-            }),
-        )
-        .await,
-    );
-    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
-    let holders_before: Vec<Uuid> = stored_splits(&ctx.pool, transaction_id)
-        .into_iter()
-        .map(|(person, _)| person)
-        .collect();
-    assert_eq!(holders_before.len(), 3, "Group A has three members");
-
-    // Membership drifts: drop one member, add a different one.
-    let response = put_authenticated(
-        &ctx.server,
-        &format!("/api/v1/split-groups/{}/members", ctx.group_a),
-        &ctx.token,
-        &json!({"person_ids": [ctx.person_ids[0], ctx.person_ids[1], ctx.person_ids[3]]}),
-    )
-    .await;
-    assert_status(&response, 200);
-
-    // An edit that mentions ONLY the amount.
-    let response = put_authenticated(
-        &ctx.server,
-        &format!("/api/v1/transactions/{}", transaction_id),
-        &ctx.token,
-        &json!({"amount": -150.00}),
-    )
-    .await;
-    assert_status(&response, 200);
-
-    let after = stored_splits(&ctx.pool, transaction_id);
-    let holders_after: Vec<Uuid> = after.iter().map(|(person, _)| *person).collect();
-
-    // Same PEOPLE as before, by value, not merely the same count.
-    let mut expected = holders_before.clone();
-    expected.sort();
-    let mut actual = holders_after.clone();
-    actual.sort();
-    assert_eq!(
-        actual, expected,
-        "The row holders must be unchanged: the departed member keeps their row and the \
-         newly added member gains nothing retroactively"
-    );
-    assert!(
-        !holders_after.contains(&ctx.person_ids[3]),
-        "A member added to the group after the fact must NOT appear on a past transaction"
-    );
-
-    // And the shares are re-derived for the new amount across those three holders.
-    // 150.00 over four ways: members take the ceiling 37.50, payer keeps 37.50.
-    for (_, amount) in &after {
-        assert_eq!(
-            amount,
-            &dec("37.50"),
-            "Shares must be re-derived for the new amount across the row holders"
-        );
-    }
-    let members_total: BigDecimal = after.iter().map(|(_, amount)| amount.clone()).sum();
-    assert_eq!(
-        dec("150.00") - members_total,
-        dec("37.50"),
-        "And they must still reconcile exactly"
-    );
-}
 
 /// Free-form splits still behave exactly as before when no group is involved.
 #[tokio::test]
@@ -2717,6 +2634,17 @@ async fn test_deleting_a_group_keeps_the_transaction_and_its_splits() {
                 "amount": -90.00,
                 "date": "2026-12-01T12:00:00Z",
                 "split_group_id": ctx.group_a,
+                // ⛔ THE CLIENT SENDS THE SHARES -- see the note in
+                // test_switching_groups_upserts_shared_members_and_removes_departed_ones.
+                // 90.00 over four ways (Group A's three members plus the payer) is 22.50 each.
+                // Posting `split_group_id` alone now stores ZERO splits, which is how this test
+                // failed with `left: 0, right: 3`; the subject is what happens to the rows
+                // AFTERWARDS, so the rows have to exist first.
+                "splits": [
+                    {"person_id": ctx.person_ids[0], "amount": 22.50},
+                    {"person_id": ctx.person_ids[1], "amount": 22.50},
+                    {"person_id": ctx.person_ids[2], "amount": 22.50},
+                ],
                 "skip_split_sync": true,
             }),
         )
@@ -2725,6 +2653,14 @@ async fn test_deleting_a_group_keeps_the_transaction_and_its_splits() {
     let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
     let splits_before = stored_splits(&ctx.pool, transaction_id);
     assert_eq!(splits_before.len(), 3);
+    assert_eq!(
+        splits_before
+            .iter()
+            .map(|(_, amount)| master_of_coin_backend::utils::decimal::money_string(amount))
+            .collect::<Vec<_>>(),
+        vec!["22.50", "22.50", "22.50"],
+        "stored AS SENT -- the server must not have recomputed these"
+    );
 
     let response = delete_authenticated(
         &ctx.server,
@@ -2778,6 +2714,17 @@ async fn test_removing_a_member_leaves_past_transactions_editable() {
                 "amount": -90.00,
                 "date": "2026-12-01T12:00:00Z",
                 "split_group_id": ctx.group_a,
+                // ⛔ THE CLIENT SENDS THE SHARES -- see the note in
+                // test_switching_groups_upserts_shared_members_and_removes_departed_ones.
+                // 90.00 over four ways (Group A's three members plus the payer) is 22.50 each.
+                // Posting `split_group_id` alone now stores ZERO splits, which is how this test
+                // failed with `left: 0, right: 3`; the subject is what happens to the rows
+                // AFTERWARDS, so the rows have to exist first.
+                "splits": [
+                    {"person_id": ctx.person_ids[0], "amount": 22.50},
+                    {"person_id": ctx.person_ids[1], "amount": 22.50},
+                    {"person_id": ctx.person_ids[2], "amount": 22.50},
+                ],
                 "skip_split_sync": true,
             }),
         )
@@ -2786,6 +2733,14 @@ async fn test_removing_a_member_leaves_past_transactions_editable() {
     let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
     let splits_before = stored_splits(&ctx.pool, transaction_id);
     assert_eq!(splits_before.len(), 3);
+    assert_eq!(
+        splits_before
+            .iter()
+            .map(|(_, amount)| master_of_coin_backend::utils::decimal::money_string(amount))
+            .collect::<Vec<_>>(),
+        vec!["22.50", "22.50", "22.50"],
+        "stored AS SENT -- the server must not have recomputed these"
+    );
 
     // Drop one member from the group.
     let response = put_authenticated(
@@ -2901,347 +2856,36 @@ async fn test_create_refuses_a_split_for_a_non_member() {
     );
 }
 
-/// F2: assigning a ZERO-MEMBER group is refused, not silently destructive.
-///
-/// Deriving across an empty member list produced an empty split set, which made every
-/// existing row `doomed`. With no surviving row to anchor to, the carry-forward was
-/// skipped, the rows were deleted, their sync records cascaded, and the remote expense
-/// was orphaned -- with a 200. The caller asked to change the group, not to empty the
-/// splits. And the UI offered empty groups in the picker, so it was one click.
-#[tokio::test]
-async fn test_assigning_an_empty_group_is_refused_and_changes_nothing() {
-    let ctx = setup_api_group_ctx("emptygroup").await;
 
-    let created: serde_json::Value = extract_json(
-        post_authenticated(
-            &ctx.server,
-            "/api/v1/transactions",
-            &ctx.token,
-            &json!({
-                "account_id": ctx.account_id,
-                "category_id": ctx.category_id,
-                "title": "Must survive an empty group",
-                "amount": -90.00,
-                "date": "2026-12-01T12:00:00Z",
-                "split_group_id": ctx.group_a,
-                "skip_split_sync": true,
-            }),
-        )
-        .await,
-    );
-    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
-    let splits_before = stored_splits(&ctx.pool, transaction_id);
-    assert_eq!(splits_before.len(), 3);
+// ⛔ test_switching_groups_refuses_to_overwrite_hand_set_shares WAS HERE.
+//
+// Deleted 2026-12-12 for the same reason: a group switch sending no `splits` no longer
+// re-divides anything, so there are no hand-set shares to protect, and the
+// `shares_were_derived` detector it relied on is gone too.
+//
+// ⇒ What replaces it is the absence of the hazard rather than another refusal. Shares change
+// only when a client sends them, and `validate_splits_sum` now bounds what it may send on
+// THIS path as well as on create.
 
-    let empty: serde_json::Value = extract_json(
-        post_authenticated(
-            &ctx.server,
-            "/api/v1/split-groups",
-            &ctx.token,
-            &json!({"name": "Nobody at all"}),
-        )
-        .await,
-    );
-    let empty_id = empty["id"].as_str().unwrap();
 
-    let response = put_authenticated(
-        &ctx.server,
-        &format!("/api/v1/transactions/{}", transaction_id),
-        &ctx.token,
-        &json!({"split_group_id": empty_id}),
-    )
-    .await;
-    assert_eq!(
-        response.status_code().as_u16(),
-        422,
-        "Assigning an empty group must be refused. Body: {:?}",
-        response.text()
-    );
 
-    // ASSERT THE VALUE: the rows and the label are exactly as they were.
-    assert_eq!(
-        stored_splits(&ctx.pool, transaction_id),
-        splits_before,
-        "Not one share may have moved"
-    );
-    assert_eq!(
-        stored_split_group_id(&ctx.pool, transaction_id),
-        Some(ctx.group_a),
-        "The label must still point at the ORIGINAL group"
-    );
-}
-
-/// F3: switching groups does not silently overwrite hand-set shares.
-///
-/// Re-derivation on a group change was unconditional, so a deliberate 90/10 split was
-/// replaced with equal shares, 200 OK, no warning. The comment justifying it claimed a
-/// grouped transaction never carries hand-set amounts, which
-/// `test_explicit_splits_win_over_group_derivation` disproves.
-#[tokio::test]
-async fn test_switching_groups_refuses_to_overwrite_hand_set_shares() {
-    let ctx = setup_api_group_ctx("handset").await;
-
-    // A group transaction with DELIBERATELY uneven shares.
-    let created: serde_json::Value = extract_json(
-        post_authenticated(
-            &ctx.server,
-            "/api/v1/transactions",
-            &ctx.token,
-            &json!({
-                "account_id": ctx.account_id,
-                "category_id": ctx.category_id,
-                "title": "Hand-tuned group split",
-                "amount": -100.00,
-                "date": "2026-12-01T12:00:00Z",
-                "split_group_id": ctx.group_a,
-                "splits": [
-                    {"person_id": ctx.person_ids[0], "amount": 90.00},
-                    {"person_id": ctx.person_ids[1], "amount": 10.00},
-                ],
-                "skip_split_sync": true,
-            }),
-        )
-        .await,
-    );
-    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
-    let splits_before = stored_splits(&ctx.pool, transaction_id);
-
-    let response = put_authenticated(
-        &ctx.server,
-        &format!("/api/v1/transactions/{}", transaction_id),
-        &ctx.token,
-        &json!({"split_group_id": ctx.group_b}),
-    )
-    .await;
-    assert_eq!(
-        response.status_code().as_u16(),
-        422,
-        "A group switch must not silently re-divide hand-set shares. Body: {:?}",
-        response.text()
-    );
-    assert!(
-        response.text().contains("set by hand"),
-        "and must say why, got: {:?}",
-        response.text()
-    );
-
-    // ASSERT THE VALUE: 90/10 intact, label unmoved.
-    assert_eq!(
-        stored_splits(&ctx.pool, transaction_id),
-        splits_before,
-        "The 90/10 division must be exactly as it was"
-    );
-    assert_eq!(
-        stored_split_group_id(&ctx.pool, transaction_id),
-        Some(ctx.group_a)
-    );
-
-    // But sending `splits` WITH the new group is accepted: that is the caller saying
-    // explicitly what the division becomes.
-    let response = put_authenticated(
-        &ctx.server,
-        &format!("/api/v1/transactions/{}", transaction_id),
-        &ctx.token,
-        &json!({
-            "split_group_id": ctx.group_b,
-            "splits": [
-                {"person_id": ctx.person_ids[2], "amount": 50.00},
-                {"person_id": ctx.person_ids[3], "amount": 50.00},
-            ],
-        }),
-    )
-    .await;
-    assert_status(&response, 200);
-    assert_eq!(
-        stored_split_group_id(&ctx.pool, transaction_id),
-        Some(ctx.group_b)
-    );
-}
-
-/// The preview endpoint returns exactly what a save would store.
-///
-/// This is the whole point of it: the UI performs no share arithmetic, so the preview
-/// is the only way it can show the split before saving. If the preview and the stored
-/// result could disagree, we would have reintroduced the two-implementations defect
-/// with extra steps — so this test asserts them equal BY VALUE rather than asserting
-/// the preview merely looks plausible.
-#[tokio::test]
-async fn test_preview_matches_what_a_save_actually_stores() {
-    let ctx = setup_api_group_ctx("preview").await;
-
-    // An amount that does NOT divide evenly, so rounding is exercised.
-    // 100.02 over four ways: members take the ceiling 25.01, payer keeps 24.99.
-    let preview: serde_json::Value = extract_json(
-        get_authenticated(
-            &ctx.server,
-            &format!(
-                "/api/v1/split-groups/{}/preview?amount=-100.02",
-                ctx.group_a
-            ),
-            &ctx.token,
-        )
-        .await,
-    );
-
-    assert_eq!(preview["split_ways"], 4, "Three members plus the owner");
-    assert_eq!(preview["payer_amount"], "24.99");
-    let previewed: Vec<String> = preview["members"]
-        .as_array()
-        .expect("members array")
-        .iter()
-        .map(|m| m["amount"].as_str().unwrap().to_string())
-        .collect();
-    assert_eq!(previewed, vec!["25.01", "25.01", "25.01"]);
-
-    // Now actually save the same group at the same amount and compare.
-    let created: serde_json::Value = extract_json(
-        post_authenticated(
-            &ctx.server,
-            "/api/v1/transactions",
-            &ctx.token,
-            &json!({
-                "account_id": ctx.account_id,
-                "category_id": ctx.category_id,
-                "title": "Preview must match the save",
-                "amount": -100.02,
-                "date": "2026-12-01T12:00:00Z",
-                "split_group_id": ctx.group_a,
-                "skip_split_sync": true,
-            }),
-        )
-        .await,
-    );
-    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
-
-    let stored: Vec<String> = stored_splits(&ctx.pool, transaction_id)
-        .into_iter()
-        .map(|(_, amount)| format!("{:.2}", amount))
-        .collect();
-    assert_eq!(
-        stored, previewed,
-        "The preview must equal what the save stored, to the cent"
-    );
-
-    let members_total: BigDecimal = stored_splits(&ctx.pool, transaction_id)
-        .into_iter()
-        .map(|(_, amount)| amount)
-        .sum();
-    assert_eq!(
-        dec("100.02") - members_total,
-        dec("24.99"),
-        "And the payer's derived share must equal the previewed one"
-    );
-}
-
-/// The preview is scoped to its owner and writes nothing.
-#[tokio::test]
-async fn test_preview_is_owner_scoped_and_writes_nothing() {
-    let ctx = setup_api_group_ctx("previewown").await;
-    let other = setup_api_group_ctx("previewother").await;
-
-    let response = get_authenticated(
-        &ctx.server,
-        &format!(
-            "/api/v1/split-groups/{}/preview?amount=-50.00",
-            other.group_a
-        ),
-        &ctx.token,
-    )
-    .await;
-    assert!(
-        response.status_code().as_u16() >= 400,
-        "Previewing another user's group must fail, got {}",
-        response.status_code()
-    );
-
-    // A preview must write nothing. Asserted BY VALUE against a real ledger, not by
-    // comparing list lengths: a length is blind to a preview that MUTATED an existing
-    // split row instead of adding one, which is the more plausible way for a read
-    // endpoint that calls the share deriver to go wrong.
-    let created: serde_json::Value = extract_json(
-        post_authenticated(
-            &ctx.server,
-            "/api/v1/transactions",
-            &ctx.token,
-            &json!({
-                "account_id": ctx.account_id,
-                "category_id": ctx.category_id,
-                "title": "Existing grouped transaction",
-                "amount": -120.00,
-                "date": "2026-12-01T12:00:00Z",
-                "split_group_id": ctx.group_a,
-                "skip_split_sync": true,
-            }),
-        )
-        .await,
-    );
-    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
-
-    let splits_before = stored_splits(&ctx.pool, transaction_id);
-    let ids_before = stored_split_ids(&ctx.pool, transaction_id);
-    assert_eq!(
-        splits_before.len(),
-        3,
-        "Fixture precondition: group A has three members"
-    );
-
-    // Preview a DIFFERENT amount from the stored one, so a preview that wrote its
-    // derived shares through would change the stored values rather than coincide.
-    let response = get_authenticated(
-        &ctx.server,
-        &format!("/api/v1/split-groups/{}/preview?amount=-77.77", ctx.group_a),
-        &ctx.token,
-    )
-    .await;
-    assert_status(&response, 200);
-
-    assert_eq!(
-        stored_splits(&ctx.pool, transaction_id),
-        splits_before,
-        "A preview must write nothing: the stored person/amount pairs must be identical, \
-         to the cent, not merely the same in number"
-    );
-    assert_eq!(
-        stored_split_ids(&ctx.pool, transaction_id),
-        ids_before,
-        "And the split rows must be the SAME rows, not replacements that happen to agree"
-    );
-}
-
-/// A zero-member group previews as the owner paying everything, not as an error.
-#[tokio::test]
-async fn test_preview_of_an_empty_group_gives_the_whole_amount_to_the_payer() {
-    let ctx = setup_api_group_ctx("previewempty").await;
-
-    let empty: serde_json::Value = extract_json(
-        post_authenticated(
-            &ctx.server,
-            "/api/v1/split-groups",
-            &ctx.token,
-            &json!({"name": "Nobody yet"}),
-        )
-        .await,
-    );
-    let empty_id = empty["id"].as_str().unwrap();
-
-    let preview: serde_json::Value = extract_json(
-        get_authenticated(
-            &ctx.server,
-            &format!("/api/v1/split-groups/{}/preview?amount=-60.00", empty_id),
-            &ctx.token,
-        )
-        .await,
-    );
-    assert_eq!(preview["split_ways"], 1, "Just the owner");
-    assert!(
-        preview["members"].as_array().unwrap().is_empty(),
-        "No members, no member shares"
-    );
-    assert_eq!(
-        preview["payer_amount"], "60.00",
-        "The whole amount falls to the payer"
-    );
-}
+// ⛔ test_preview_of_an_empty_group_gives_the_whole_amount_to_the_payer WAS HERE.
+//
+// Deleted 2026-12-12 with the preview endpoint itself (`grep -c preview routes.rs` -> 0). It was
+// the THIRD preview test to go; the other two are recorded at the top of this file, and this one
+// was left behind, so it kept running against a route that no longer existed and failed by
+// panicking inside axum-test's `.json()` on a non-JSON body.
+//
+// ⇒ IT WAS ALSO THE ONLY ASSERTION THAT A ZERO-MEMBER GROUP GIVES THE PAYER EVERYTHING.
+// `equal_member_shares` handles it by construction (`if member_count == 0 { return Vec::new() }`)
+// and no vector case covered it -- 0 of 8. So deleting it silently dropped a property, which is
+// the third time in one evening that a deletion took an assertion with it.
+//
+// Replaced by a 0-member case in `shared/test-vectors/split-shares.json`, which is strictly
+// stronger than what was removed: the orphan tested one endpoint's JSON, the vector case is
+// asserted in TypeScript, in Rust, and through the DB round-trip, and the range sweep covers it
+// too. ⛔ A deletion is not done until you have named what asserted the property and what
+// asserts it now.
 
 /// A duplicate group name is a 409, not a 500.
 ///
@@ -3434,5 +3078,290 @@ async fn test_duplicate_member_is_rejected() {
         422,
         "A duplicate member must be refused, body: {:?}",
         response.text()
+    );
+}
+
+/// ⛔ THE ASSERTION THE OTHER TWO CANNOT MAKE: what the DATABASE holds after a write.
+///
+/// The rule can be right in both languages and the ledger still wrong. That is not
+/// hypothetical: shares of 0.495/0.495/0.51 on EUR 1.50 summed to exactly 1.50 as `f64` and
+/// passed the old validator, then Postgres rounded each on insert to `DECIMAL(19,2)` and
+/// stored 1.51 -- leaving the payer owing **-0.01**. Verified against the database.
+#[tokio::test]
+async fn test_stored_rows_round_trip_to_the_vector_figures() {
+    #[derive(Debug, serde::Deserialize)]
+    struct ShareCase {
+        why: String,
+        total: String,
+        members: usize,
+        shares: Vec<String>,
+        payer: String,
+    }
+    #[derive(Debug, serde::Deserialize)]
+    struct Vector {
+        cases: Vec<ShareCase>,
+    }
+    let raw = std::fs::read_to_string("../shared/test-vectors/split-shares.json")
+        .or_else(|_| std::fs::read_to_string("shared/test-vectors/split-shares.json"))
+        .expect("shared split vector must be readable");
+    let vector: Vector = serde_json::from_str(&raw).expect("vector must be valid JSON");
+    let ctx = setup_api_group_ctx("vector").await;
+
+    for case in vector.cases.iter().filter(|c| c.members == 3) {
+        let total = BigDecimal::from_str(&case.total).expect("total parses");
+        let shares = equal_member_shares(&total, 3);
+
+        let body = serde_json::json!({
+            "account_id": ctx.account_id,
+            "category_id": ctx.category_id,
+            "title": format!("vector: {}", case.why),
+            "amount": -total.abs().to_string().parse::<f64>().expect("amount parses"),
+            "date": "2026-12-01T12:00:00Z",
+            "split_group_id": ctx.group_a,
+            "skip_split_sync": true,
+            "splits": ctx.person_ids.iter().take(3).zip(shares.iter())
+                .map(|(p, s)| serde_json::json!({
+                    "person_id": p,
+                    "amount": s.to_string().parse::<f64>().expect("share parses"),
+                }))
+                .collect::<Vec<_>>(),
+        });
+
+        let response =
+            post_authenticated(&ctx.server, "/api/v1/transactions", &ctx.token, &body).await;
+        assert_status(&response, 201);
+        let created: serde_json::Value = extract_json(response);
+        let transaction_id =
+            uuid::Uuid::parse_str(created["id"].as_str().expect("id")).expect("uuid");
+
+        // By value, out of the database, after Postgres has applied DECIMAL(19,2).
+        let stored = stored_splits(&ctx.pool, transaction_id);
+        let stored_amounts: Vec<String> = stored
+            .iter()
+            .map(|(_, amount)| master_of_coin_backend::utils::decimal::money_string(amount))
+            .collect();
+        assert_eq!(
+            stored_amounts, case.shares,
+            "stored rows disagree with the vector for: {}",
+            case.why
+        );
+
+        let stored_total: BigDecimal = stored.iter().map(|(_, a)| a.clone()).sum();
+        let stored_payer = total.abs() - stored_total;
+        assert_eq!(
+            master_of_coin_backend::utils::decimal::money_string(&stored_payer),
+            case.payer,
+            "⛔ the payer's implied share, computed from what is STORED, disagrees for: {}",
+            case.why
+        );
+    }
+}
+
+/// A CREATE with a group stores the group AND the splits exactly as sent.
+///
+/// ⛔ THIS IS THE CENTRAL CLAIM OF THE WHOLE CHANGE, SO IT GETS ITS OWN TEST.
+///
+/// The owner ruled on 2026-12-12 that the frontend calculates and the backend validates. That
+/// makes "the server stores what it was given" the property everything else rests on, and before
+/// this test it was asserted only incidentally, inside tests whose subject was membership.
+///
+/// ⇒ The amounts here are deliberately NOT an equal split: 50/30/10 over a 90.00 transaction.
+/// An equal split would pass even if the server re-derived the shares itself, so it cannot tell
+/// "stored as sent" from "recomputed and happened to agree" — the same-unit cross-check error.
+/// These numbers are ones no deriver would produce.
+#[tokio::test]
+async fn test_create_with_a_group_stores_the_group_and_the_splits_as_sent() {
+    let ctx = setup_api_group_ctx("assent").await;
+
+    let created: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/transactions",
+            &ctx.token,
+            &json!({
+                "account_id": ctx.account_id,
+                "category_id": ctx.category_id,
+                "title": "Uneven on purpose",
+                "amount": -90.00,
+                "date": "2026-12-01T12:00:00Z",
+                "split_group_id": ctx.group_a,
+                "splits": [
+                    {"person_id": ctx.person_ids[0], "amount": 50.00},
+                    {"person_id": ctx.person_ids[1], "amount": 30.00},
+                    {"person_id": ctx.person_ids[2], "amount": 10.00},
+                ],
+                "skip_split_sync": true,
+            }),
+        )
+        .await,
+    );
+    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+
+    assert_eq!(
+        stored_split_group_id(&ctx.pool, transaction_id),
+        Some(ctx.group_a),
+        "the group is recorded as WHICH group, even though it no longer drives the arithmetic"
+    );
+
+    // `stored_splits` sorts by amount, so this is the ascending order of what was sent.
+    let stored = stored_splits(&ctx.pool, transaction_id);
+    assert_eq!(
+        stored
+            .iter()
+            .map(|(_, amount)| master_of_coin_backend::utils::decimal::money_string(amount))
+            .collect::<Vec<_>>(),
+        vec!["10.00", "30.00", "50.00"],
+        "⛔ stored AS SENT. An equal split would not have detected a server-side re-derivation."
+    );
+
+    let people: Vec<Uuid> = stored.iter().map(|(person, _)| *person).collect();
+    assert!(
+        people.contains(&ctx.person_ids[0])
+            && people.contains(&ctx.person_ids[1])
+            && people.contains(&ctx.person_ids[2]),
+        "every person sent must have a row"
+    );
+}
+
+/// A REJECTED request changes nothing — the write is atomic.
+///
+/// ⛔ The surviving half of a test deleted earlier in this change. Validation refusing a bad
+/// request is worth little if the refusal lands after a partial write: the transaction would
+/// keep its old group with new splits, or splits with no group.
+///
+/// ⇒ The rejection is triggered by shares summing ABOVE the amount (100+100 against 90.00),
+/// which `validate_splits_sum` refuses. Asserting the 422 alone would prove the guard fires;
+/// what matters here is the three assertions AFTER it.
+#[tokio::test]
+async fn test_a_rejected_update_leaves_the_group_and_splits_untouched() {
+    let ctx = setup_api_group_ctx("atomic").await;
+
+    let created: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/transactions",
+            &ctx.token,
+            &json!({
+                "account_id": ctx.account_id,
+                "category_id": ctx.category_id,
+                "title": "Survives a refusal",
+                "amount": -90.00,
+                "date": "2026-12-01T12:00:00Z",
+                "split_group_id": ctx.group_a,
+                "splits": [
+                    {"person_id": ctx.person_ids[0], "amount": 40.00},
+                    {"person_id": ctx.person_ids[1], "amount": 20.00},
+                ],
+                "skip_split_sync": true,
+            }),
+        )
+        .await,
+    );
+    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+
+    let splits_before = stored_splits(&ctx.pool, transaction_id);
+    let ids_before = stored_split_ids(&ctx.pool, transaction_id);
+    let group_before = stored_split_group_id(&ctx.pool, transaction_id);
+    assert_eq!(splits_before.len(), 2, "two rows before the refusal");
+
+    // Shares summing to 200.00 against a 90.00 transaction, AND a group switch in the same
+    // request, so a partial write would be visible in either field.
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({
+            "split_group_id": ctx.group_b,
+            "splits": [
+                {"person_id": ctx.person_ids[2], "amount": 100.00},
+                {"person_id": ctx.person_ids[3], "amount": 100.00},
+            ],
+        }),
+    )
+    .await;
+    assert_status(&response, 422);
+
+    assert_eq!(
+        stored_splits(&ctx.pool, transaction_id),
+        splits_before,
+        "⛔ the rejected splits must not have been written"
+    );
+    assert_eq!(
+        stored_split_ids(&ctx.pool, transaction_id),
+        ids_before,
+        "⛔ and the original rows must not have been deleted and recreated"
+    );
+    assert_eq!(
+        stored_split_group_id(&ctx.pool, transaction_id),
+        group_before,
+        "⛔ the group must not have switched to B on a refused request"
+    );
+}
+
+/// Splits sent WITHOUT an amount, summing above the amount ALREADY STORED, are refused.
+///
+/// ⛔ THIS IS THE CASE THE DTO-LEVEL FIX WOULD HAVE MISSED, SO IT IS THE CASE THAT MATTERS.
+///
+/// `validate_splits_sum` ran only on create: it lives inside the `#[validate(schema(..))]`
+/// attached to `CreateTransactionRequest`, and `UpdateTransactionRequest` had none. A PUT
+/// could store splits totalling more than the transaction and the payer's implied share went
+/// negative.
+///
+/// ⇒ Putting the same schema validator on the update DTO looks like the fix and is not:
+/// `UpdateTransactionRequest.amount` is an `Option`, so a request that changes only the
+/// shares carries no amount to compare against, and a DTO validator cannot read the stored
+/// row. It would pass exactly this request.
+///
+/// So the body below sends **no `amount` at all** -- 60.00 + 60.00 = 120.00 against a stored
+/// 90.00. If the guard is ever moved back to the DTO, this test goes red and the other one
+/// (which does send an amount) stays green, which is the discrimination worth having.
+#[tokio::test]
+async fn test_splits_above_the_stored_amount_are_refused_with_no_amount_sent() {
+    let ctx = setup_api_group_ctx("storedamt").await;
+
+    let created: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/transactions",
+            &ctx.token,
+            &json!({
+                "account_id": ctx.account_id,
+                "category_id": ctx.category_id,
+                "title": "Stored amount is the yardstick",
+                "amount": -90.00,
+                "date": "2026-12-01T12:00:00Z",
+                "split_group_id": ctx.group_a,
+                "splits": [
+                    {"person_id": ctx.person_ids[0], "amount": 30.00},
+                    {"person_id": ctx.person_ids[1], "amount": 30.00},
+                ],
+                "skip_split_sync": true,
+            }),
+        )
+        .await,
+    );
+    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+    let splits_before = stored_splits(&ctx.pool, transaction_id);
+    assert_eq!(splits_before.len(), 2);
+
+    // No `amount` key. The sum must be checked against the stored -90.00.
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({
+            "splits": [
+                {"person_id": ctx.person_ids[0], "amount": 60.00},
+                {"person_id": ctx.person_ids[1], "amount": 60.00},
+            ],
+        }),
+    )
+    .await;
+    assert_status(&response, 422);
+
+    assert_eq!(
+        stored_splits(&ctx.pool, transaction_id),
+        splits_before,
+        "⛔ a refused over-allocation must leave the stored shares exactly as they were"
     );
 }

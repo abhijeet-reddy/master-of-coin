@@ -3,7 +3,6 @@ import { keys } from '@/api/keys';
 import {
   getProviderGroups,
   getSplitGroup,
-  getSplitGroupPreview,
   getSplitGroups,
 } from '@/api/splitGroups';
 import { getPeople } from '@/api/people';
@@ -45,31 +44,14 @@ export const useProviderGroups = (providerId: string | null) =>
     retry: false,
   });
 
-/**
- * Server-derived shares for a group at a given amount, for DISPLAY only.
- *
- * Disabled until there is both a group and a non-zero amount, so picking a group before
- * typing an amount costs nothing. Keyed on (group, amount) so React Query caches each
- * amount rather than refetching as the user retypes the same figure.
- */
-export const useSplitGroupPreview = (groupId: string | null, amount: number) =>
-  useQuery({
-    queryKey: keys.splitGroups.preview(groupId ?? 'none', amount),
-    queryFn: () => getSplitGroupPreview(groupId as string, amount),
-    enabled: !!groupId && amount > 0,
-    // ⛔ NOT cached. The previous `staleTime: 5 * MINUTE` was keyed on (group, amount)
-    // only, so it could not see a MEMBERSHIP change — and `adjustShares` copies the
-    // previewed rows straight into the submitted splits, which makes a stale member list
-    // into stored money.
-    //
-    // In-app edits were already covered: `refresh()` invalidates `['split-groups']`,
-    // which is a prefix of this key, and `invalidateQueries` is prefix-matching. The
-    // residual was a membership change on ANOTHER surface — a second tab, or an agent
-    // writing through the API — then Adjust shares within five minutes. Narrow, and the
-    // consequence is a wrong person billed or a 422 on create.
-    //
-    // A membership version in the key would also work and is strictly more code. This
-    // endpoint is a read with no side effects over three cheap queries, so the cache was
-    // buying very little against that.
-    staleTime: 0,
-  });
+// ⛔ useSplitGroupPreview WAS HERE, and so was the endpoint it called.
+//
+// The preview route was deleted from the backend by the 2026-12-12 ruling (the frontend
+// calculates now, so there is nothing to ask the server for). This hook, its client function,
+// its two response types and its query key all survived the endpoint -- a complete dead chain
+// that would have 404ed had anything called it. Nothing did: it was never used by a component
+// and never re-exported from the feature's public surface.
+//
+// ⇒ Its doc still asserted "all calculation happens on the backend and the client only
+// displays it", which is the 7 Dec ruling, superseded on 12 Dec. Shares are computed in
+// `features/transactions/lib/ledger.ts` and displayed from the form's own rows.

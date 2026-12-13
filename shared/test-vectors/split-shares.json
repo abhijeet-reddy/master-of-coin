@@ -1,0 +1,192 @@
+{
+  "_comment": [
+    "SHARED TEST VECTOR for the equal-group-share rule. Read by BOTH suites.",
+    "The rule is implemented twice by decision (owner, 2026-12-12: the frontend",
+    "calculates, the backend validates), so this file is the only thing pinning the two",
+    "implementations to the same numbers. Do not edit one side's expectations alone.",
+    "members = people other than the payer. The payer has NO stored row: their share is",
+    "the remainder and is asserted here as `payer` so a negative one cannot slip through."
+  ],
+  "cases": [
+    {
+      "why": "clean division, nothing to round",
+      "total": "100.00",
+      "members": 3,
+      "shares": [
+        "25.00",
+        "25.00",
+        "25.00"
+      ],
+      "payer": "25.00"
+    },
+    {
+      "why": "members take the ceiling, payer keeps the least",
+      "total": "100.01",
+      "members": 3,
+      "shares": [
+        "25.01",
+        "25.01",
+        "25.01"
+      ],
+      "payer": "24.98"
+    },
+    {
+      "why": "the figure in the decision file",
+      "total": "100.02",
+      "members": 3,
+      "shares": [
+        "25.01",
+        "25.01",
+        "25.01"
+      ],
+      "payer": "24.99"
+    },
+    {
+      "why": "4 members split five ways",
+      "total": "100.03",
+      "members": 4,
+      "shares": [
+        "20.01",
+        "20.01",
+        "20.01",
+        "20.01"
+      ],
+      "payer": "19.99"
+    },
+    {
+      "why": "the ceiling guard: a bare ceil would give the payer -0.07",
+      "total": "0.01",
+      "members": 8,
+      "shares": [
+        "0.00",
+        "0.00",
+        "0.00",
+        "0.00",
+        "0.00",
+        "0.00",
+        "0.00",
+        "0.00"
+      ],
+      "payer": "0.01"
+    },
+    {
+      "why": "single member, odd cent",
+      "total": "0.03",
+      "members": 1,
+      "shares": [
+        "0.02"
+      ],
+      "payer": "0.01"
+    },
+    {
+      "why": "two members, remainder 1",
+      "total": "0.04",
+      "members": 2,
+      "shares": [
+        "0.02",
+        "0.02"
+      ],
+      "payer": "0.00"
+    },
+    {
+      "why": "the guard binds here: a bare ceiling would give 0.07 each and the payer -0.01",
+      "total": "0.55",
+      "members": 8,
+      "shares": [
+        "0.06",
+        "0.06",
+        "0.06",
+        "0.06",
+        "0.06",
+        "0.06",
+        "0.06",
+        "0.06"
+      ],
+      "payer": "0.07"
+    },
+    {
+      "why": "ZERO members: the payer takes the whole amount. This replaces test_preview_of_an_empty_group_gives_the_whole_amount_to_the_payer, deleted with the preview endpoint on 2026-12-12 -- it was the ONLY assertion of this property. Asserted here in TS, in Rust, and through the DB round-trip.",
+      "total": "10.00",
+      "members": 0,
+      "shares": [],
+      "payer": "10.00"
+    }
+  ],
+  "validation_cases": [
+    {
+      "why": "zero-payer: the whole amount allocated to others is LEGAL",
+      "total": "0.15",
+      "splits": [
+        "0.05",
+        "0.05",
+        "0.05"
+      ],
+      "accept": true
+    },
+    {
+      "why": "f64 false rejection: sums to 0.15000000000000002 as floats",
+      "total": "0.15",
+      "splits": [
+        "0.05",
+        "0.05",
+        "0.05"
+      ],
+      "accept": true
+    },
+    {
+      "why": "f64 false rejection at 3 x 0.10",
+      "total": "0.30",
+      "splits": [
+        "0.10",
+        "0.10",
+        "0.10"
+      ],
+      "accept": true
+    },
+    {
+      "why": "f64 false rejection at 9 x 0.90",
+      "total": "8.10",
+      "splits": [
+        "0.90",
+        "0.90",
+        "0.90",
+        "0.90",
+        "0.90",
+        "0.90",
+        "0.90",
+        "0.90",
+        "0.90"
+      ],
+      "accept": true
+    },
+    {
+      "why": "sub-cent false ACCEPTANCE: raw sums to 1.50, stored sums to 1.51, payer -0.01",
+      "total": "1.50",
+      "splits": [
+        "0.495",
+        "0.495",
+        "0.51"
+      ],
+      "accept": false
+    },
+    {
+      "why": "over-allocation is rejected",
+      "total": "1.00",
+      "splits": [
+        "0.60",
+        "0.60"
+      ],
+      "accept": false
+    },
+    {
+      "why": "negative amounts are the majority case (740 of 1055 rows)",
+      "total": "-100.02",
+      "splits": [
+        "25.01",
+        "25.01",
+        "25.01"
+      ],
+      "accept": true
+    }
+  ]
+}

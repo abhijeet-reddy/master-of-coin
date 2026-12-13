@@ -1,7 +1,6 @@
 use bigdecimal::BigDecimal;
 use chrono::{DateTime, Duration, Utc};
 use std::collections::{HashMap, HashSet};
-use std::str::FromStr;
 use uuid::Uuid;
 use validator::Validate;
 
@@ -120,6 +119,19 @@ async fn resolve_group_members(
 ///
 /// `total` is treated as a magnitude: the sign is applied by the caller according to
 /// transaction direction.
+///
+/// ⛔ PRODUCTION DOES NOT CALL THIS. IT IS THE ORACLE, AND THAT IS DELIBERATE.
+///
+/// After the 2026-12-12 ruling the frontend calculates every share, so both derivation arms
+/// were deleted and this function has **zero call sites in `src/`**. It is kept because it is
+/// the independent implementation that `shared/test-vectors/split-shares.json` pins the
+/// TypeScript rule against. Delete it and the frontend's money arithmetic is checked only by
+/// its own fixture -- and a fixture asserts what its author believed, which is how a negative
+/// payer share got recorded as an expected value once already.
+///
+/// ⇒ No comment-guard is needed to keep it alive: **14 call sites in `backend/tests/` make
+/// its removal a compile error**, not a silent deletion. This note is the explanation; the
+/// build is the protection.
 pub fn equal_member_shares(total: &BigDecimal, member_count: usize) -> Vec<BigDecimal> {
     if member_count == 0 {
         return Vec::new();
@@ -181,11 +193,10 @@ pub async fn create_transaction(
         ApiError::Validation(e.to_string())
     })?;
 
-    // Convert amount to BigDecimal
-    let amount = BigDecimal::from_str(&request.amount.to_string()).map_err(|e| {
-        tracing::error!("Failed to convert amount: {}", e);
-        ApiError::Validation("Invalid amount".to_string())
-    })?;
+    // ⛔ Already a `BigDecimal`. This used to be `from_str(&request.amount.to_string())`,
+    // left over from when the DTO held an `f64` -- a round-trip through a string that cannot
+    // fail, with an error arm that could never be reached.
+    let amount = request.amount.clone();
 
     // Verify account ownership
     let account = repositories::account::find_by_id(pool, request.account_id).await?;
@@ -245,7 +256,12 @@ pub async fn create_transaction(
     //
     // Explicit `splits` always win, which is what keeps a group split EDITABLE: the
     // group decides who is in and seeds the amounts, it does not override what the
-    // caller asked for. Only when `splits` is omitted does the group derive them.
+    // caller asked for.
+    //
+    // ⛔ AND WHEN `splits` IS OMITTED, NOTHING IS DERIVED -- on this path or on update.
+    // This comment used to end "Only when `splits` is omitted does the group derive them",
+    // which stayed true-looking for hours after the arm it described was deleted. The group
+    // records WHICH group was used; it is not an instruction to compute.
     let split_pairs: Option<Vec<(Uuid, BigDecimal)>> = match (request.splits, &group_member_ids) {
         (Some(split_inputs), _) => {
             // The update path rejects duplicates; create did not, so a POST could store
@@ -263,23 +279,31 @@ pub async fn create_transaction(
 
             let mut pairs = Vec::with_capacity(split_inputs.len());
             for split_input in split_inputs {
-                let split_amount =
-                    BigDecimal::from_str(&split_input.amount.to_string()).map_err(|e| {
-                        tracing::error!("Failed to convert split amount: {}", e);
-                        ApiError::Validation("Invalid split amount".to_string())
-                    })?;
+                // Already a `BigDecimal`; see the note on the amount above.
+                let split_amount = split_input.amount;
                 pairs.push((split_input.person_id, split_amount));
             }
             Some(pairs)
         }
-        (None, Some(member_ids)) => {
-            // Equal shares by the group's size PLUS the owner. A zero-member group
-            // yields no rows rather than an error: the label is still meaningful and
-            // the owner may be about to add members.
-            let shares = equal_member_shares(&amount, member_ids.len());
-            Some(member_ids.iter().copied().zip(shares).collect())
-        }
-        (None, None) => None,
+        // ⛔ THE DERIVATION ARM IS DELETED. The owner ruled on 2026-12-12 that the
+        // FRONTEND calculates splits and the backend takes numbers and validates them.
+        //
+        // There was a `(None, Some(member_ids))` arm here that derived equal shares from
+        // the group's membership. It is gone, and so are two money bugs that lived in the
+        // machinery for deciding WHETHER to derive:
+        //
+        //   - a dirty-map signal that read `[]` as "edited", so picking a group sent
+        //     `splits: []` and the transaction billed nobody;
+        //   - the same signal reading "Adjust shares" as an edit, so a later amount change
+        //     resubmitted stale shares and the payer absorbed the difference.
+        //
+        // Neither was fixed. Both ceased to exist, because there is no longer a question
+        // to answer: the client always sends `splits`.
+        //
+        // `split_group_id` is still stored. It records WHICH GROUP this was, which is what
+        // the picker and the provider mapping need. It is no longer an instruction to
+        // compute anything.
+        (None, _) => None,
     };
 
     // Every person named must belong to the caller. Checked up front so a foreign
@@ -312,7 +336,15 @@ pub async fn create_transaction(
                 let name = repositories::person::find_by_id(pool, *person_id)
                     .await
                     .map(|person| person.name)
-                    .unwrap_or_else(|_| person_id.to_string());
+                    .unwrap_or_else(|_| {
+                        // ⛔ NEVER PUT THE UUID IN THE MESSAGE. The owner cannot act on
+                        // "a1b2c3d4-...", and it is the kind of detail that ends up pasted
+                        // into a screenshot. The id goes to the log, where it is useful.
+                        tracing::warn!(
+                            "split names person {person_id}, whose record could not be read"
+                        );
+                        "someone no longer in your people list".to_string()
+                    });
                 strangers.push(name);
             }
         }
@@ -637,8 +669,6 @@ pub async fn update_transaction(
         Some(incoming) => incoming,
         None => result.transaction.split_group_id,
     };
-    let group_changed =
-        request.split_group_id.is_some() && effective_group != result.transaction.split_group_id;
 
     // Verify ownership and read membership for whatever group we end up with. A bad
     // or foreign group id must fail before the update, not after.
@@ -650,33 +680,6 @@ pub async fn update_transaction(
     let existing_split_rows =
         repositories::transaction::list_splits_for_transaction(pool, transaction_id).await?;
 
-    // Assigning a group to a transaction that already has FREE-FORM splits, without
-    // saying what the splits should become, is refused rather than resolved.
-    //
-    // Both plausible resolutions are wrong: silently re-deriving would overwrite
-    // amounts the owner set by hand, and silently keeping the old rows could leave a
-    // split for someone who is not in the group, making the group label a lie. So the
-    // caller is told to be explicit. The UI always sends `splits` on edit, so this
-    // only ever surfaces to a direct API caller.
-    //
-    // The `split_group_id.is_none()` condition is what scopes this to free-form
-    // splits. Without it, switching from group A to group B would be refused too,
-    // even though those rows were themselves derived FROM group A and re-deriving
-    // them is exactly the right answer. There is no hand-set amount to protect when
-    // the transaction already belonged to a group.
-    if group_changed
-        && effective_group.is_some()
-        && request.splits.is_none()
-        && !existing_split_rows.is_empty()
-        && result.transaction.split_group_id.is_none()
-    {
-        return Err(ApiError::Validation(
-            "Transaction already has splits. Send `splits` explicitly (or an empty \
-             list) when assigning a split group, so existing shares are not \
-             overwritten silently."
-                .to_string(),
-        ));
-    }
 
     // A split for someone outside the group would make the group label describe a
     // split it does not match. Refuse, naming the people, rather than storing it.
@@ -708,7 +711,15 @@ pub async fn update_transaction(
                 let name = repositories::person::find_by_id(pool, *person_id)
                     .await
                     .map(|p| p.name)
-                    .unwrap_or_else(|_| person_id.to_string());
+                    .unwrap_or_else(|_| {
+                        // ⛔ NEVER PUT THE UUID IN THE MESSAGE. The owner cannot act on
+                        // "a1b2c3d4-...", and it is the kind of detail that ends up pasted
+                        // into a screenshot. The id goes to the log, where it is useful.
+                        tracing::warn!(
+                            "split names person {person_id}, whose record could not be read"
+                        );
+                        "someone no longer in your people list".to_string()
+                    });
                 names.push(name);
             }
             return Err(ApiError::Validation(format!(
@@ -719,15 +730,51 @@ pub async fn update_transaction(
         }
     }
 
+    // ⛔ THE SUM GUARD ON THE UPDATE PATH. IT WAS ABSENT HERE ENTIRELY.
+    //
+    // `validate_splits_sum` ran only inside `validate_transaction_request`, which is a
+    // `#[validate(schema(..))]` on `CreateTransactionRequest` and on nothing else. So a PUT
+    // could store splits totalling MORE than the transaction amount, and the payer's implied
+    // share -- the remainder, never a stored row -- went NEGATIVE. Reachable through the edit
+    // path for as long as the feature has existed.
+    //
+    // Found by `test_a_rejected_update_leaves_the_group_and_splits_untouched`, which was
+    // written to check that a refusal rolls back and instead discovered there was no refusal.
+    //
+    // ⛔ AND IT CANNOT LIVE ON THE DTO. The obvious fix -- put the same
+    // `#[validate(schema(..))]` on `UpdateTransactionRequest` -- half-closes it in a way that
+    // reads as closed. `UpdateTransactionRequest.amount` is `Option<BigDecimal>`, so when a
+    // PUT sends `splits` and no `amount` the sum must be compared against the amount ALREADY
+    // STORED, which a DTO validator cannot see. It would check only the requests that happen
+    // to carry an amount and wave through the commonest edit there is: shares changed, amount
+    // untouched.
+    //
+    // ⇒ Hence the EFFECTIVE amount, here, where the stored row is in hand. And the SAME
+    // function the create path calls, not a second comparison -- two copies of one rule is
+    // how the validator and the store stopped agreeing in the first place. It covers the
+    // 2dp scale check too, for both the splits and the amount.
+    if let Some(split_inputs) = &request.splits {
+        let effective_amount = request
+            .amount
+            .as_ref()
+            .unwrap_or(&result.transaction.amount);
+        let split_amounts: Vec<BigDecimal> = split_inputs
+            .iter()
+            .map(|input| input.amount.clone())
+            .collect();
+        crate::models::transaction_split::validate_splits_sum(&split_amounts, effective_amount)
+            .map_err(|e| {
+                ApiError::Validation(
+                    e.message
+                        .map(|m| m.to_string())
+                        .unwrap_or_else(|| "Invalid splits".to_string()),
+                )
+            })?;
+    }
+
     // Convert amount if provided
-    let amount = if let Some(amt) = request.amount {
-        Some(BigDecimal::from_str(&amt.to_string()).map_err(|e| {
-            tracing::error!("Failed to convert amount: {}", e);
-            ApiError::Validation("Invalid amount".to_string())
-        })?)
-    } else {
-        None
-    };
+    // Already an `Option<BigDecimal>`; see the note in `create_transaction`.
+    let amount = request.amount.clone();
 
     // ---- Everything that MUTATES happens inside ONE database transaction --------
     //
@@ -755,8 +802,6 @@ pub async fn update_transaction(
 
     let request_splits = request.splits;
     let members_for_closure = effective_members.clone();
-    let previous_amount = result.transaction.amount.clone();
-    let previous_group = result.transaction.split_group_id;
 
     let (updated, splits) = repositories::in_transaction(
         pool,
@@ -775,27 +820,6 @@ pub async fn update_transaction(
             let existing_split_rows =
                 repositories::transaction::list_splits_for_transaction_conn(conn, transaction_id)?;
 
-            let group_changed = previous_group != updated.split_group_id;
-            let amount_changed = updated.amount != previous_amount;
-
-            // Were the existing rows produced by derivation, or set by hand?
-            //
-            // Compare each row against the per-head share derivation WOULD have
-            // produced for the OLD amount across the people who actually hold rows.
-            // Every derived share is equal, so one comparison per row is sufficient.
-            //
-            // The previous version also tested `existing_split_rows.len() ==
-            // expected.len()`, which could never fail: `equal_member_shares(_, n)`
-            // returns exactly n shares, so that clause compared n to n. A guard that
-            // cannot fail is the same class of defect as a test that cannot fail.
-            let shares_were_derived =
-                match equal_member_shares(&previous_amount, existing_split_rows.len()).first() {
-                    Some(per_head) => existing_split_rows
-                        .iter()
-                        .all(|row| &row.amount.abs() == per_head),
-                    // No rows at all: there is nothing that was derived.
-                    None => false,
-                };
 
             let split_pairs: Option<Vec<(Uuid, BigDecimal)>> = match request_splits {
                 Some(split_inputs) => {
@@ -809,77 +833,33 @@ pub async fn update_transaction(
                     }
                     let mut pairs = Vec::with_capacity(split_inputs.len());
                     for input in split_inputs {
-                        let split_amount = BigDecimal::from_str(&input.amount.to_string())
-                            .map_err(|_| {
-                                ApiError::Validation("Invalid split amount".to_string())
-                            })?;
+                        let split_amount = input.amount;
                         pairs.push((input.person_id, split_amount));
                     }
                     Some(pairs)
                 }
-                None => match &members_for_closure {
-                    // A GROUP CHANGE derives across the NEW members: that is what
-                    // changing the group means.
-                    //
-                    // ⛔ F2: refuse a group with NO members instead of deriving an empty
-                    // set. An empty derivation made every existing row `doomed`, and
-                    // with no surviving row to anchor to, the carry-forward was skipped
-                    // and the rows were deleted -- cascading their sync records and
-                    // orphaning the remote expense, with a 200. The caller asked to
-                    // change the group, not to empty the splits.
-                    //
-                    // ⛔ F3: refuse when the existing shares were HAND-SET. Re-deriving
-                    // was unconditional here, so switching groups silently replaced a
-                    // 90/10 split with equal shares. The comment that used to justify
-                    // this claimed there was never a hand-set amount to protect on a
-                    // grouped transaction, which `test_explicit_splits_win_over_group_derivation`
-                    // disproves. Refusing names the conflict instead of resolving it
-                    // one way in silence.
-                    Some(members) if group_changed => {
-                        if members.is_empty() && !existing_split_rows.is_empty() {
-                            return Err(ApiError::Validation(
-                                "That split group has no members, so assigning it would \
-                                 remove every split on this transaction. Add members to \
-                                 the group, or clear the split group and the splits \
-                                 explicitly."
-                                    .to_string(),
-                            ));
-                        }
-                        if !existing_split_rows.is_empty() && !shares_were_derived {
-                            return Err(ApiError::Validation(
-                                "This transaction's shares were set by hand, so changing \
-                                 the group would overwrite them. Send `splits` explicitly \
-                                 with the new group if you want them re-divided."
-                                    .to_string(),
-                            ));
-                        }
-                        let shares = equal_member_shares(&updated.amount, members.len());
-                        Some(members.iter().copied().zip(shares).collect())
-                    }
-                    // An AMOUNT-ONLY change derives across THE PEOPLE WHO ALREADY HOLD
-                    // ROWS, not the group's current membership.
-                    //
-                    // Deriving across current membership meant that editing the amount
-                    // on a historical transaction silently rewrote it to today's
-                    // membership: a member removed from the group lost their row, and a
-                    // member added to the group retroactively gained a share of every
-                    // past transaction on its next amount edit. That contradicts the
-                    // rule this feature states and tests elsewhere, that editing
-                    // membership leaves already-synced transactions alone.
-                    //
-                    // Identical to the old behaviour whenever the rows and the
-                    // membership agree, which is the normal case; it only differs once
-                    // they have drifted, and then it preserves history.
-                    Some(_) if amount_changed && shares_were_derived => {
-                        let holders: Vec<Uuid> = existing_split_rows
-                            .iter()
-                            .map(|row| row.person_id)
-                            .collect();
-                        let shares = equal_member_shares(&updated.amount, holders.len());
-                        Some(holders.into_iter().zip(shares).collect())
-                    }
-                    _ => None,
-                },
+                // ⛔ THE UPDATE PATH NO LONGER DERIVES EITHER. Omitting `splits` means
+                // "leave the split rows alone", full stop.
+                //
+                // Two arms used to live here and both called `equal_member_shares`: one
+                // re-divided across the new members on a group change, one re-divided across
+                // the current row holders on an amount change. The owner ruled on 2026-12-12
+                // that the FRONTEND calculates and the backend takes numbers, and the create
+                // path was changed to match -- leaving the backend dividing money on update
+                // only. ⛔ That was WORSE than either consistent answer: the UI always sends
+                // `splits`, so the arms were dead for the UI and live for direct API callers,
+                // which is two behaviours chosen by who is calling.
+                //
+                // ⇒ CONSEQUENCE, CHOSEN RATHER THAN DISCOVERED: a PUT that changes the amount
+                // without sending `splits` leaves the old member shares in place, so they stop
+                // being an equal split and the payer absorbs the difference. Any client that
+                // changes an amount on a split transaction must send the new splits. That is
+                // the same bargain as "a client that computes an amount must round before
+                // sending it" -- the arithmetic belongs to whoever knows the intent.
+                //
+                // Validation still bounds the damage: sum <= total and the 2dp scale check
+                // apply to whatever is sent, and the payer's share stays the remainder.
+                None => None,
             };
 
             // A split for someone outside the group would make the group label describe
@@ -898,7 +878,15 @@ pub async fn update_transaction(
                     if !member_set.contains(person_id) && !grandfathered.contains(person_id) {
                         let name = repositories::person::find_by_id_conn(conn, *person_id)
                             .map(|person| person.name)
-                            .unwrap_or_else(|_| person_id.to_string());
+                            .unwrap_or_else(|_| {
+                        // ⛔ NEVER PUT THE UUID IN THE MESSAGE. The owner cannot act on
+                        // "a1b2c3d4-...", and it is the kind of detail that ends up pasted
+                        // into a screenshot. The id goes to the log, where it is useful.
+                        tracing::warn!(
+                            "split names person {person_id}, whose record could not be read"
+                        );
+                        "someone no longer in your people list".to_string()
+                    });
                         strangers.push(name);
                     }
                 }
@@ -1480,10 +1468,7 @@ pub async fn bulk_create_transactions(
     let new_transactions: Vec<NewTransaction> = requests
         .iter()
         .map(|request| {
-            let amount = BigDecimal::from_str(&request.amount.to_string()).map_err(|e| {
-                tracing::error!("Failed to convert amount: {}", e);
-                ApiError::Validation("Invalid amount".to_string())
-            })?;
+            let amount = request.amount.clone();
 
             Ok(NewTransaction {
                 user_id,

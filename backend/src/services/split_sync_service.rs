@@ -337,7 +337,18 @@ impl SplitSyncService {
             let name = repositories::person::find_by_id(&self.pool, row.person_id)
                 .await
                 .map(|person| person.name)
-                .unwrap_or_else(|_| row.person_id.to_string());
+                .unwrap_or_else(|_| {
+                    // ⛔ NEVER PUT THE UUID IN THE MESSAGE. These names are joined into the
+                    // 422 bodies below, so a missing person record used to put a bare
+                    // `a1b2c3d4-...` in front of the owner. Same wording as the three sites in
+                    // `transaction_service`, deliberately: four copies of one decision that
+                    // disagree are worse than four that agree.
+                    tracing::warn!(
+                        "split names person {}, whose record could not be read",
+                        row.person_id
+                    );
+                    "someone no longer in your people list".to_string()
+                });
             match repositories::person_split_config::find_by_person_id(&self.pool, row.person_id)
                 .await?
             {

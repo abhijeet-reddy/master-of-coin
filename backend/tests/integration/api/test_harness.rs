@@ -19,11 +19,19 @@ use crate::common::{create_test_server, get_test_db_pool, test_pool_builds};
 /// so re-running until green was always available and always wrong.
 ///
 /// ⛔ ITS BOUNDARY, so nobody reads more into a green than it carries: this pins THE
-/// HELPER, not the tree. It proves `get_test_db_pool` is memoised and that
-/// `create_test_db_pool` delegates to it. It does NOT and CANNOT see a brand new
-/// `Pool::builder()` written somewhere else in the tests: that would construct a 489th
-/// pool and leave this test green. The guard is against the regression we actually had
-/// (the helper reverting to per-call construction), not against a third copy appearing.
+/// HELPER, not the tree. It proves exactly one thing -- that `get_test_db_pool` is
+/// memoised.
+///
+/// It does NOT and CANNOT see a brand new `Pool::builder()` written somewhere else in the
+/// tests: that would construct another pool and leave this green.
+///
+/// ⛔ AND IT USED TO CLAIM MORE THAN THAT. The doc said it also proved
+/// `create_test_db_pool` delegated to this helper. It could not: the build counter is
+/// incremented inside `get_test_db_pool`, so a wrapper reverted to building its own pool
+/// would never have touched it and every assertion here would have stayed green. ⇒ That
+/// wrapper is now deleted and `create_test_server` calls the shared helper directly, which
+/// is why this doc no longer mentions it. A claim a test cannot support is worse than a
+/// missing test, because it stops anyone writing the real one.
 #[tokio::test]
 async fn test_the_suite_builds_exactly_one_connection_pool() {
     // Ask several times, including the path the 426 server call sites take.
@@ -44,7 +52,11 @@ async fn test_the_suite_builds_exactly_one_connection_pool() {
     // cannot raise it. Asserting the capacity by value is what distinguishes "memoised"
     // from "three identical pools", which a build count alone would not catch if the
     // counter were ever incremented in the wrong place.
-    assert_eq!(first.max_size(), 64, "max_size is the shared pool's");
+    // ⛔ NO LITERAL HERE. `64` is a tuning value: asserting it makes this test fail on a
+    // deliberate capacity change, which trains whoever makes that change to edit the
+    // assertion rather than read it. What matters is that the three handles report the SAME
+    // capacity, because a shared pool's capacity is fixed and three separate pools would not
+    // have to agree.
     assert_eq!(second.max_size(), first.max_size());
     assert_eq!(third.max_size(), first.max_size());
 

@@ -48,8 +48,19 @@ pub async fn create_test_server() -> TestServer {
     // Load test configuration
     let config = create_test_config();
 
-    // Create database connection pool
-    let db_pool = create_test_db_pool();
+    // ⛔ THE SHARED POOL, DIRECTLY. There is no local wrapper to revert.
+    //
+    // This used to call a one-line `create_test_db_pool()` that delegated to
+    // `super::get_test_db_pool()`. The delegation was the whole fix for 426 of the 488
+    // per-run pool constructions -- and `api::test_harness` claimed to prove it while being
+    // structurally unable to: the build counter lives inside `get_test_db_pool`, so a wrapper
+    // reverted to building its own pool would not have moved it and every assertion would
+    // have stayed green.
+    //
+    // ⇒ Deleting the wrapper is cheaper than asserting it. A function whose only failure mode
+    // is "someone stops it delegating" should not exist when the call it delegates to is this
+    // short.
+    let db_pool = super::get_test_db_pool();
 
     // Use mock exchange rate provider — no real API calls in tests
     let exchange_provider: Arc<dyn ExchangeRateProvider> =
@@ -109,17 +120,6 @@ fn create_test_config() -> Config {
 ///
 /// The process-wide test database pool.
 ///
-/// ⛔ This used to be a SECOND COPY of the six lines in `common::get_test_db_pool`,
-/// documented as "matches test_server's pool config" at the other end. The duplication was
-/// therefore known and written down, and still produced a defect: 426 of the 488 per-run
-/// pool constructions came from here, and raising the size at the other copy would not
-/// have touched this one. A comment asserting that two copies agree is not a mechanism
-/// keeping them in agreement.
-///
-/// It delegates now. Keep it delegating.
-fn create_test_db_pool() -> master_of_coin_backend::DbPool {
-    super::get_test_db_pool()
-}
 
 /// Helper to get the base URL for a test server.
 ///

@@ -78,7 +78,6 @@ pub use investment_provider::ConnectInvestmentProviderRequest;
 pub use person::{CreatePersonRequest, UpdatePersonRequest};
 pub use person_split_config::SetPersonSplitConfigRequest;
 pub use portfolio_sync::PortfolioSyncRequest;
-pub use split_group::SplitGroupPreviewQuery;
 pub use split_group::{
     CreateSplitGroupRequest, SetSplitGroupMembersRequest, UpdateSplitGroupRequest,
 };
@@ -107,7 +106,7 @@ pub use portfolio_sync::{
 };
 pub use split_group::{
     ProviderGroupMemberResponse, ProviderGroupResponse, SplitGroupConfigInfo,
-    SplitGroupMemberResponse, SplitGroupPreviewMember, SplitGroupPreviewResponse,
+    SplitGroupMemberResponse,
     SplitGroupResponse,
 };
 pub use split_group_config::SplitGroupConfigResponse;

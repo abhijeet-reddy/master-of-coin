@@ -9,9 +9,11 @@
  * is the only thing holding the two implementations to the same numbers — change the
  * expectations in the fixture, or in neither place.
  *
- * ⇒ This half asserts what the TS rule returns. The Rust half asserts the same figures AND
- * what the database gives back after a write, which is the assertion neither language-level
- * test can make: the rule can be right in both and the ledger still wrong.
+ * ⇒ This half asserts what the TS rule returns; `test_split_vector.rs` asserts the same
+ * figures in Rust. ⛔ NEITHER touches the database -- that claim was corrected on three
+ * surfaces and survived here. The DB round-trip is a separate test in
+ * `test_split_groups.rs` (`test_the_stored_rows_match_the_shared_vector`), which is where
+ * the fixtures live.
  */
 
 import { readFileSync } from 'node:fs';

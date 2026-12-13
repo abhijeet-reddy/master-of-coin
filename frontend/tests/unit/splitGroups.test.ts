@@ -209,6 +209,51 @@ describe('txFormSchema: an amount too small to split', () => {
     }
   });
 
+  it('⛔ accepts a large two-decimal amount: 131072.02 was REFUSED by the first fix', () => {
+    // ⛔ THE REGRESSION GUARD FOR A FIX THAT WAS ITSELF A MONEY BUG.
+    //
+    // `atMostCents` first used an ABSOLUTE 1e-9 tolerance on `Number(v) * 100`. Above ~1.3e5
+    // one ulp of that product exceeds the tolerance, so ordinary 2dp amounts were refused:
+    // `131072.02 * 100` is `13107201.999999998`. Measured 1,174,405 false rejections over
+    // 0.01..200,000.00 -- and the original sweep that cleared it only went to 200.00.
+    //
+    // ⇒ So this test pins the FIRST failing value by name, not a round number near it. A
+    // sweep that stops short is how the bug got in; a test on 100.00 would not have caught it.
+    //
+    // ⛔ AND IT IS A BAND, NOT A THRESHOLD - WHICH IS WHY A TUNED TOLERANCE IS NOT A FIX.
+    // Measured over 0.01..200,000.00:
+    //
+    //        0 - 131,072.00    0.00% refused
+    //  131,072 - 167,772      32.00% refused     <- the band
+    //  167,772 - 200,000       0.00% refused
+    //
+    // The band starts at 2^17 and ends at 2^24 cents (167,772.16). ⇒ So three honest sweeps
+    // produced 0%, 0% and 9.19% because each sampled a different side of a discontinuity, and
+    // **a rate quoted across it describes no actual input**.
+    //
+    // ⛔ The consequence for whoever edits this next: a float tolerance re-tuned until
+    // 131072.02 passes can still fail at 160000.xx, and the value a future author tests is
+    // the one in this test. The string check has no scale and no tolerance, so there is
+    // nothing to tune - keep it that way rather than making it "cleaner".
+    const big = {
+      ...baseForm,
+      amount: '131072.02',
+      split_enabled: true,
+      splits: [{ person_id: 'p1', amount: '65536.01' }],
+    };
+    expect(txFormSchema.safeParse(big).success).toBe(true);
+  });
+
+  it('still refuses three decimals at every scale', () => {
+    // The other direction, at both ends, so the string check cannot be relaxed into
+    // accepting sub-cent input for large values.
+    for (const amount of ['0.126', '33.334', '131072.025']) {
+      const bad = { ...baseForm, amount, split_enabled: false, splits: [] };
+      const result = txFormSchema.safeParse(bad);
+      expect(result.success).toBe(false);
+    }
+  });
+
   it('accepts the same split one cent above the band', () => {
     // 3 cents across 3 members: each takes 0.01, the payer keeps 0.00. The boundary is
     // `cents < members`, so 3 is the first acceptable total here -- asserted so the guard

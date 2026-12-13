@@ -195,7 +195,9 @@ export function SplitFields({ currency }: { currency: string }) {
       {pickedGroup && (pickedGroup.members?.length ?? 0) === 0 ? (
         <FormAlert>
           {pickedGroup.name} has no members yet, so there is nobody to split with. The
-          shares below were left as they were. Add people to the group first.
+          shares below were left as they were, and saving with this group will be refused
+          until the people in the split are members of it. Add people to the group, or pick
+          a different one.
         </FormAlert>
       ) : null}
       {pickedGroup && wouldBlockSync(pickedGroup) ? (

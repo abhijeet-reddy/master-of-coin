@@ -176,8 +176,12 @@ fn validate_transaction_request(
     // stored as -33.33. The sum check is vacuous on an empty slice by design (nothing to
     // sum); the AMOUNT check is not, and it lives in the same function.
     //
-    // ⇒ Exact decimals, normalised to 2dp at the DTO boundary, so what is validated here is
-    // what gets stored.
+    // ⇒ Exact decimals. ⛔ NOT "normalised to 2dp at the DTO boundary" -- that is what this
+    // comment used to say, and if it were true the scale check below would be dead code.
+    // `deserialize_money` is EXACT: a typed `25.01` arrives as `25.01` and a computed
+    // `33.333333333333336` arrives with all its digits. The 2dp rule is enforced by
+    // `validate_splits_sum`, not by the deserialiser, which is why it has to run on every
+    // path including this one.
     let split_amounts: Vec<BigDecimal> = req
         .splits
         .as_ref()

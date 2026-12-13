@@ -3400,9 +3400,15 @@ async fn test_splits_above_the_stored_amount_are_refused_with_no_amount_sent() {
 /// inside the boundary. That rule existed before this guard was written and the guard shipped
 /// without obeying it.
 ///
-/// ⛔ AND THIS IS THE ONLY TEST THAT TOUCHES THE `.abs()`. The stored rows are NEGATIVE and
-/// the comparison is against `|amount|`; a sign slip would refuse everything and read exactly
-/// like a guard that works. A refusal-only suite cannot distinguish the two.
+/// ⛔ AND IT DOES NOT TOUCH THE `.abs()`, WHICH IS WHAT THIS DOC USED TO CLAIM.
+///
+/// It said "the stored rows are NEGATIVE". They are positive here: `is_income = amount > 0`
+/// is false for an expense, so `signed_split_amount = split_amount.abs()` stores **+30.00**.
+/// ⇒ So `row.amount.abs()` in the guard is a NO-OP on every expense, and deleting it would
+/// leave this suite green. It is load-bearing only for INCOME, where rows are stored
+/// negative -- and that case is covered by
+/// `test_an_income_amount_only_update_below_the_split_total_is_refused` below, which exists
+/// because a reviewer noticed this doc was describing the wrong sign.
 #[tokio::test]
 async fn test_an_amount_only_update_that_still_covers_the_rows_is_accepted() {
     let ctx = setup_api_group_ctx("amtonlyok").await;
@@ -3586,4 +3592,121 @@ async fn test_a_computed_amount_is_refused_with_and_without_splits() {
     )
     .await;
     assert_status(&response, 201);
+}
+
+/// An amount-only `PUT` that drops BELOW the stored split total is REFUSED.
+///
+/// ⛔ THE REFUSAL HALF OF B2, WHICH WAS SPECIFIED AND THEN NOT BUILT.
+///
+/// The brief asked for "the mirror of `..._with_no_amount_sent`: amount sent, splits NOT" --
+/// a refusal. Two acceptance tests were written instead and the refusal was never added, so
+/// every amount-only `PUT` in the whole integration suite asserted 200. ⇒ The one test cited
+/// as covering this arm, `test_splits_above_the_stored_amount_are_refused_with_no_amount_sent`,
+/// sends `splits` and no amount: that is the `Some` arm, which existed before this change.
+/// **It has zero power over the arm this delta added.**
+#[tokio::test]
+async fn test_an_amount_only_update_below_the_split_total_is_refused() {
+    let ctx = setup_api_group_ctx("amtonlyref").await;
+
+    let created: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/transactions",
+            &ctx.token,
+            &json!({
+                "account_id": ctx.account_id,
+                "category_id": ctx.category_id,
+                "title": "Reduced below its splits",
+                "amount": -90.00,
+                "date": "2026-12-01T12:00:00Z",
+                "split_group_id": ctx.group_a,
+                "splits": [
+                    {"person_id": ctx.person_ids[0], "amount": 30.00},
+                    {"person_id": ctx.person_ids[1], "amount": 30.00},
+                ],
+                "skip_split_sync": true,
+            }),
+        )
+        .await,
+    );
+    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+    let before = stored_splits(&ctx.pool, transaction_id);
+
+    // 60.00 of splits against a new total of 50.00. Accepting it would leave the payer's
+    // implied share at -10.00 and push `owed_share: "-10.00"` upstream.
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({"amount": -50.00}),
+    )
+    .await;
+    assert_status(&response, 422);
+
+    assert_eq!(
+        stored_splits(&ctx.pool, transaction_id),
+        before,
+        "a refused amount-only edit must leave the rows untouched"
+    );
+}
+
+/// The INCOME twin, which is the only thing that exercises the `.abs()` in the guard.
+///
+/// ⛔ WITHOUT `.abs()` THIS IS THE CASE THAT REOPENS B2, AND NOTHING ELSE CATCHES IT.
+///
+/// For income (`amount > 0`) the rows are stored NEGATIVE: `-split_amount.abs()`. So a guard
+/// that summed them raw would get `-60.00`, and `-60.00 > 50.00` is false -- every income
+/// over-allocation would be accepted. ⇒ Every other test in this file creates an expense,
+/// where the rows are positive and `.abs()` changes nothing, so the whole suite stays green
+/// with the call deleted.
+#[tokio::test]
+async fn test_an_income_amount_only_update_below_the_split_total_is_refused() {
+    let ctx = setup_api_group_ctx("incomeref").await;
+
+    let created: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/transactions",
+            &ctx.token,
+            &json!({
+                "account_id": ctx.account_id,
+                "category_id": ctx.category_id,
+                "title": "Income split, reduced",
+                "amount": 90.00,
+                "date": "2026-12-01T12:00:00Z",
+                "split_group_id": ctx.group_a,
+                "splits": [
+                    {"person_id": ctx.person_ids[0], "amount": 30.00},
+                    {"person_id": ctx.person_ids[1], "amount": 30.00},
+                ],
+                "skip_split_sync": true,
+            }),
+        )
+        .await,
+    );
+    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+
+    // ⛔ Assert the sign first: if these are not negative, this test is not exercising the
+    // `.abs()` and would pass for the wrong reason.
+    let before = stored_splits(&ctx.pool, transaction_id);
+    assert!(
+        before.iter().all(|(_, a)| a < &dec("0")),
+        "income split rows must be stored NEGATIVE, got {:?}",
+        before
+    );
+
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({"amount": 50.00}),
+    )
+    .await;
+    assert_status(&response, 422);
+
+    assert_eq!(
+        stored_splits(&ctx.pool, transaction_id),
+        before,
+        "a refused income amount-only edit must leave the rows untouched"
+    );
 }

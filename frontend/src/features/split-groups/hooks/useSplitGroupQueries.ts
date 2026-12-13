@@ -13,8 +13,15 @@ const MINUTE = 60 * 1000;
 /**
  * ⛔ NOT CACHED, AND THE REASON IS NOW BIGGER THAN IT WAS.
  *
- * `staleTime: 0`, against the global 5-minute default in `api/queryClient.ts`. Without it,
- * membership is served from a cache that cannot see a membership change made anywhere else:
+ * `staleTime: 0`, against the global 5-minute default in `api/queryClient.ts`.
+ *
+ * ⛔ IT NARROWS THE WINDOW, IT DOES NOT CLOSE IT. TanStack serves the cached value
+ * immediately and revalidates behind it, and `pickGroup` reads `groups.data` synchronously --
+ * so a membership change made elsewhere is still missable for the length of one refetch.
+ * ⇒ The honest claim is "narrowed from five minutes to the refetch latency", and the residual
+ * is covered as e2e case 7 rather than asserted away here.
+ *
+ * Without it, membership is served from a cache that cannot see a change made anywhere else:
  * an agent or a second tab adds a fourth member, the owner logs EUR 100 to that group inside
  * five minutes, and the cached list still says three -- so 25.00 x3 is computed, stored and
  * pushed. The fourth member is billed nothing and the payer silently absorbs 20.00.

@@ -18,23 +18,35 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^\d{2}:\d{2}$/;
 const positive = (v: string) => Number.isFinite(Number(v)) && Number(v) > 0;
 /**
- * ⛔ NOT FINER THAN A CENT, AND THIS CLOSES A CLIENT/SERVER DOMAIN MISMATCH.
+ * ⛔ NOT FINER THAN A CENT - CHECKED ON THE STRING, WITH NO FLOAT ARITHMETIC AT ALL.
  *
- * The backend refuses any amount finer than 2dp (`is_finer_than_cents`), but the form did
- * not, so a user could type `0.126`, watch the dialog compute shares from 12.6 cents, and
- * only discover on save that the amount was never storable.
+ * The backend refuses any amount finer than 2dp (`is_finer_than_cents`, exact `BigDecimal`),
+ * and the form did not, so a user could type `0.126`, watch the dialog compute shares from
+ * 12.6 cents, and discover on save that the amount was never storable. The two share
+ * implementations also diverge in exactly that region (Rust truncates, TS rounds), so the
+ * fix is to make the client's domain match the server's.
  *
- * ⇒ And the two share implementations DIVERGE in exactly that region, measured:
- *   `0.126` across 3 members -> Rust 0.03 (`with_scale(0)` truncates), TS 0.04 (`Math.round`)
- *   `0.015` across 2 members -> Rust 0.00, TS 0.01
- * On 2dp totals they agree exactly, because `total * 100` is an integer and truncating it is
- * rounding it. ⛔ So the shared vector could never hold a case that distinguishes them while
- * its inputs stay in-domain -- and the fix is to make the client's domain match the server's,
- * not to bless one of the two answers for an input neither should accept.
+ * ⛔ THE FIRST VERSION OF THIS CHECK WAS A MONEY BUG OF ITS OWN. It read
+ * `Math.abs(cents - Math.round(cents)) < 1e-9` on `Number(v) * 100` -- an ABSOLUTE tolerance
+ * against a value that scales. Above ~1.3e5 one ulp of the product exceeds 1e-9, so ordinary
+ * two-decimal amounts were refused with "Amounts go to two decimal places":
+ *
+ *   131072.02 * 100 -> 13107201.999999998   REFUSED
+ *   147356.23 * 100 -> 14735623.000000002   REFUSED
+ *
+ * Measured: **1,174,405 false rejections** over 0.01..200,000.00, the first at 131,072.02.
+ * ⇒ And I had swept it -- over 0.01..200.00, where there are none -- then stated the result
+ * without its domain. A tolerance that works at the scale you tested is not a tolerance.
+ *
+ * ⇒ So there is no tolerance now: the decimal places are counted on the STRING the user
+ * typed. Exact, scale-free, and it cannot drift with magnitude. Non-plain-decimal input
+ * (exponent notation, pasted junk) defers to `positive` and to the server's exact check
+ * rather than being guessed at here.
  */
 const atMostCents = (v: string) => {
-  const cents = Number(v) * 100;
-  return Math.abs(cents - Math.round(cents)) < 1e-9;
+  const m = v.trim().match(/^[+-]?\d*(?:\.(\d*))?$/);
+  if (!m) return true;
+  return (m[1] ?? '').length <= 2;
 };
 const money = (v: string) => v.trim() !== '' && Number.isFinite(Number(v)) && Number(v) >= 0;
 
@@ -128,8 +140,16 @@ export const txFormSchema = z
       // ⇒ The tempting fix was to drop the zero rows at submit. ⛔ That sends `splits: []`
       // WITH a group label, which is the group-labelled-zero-row state that `SplitFields`
       // and the wiring tests were just changed to prevent -- a second route into it, by a
-      // different door. The invariant worth keeping is **a group label implies rows exist**;
-      // it is what makes those two fixes hold.
+      // different door.
+      //
+      // ⛔ AND THE JUSTIFICATION IS NARROWER THAN IT WAS WRITTEN. This said the invariant
+      // worth keeping is "a group label implies rows exist" -- but NOTHING ENFORCES THAT.
+      // Delete every row by hand and save, or `PUT {"split_group_id": X, "splits": []}`
+      // directly, and you reach the same end state. The validator is silent on it.
+      // ⇒ So what this refusal actually does is close the ONE route that reached it without
+      // the owner choosing to: an arithmetic floor. The hand-edit route is deliberate and the
+      // API route is a pre-existing gap, adjacent to #120. **Claiming an enforced invariant
+      // when two other doors are open is the kind of comment this PR has been deleting.**
       //
       // ⇒ So the owner is told, and can raise the amount or turn splitting off (which clears
       // the label too). The arithmetic still "gives the payer the band"; that does not

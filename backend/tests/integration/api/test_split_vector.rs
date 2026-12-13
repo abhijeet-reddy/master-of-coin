@@ -8,11 +8,16 @@
 //! fixture is the only thing holding the two implementations to the same numbers. Change
 //! the expectations in the fixture or in neither place.
 //!
-//! ⇒ Three assertions per case, because two of them test links that were never broken:
-//! what the Rust rule returns, what the TypeScript rule returns (asserted in the TS suite),
-//! and ⛔ **what the database gives back after a write.** Only the third catches the defect
-//! that actually shipped — a validator that passed a sum of `f64` while Postgres stored
-//! rounded values, leaving the payer's implied share at -0.01.
+//! ⇒ What THIS file asserts: what the Rust rule returns, and what the validator does with
+//! the fixture's validation cases. The TypeScript side of the same fixture is asserted in
+//! `frontend/tests/unit/splitVector.test.ts`.
+//!
+//! ⛔ IT DOES NOT TOUCH THE DATABASE. This header claimed a third assertion -- "what the
+//! database gives back after a write" -- and there is no pool and no server in this file.
+//! That round-trip is real but it lives in `test_split_groups.rs`
+//! (`test_the_stored_rows_match_the_shared_vector`), where the fixtures exist. ⇒ The claim
+//! was true of the VECTOR as a whole and false of this file, and a reader checking coverage
+//! here would have found two assertions where the header promised three.
 
 use bigdecimal::BigDecimal;
 use master_of_coin_backend::models::transaction_split::validate_splits_sum;
@@ -90,6 +95,15 @@ async fn test_the_rust_rule_matches_the_shared_vector() {
 #[tokio::test]
 async fn test_the_validator_matches_the_shared_vector() {
     let vector = load();
+    // ⛔ A LOOP OVER A FIXTURE ARRAY IS VACUOUS IF THE ARRAY IS EMPTY.
+    //
+    // Its sibling above asserts `!vector.cases.is_empty()`; this one did not. Setting
+    // `"validation_cases": []` ran ZERO assertions and stayed green, and no TypeScript
+    // consumer reads that array, so nothing else would have noticed either.
+    assert!(
+        !vector.validation_cases.is_empty(),
+        "the fixture must carry validation cases, or this test asserts nothing"
+    );
 
     for case in &vector.validation_cases {
         // Exact decimals, as the DTO boundary now produces them. A fixture split of
@@ -160,12 +174,12 @@ async fn test_our_money_deserialiser_handles_every_wire_form() {
         parse(r#"{"amount": 0.30000000000000004}"#).fractional_digit_count(),
         17
     );
-    assert!(master_of_coin_backend::utils::decimal::is_finer_than_cents(&parse(
-        r#"{"amount": 0.30000000000000004}"#
-    )));
-    assert!(master_of_coin_backend::utils::decimal::is_finer_than_cents(&parse(
-        r#"{"amount": 33.333333333333336}"#
-    )));
+    assert!(master_of_coin_backend::utils::decimal::is_finer_than_cents(
+        &parse(r#"{"amount": 0.30000000000000004}"#)
+    ));
+    assert!(master_of_coin_backend::utils::decimal::is_finer_than_cents(
+        &parse(r#"{"amount": 33.333333333333336}"#)
+    ));
 
     // ⛔ THE ARMS NO OTHER TEST REACHES: a bare integer, signed and unsigned.
     assert_eq!(parse(r#"{"amount": 100}"#).to_string(), "100");
@@ -173,7 +187,11 @@ async fn test_our_money_deserialiser_handles_every_wire_form() {
     assert_eq!(parse(r#"{"amount": 0}"#).to_string(), "0");
 
     // And an integer must pass the scale check, which is why it is `> 2` and never `!= 2`.
-    for json in [r#"{"amount": 100}"#, r#"{"amount": "100.00"}"#, r#"{"amount": 100.0}"#] {
+    for json in [
+        r#"{"amount": 100}"#,
+        r#"{"amount": "100.00"}"#,
+        r#"{"amount": 100.0}"#,
+    ] {
         assert!(
             !master_of_coin_backend::utils::decimal::is_finer_than_cents(&parse(json)),
             "{json} is a round amount and must not be treated as finer than a cent"

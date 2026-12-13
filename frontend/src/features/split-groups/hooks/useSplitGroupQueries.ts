@@ -10,8 +10,24 @@ import { listProviders } from '@/api/integrations';
 
 const MINUTE = 60 * 1000;
 
+/**
+ * ⛔ NOT CACHED, AND THE REASON IS NOW BIGGER THAN IT WAS.
+ *
+ * `staleTime: 0`, against the global 5-minute default in `api/queryClient.ts`. Without it,
+ * membership is served from a cache that cannot see a membership change made anywhere else:
+ * an agent or a second tab adds a fourth member, the owner logs EUR 100 to that group inside
+ * five minutes, and the cached list still says three -- so 25.00 x3 is computed, stored and
+ * pushed. The fourth member is billed nothing and the payer silently absorbs 20.00.
+ *
+ * ⇒ This mitigation existed on the deleted preview query and was NOT transferred when the
+ * arithmetic moved into the client. ⛔ The hazard is strictly larger here than it was there:
+ * membership now decides who is billed AND the division, not just a displayed preview.
+ *
+ * ⇒ And the stranger check on the server cannot cover it. That check rejects people who are
+ * NOT in the group; it has nothing to say about a member who is missing from a stale list.
+ */
 export const useSplitGroups = () =>
-  useQuery({ queryKey: keys.splitGroups.all, queryFn: getSplitGroups });
+  useQuery({ queryKey: keys.splitGroups.all, queryFn: getSplitGroups, staleTime: 0 });
 
 export const useSplitGroup = (id: string) =>
   useQuery({

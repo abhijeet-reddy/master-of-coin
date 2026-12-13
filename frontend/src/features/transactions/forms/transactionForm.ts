@@ -17,6 +17,25 @@ import { round2 } from '../lib/ledger';
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^\d{2}:\d{2}$/;
 const positive = (v: string) => Number.isFinite(Number(v)) && Number(v) > 0;
+/**
+ * ⛔ NOT FINER THAN A CENT, AND THIS CLOSES A CLIENT/SERVER DOMAIN MISMATCH.
+ *
+ * The backend refuses any amount finer than 2dp (`is_finer_than_cents`), but the form did
+ * not, so a user could type `0.126`, watch the dialog compute shares from 12.6 cents, and
+ * only discover on save that the amount was never storable.
+ *
+ * ⇒ And the two share implementations DIVERGE in exactly that region, measured:
+ *   `0.126` across 3 members -> Rust 0.03 (`with_scale(0)` truncates), TS 0.04 (`Math.round`)
+ *   `0.015` across 2 members -> Rust 0.00, TS 0.01
+ * On 2dp totals they agree exactly, because `total * 100` is an integer and truncating it is
+ * rounding it. ⛔ So the shared vector could never hold a case that distinguishes them while
+ * its inputs stay in-domain -- and the fix is to make the client's domain match the server's,
+ * not to bless one of the two answers for an input neither should accept.
+ */
+const atMostCents = (v: string) => {
+  const cents = Number(v) * 100;
+  return Math.abs(cents - Math.round(cents)) < 1e-9;
+};
 const money = (v: string) => v.trim() !== '' && Number.isFinite(Number(v)) && Number(v) >= 0;
 
 export const txFormSchema = z
@@ -26,7 +45,11 @@ export const txFormSchema = z
       .trim()
       .min(1, 'Title is required')
       .max(255, 'Keep the title under 255 characters'),
-    amount: z.string().trim().refine(positive, 'Enter an amount above 0'),
+    amount: z
+      .string()
+      .trim()
+      .refine(positive, 'Enter an amount above 0')
+      .refine(atMostCents, 'Amounts go to two decimal places'),
     kind: z.enum(['expense', 'income']),
     payer: z.enum(['self', 'other']),
     account_id: z.string(),
@@ -40,14 +63,23 @@ export const txFormSchema = z
     /**
      * The saved group this split came from, or '' for a free-form split.
      *
-     * Picking a group seeds the rows below; the backend re-derives them when `splits`
-     * is omitted, so this is a label plus a convenience, never the source of truth.
+     * ⛔ Both halves of what this used to say are now false. It read "the backend re-derives
+     * them when `splits` is omitted, so this is a label plus a convenience, never the source
+     * of truth": the backend re-derives nothing, and the rows next to this field ARE the
+     * source of truth -- they are computed here and submitted verbatim.
+     *
+     * ⇒ What it is: a label recording which group was used, so the dialog can show it again
+     * and the server can store it. The arithmetic is `lib/ledger.ts`.
      */
     split_group_id: z.string(),
     splits: z.array(
       z.object({
         person_id: z.string().min(1, 'Pick a person'),
-        amount: z.string().trim().refine(positive, 'Enter a share above 0'),
+        amount: z
+          .string()
+          .trim()
+          .refine(positive, 'Enter a share above 0')
+          .refine(atMostCents, 'Shares go to two decimal places'),
       })
     ),
     participants: z.array(
@@ -87,6 +119,29 @@ export const txFormSchema = z
         }
         seen.add(s.person_id);
       });
+      // ⛔ AN AMOUNT TOO SMALL TO SPLIT IS REFUSED HERE, NOT SILENTLY RESHAPED.
+      //
+      // Below the floor the equal-share rule gives every member 0.00 and leaves the whole
+      // bill with the payer. Measured: that happens exactly when `cents < members` -- 66
+      // combinations over 1..12 members and 1..400 cents, the largest being 11 cents.
+      //
+      // ⇒ The tempting fix was to drop the zero rows at submit. ⛔ That sends `splits: []`
+      // WITH a group label, which is the group-labelled-zero-row state that `SplitFields`
+      // and the wiring tests were just changed to prevent -- a second route into it, by a
+      // different door. The invariant worth keeping is **a group label implies rows exist**;
+      // it is what makes those two fixes hold.
+      //
+      // ⇒ So the owner is told, and can raise the amount or turn splitting off (which clears
+      // the label too). The arithmetic still "gives the payer the band"; that does not
+      // require the stored shape to go empty.
+      const cents = Math.round(Number(v.amount) * 100);
+      if (positive(v.amount) && v.splits.length > 0 && cents < v.splits.length) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['splits'],
+          message: `${v.amount} cannot be split across ${v.splits.length} people; each share would be 0`,
+        });
+      }
       const others = v.splits.reduce((s, x) => s + (Number(x.amount) || 0), 0);
       if (positive(v.amount) && round2(others) > Number(v.amount)) {
         ctx.addIssue({
@@ -253,8 +308,6 @@ export function planSubmit(v: TxFormValues, editing?: Transaction): TxSubmitPlan
   }
   // ---- Who decides the shares --------------------------------------------------
   //
-  // With a group set, the SERVER derives the shares. `splits` is omitted so it can,
-  // and sent ONLY when the owner has actually edited one -- which is what keeps
   // ⛔ THE CLIENT ALWAYS SENDS `splits`. THERE IS NO GATE.
   //
   // The owner ruled on 2026-12-12 that the frontend calculates and the backend validates,

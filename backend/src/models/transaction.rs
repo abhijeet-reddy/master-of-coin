@@ -128,11 +128,16 @@ pub struct CreateTransactionRequest {
     #[serde(default)]
     pub skip_split_sync: bool,
 
-    /// Split this transaction by a saved group instead of naming each person.
+    /// Records WHICH saved group this transaction was split by. Not an instruction.
     ///
-    /// When set and `splits` is omitted, equal shares are generated for every member
-    /// plus the owner. When set together with `splits`, the given splits win: that is
-    /// how a group split stays editable.
+    /// ⛔ Omitting `splits` does NOT generate anything. This doc used to say "equal shares
+    /// are generated for every member plus the owner", which was true until the 2026-12-12
+    /// ruling deleted every derivation arm -- and it then sat on the public request type,
+    /// telling an API caller the server would do arithmetic it no longer does.
+    ///
+    /// ⇒ So: send `splits` with the group, or get a transaction labelled with a group and no
+    /// rows. The client computes the division (`features/transactions/lib/ledger.ts`) and the
+    /// server validates what arrives.
     #[serde(default)]
     pub split_group_id: Option<Uuid>,
 }
@@ -149,7 +154,6 @@ fn validate_decimal_not_zero(amount: &BigDecimal) -> Result<(), validator::Valid
     Ok(())
 }
 
-
 // Schema-level validation for CreateTransactionRequest
 fn validate_transaction_request(
     req: &CreateTransactionRequest,
@@ -163,12 +167,23 @@ fn validate_transaction_request(
                 error
             })?;
         }
-
-        // Exact decimals, normalised to 2dp at the DTO boundary, so what is validated here
-        // is what gets stored.
-        let split_amounts: Vec<BigDecimal> = splits.iter().map(|s| s.amount.clone()).collect();
-        transaction_split::validate_splits_sum(&split_amounts, &req.amount)?;
     }
+
+    // ⛔ CALLED UNCONDITIONALLY, INCLUDING WITH NO SPLITS AT ALL.
+    //
+    // This was inside the `if let` above, so a create with no `splits` never reached it and
+    // the amount's 2dp check never ran -- an amount of -33.333333333333336 was accepted and
+    // stored as -33.33. The sum check is vacuous on an empty slice by design (nothing to
+    // sum); the AMOUNT check is not, and it lives in the same function.
+    //
+    // ⇒ Exact decimals, normalised to 2dp at the DTO boundary, so what is validated here is
+    // what gets stored.
+    let split_amounts: Vec<BigDecimal> = req
+        .splits
+        .as_ref()
+        .map(|splits| splits.iter().map(|s| s.amount.clone()).collect())
+        .unwrap_or_default();
+    transaction_split::validate_splits_sum(&split_amounts, &req.amount)?;
     Ok(())
 }
 
@@ -187,7 +202,10 @@ pub struct UpdateTransactionRequest {
     /// Amount must be non-zero if provided
     // `validator` unwraps the Option and hands the inner value to the function.
     #[validate(custom(function = "validate_decimal_not_zero"))]
-    #[serde(default, deserialize_with = "crate::utils::decimal::deserialize_money_opt")]
+    #[serde(
+        default,
+        deserialize_with = "crate::utils::decimal::deserialize_money_opt"
+    )]
     pub amount: Option<BigDecimal>,
 
     pub date: Option<DateTime<Utc>>,
@@ -225,7 +243,6 @@ where
 {
     Ok(Some(Option::deserialize(deserializer)?))
 }
-
 
 // Filter for querying transactions (renamed from TransactionFilters to match mod.rs export)
 #[derive(Debug, Clone, Default, Deserialize, Validate)]

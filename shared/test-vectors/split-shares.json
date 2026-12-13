@@ -114,17 +114,7 @@
   ],
   "validation_cases": [
     {
-      "why": "zero-payer: the whole amount allocated to others is LEGAL",
-      "total": "0.15",
-      "splits": [
-        "0.05",
-        "0.05",
-        "0.05"
-      ],
-      "accept": true
-    },
-    {
-      "why": "f64 false rejection: sums to 0.15000000000000002 as floats",
+      "why": "zero-payer: the whole amount allocated to others is LEGAL. A second case with these exact inputs used to sit below this one, labelled 'f64 false rejection: sums to 0.15000000000000002 as floats' -- byte-identical input, so it had zero power. And that class is now unreproducible from a fixture at all: both halves parse these strings exactly, so no input here can make a validator sum floats. The 0.30 case below is kept because its input differs, not because it reaches the f64 path.",
       "total": "0.15",
       "splits": [
         "0.05",

@@ -106,8 +106,7 @@ pub use portfolio_sync::{
 };
 pub use split_group::{
     ProviderGroupMemberResponse, ProviderGroupResponse, SplitGroupConfigInfo,
-    SplitGroupMemberResponse,
-    SplitGroupResponse,
+    SplitGroupMemberResponse, SplitGroupResponse,
 };
 pub use split_group_config::SplitGroupConfigResponse;
 pub use split_provider::{SplitProviderResponse, SplitwiseCredentials};

@@ -35,10 +35,13 @@ use crate::common::{create_test_server, get_test_db_pool, test_pool_builds};
 #[tokio::test]
 async fn test_the_suite_builds_exactly_one_connection_pool() {
     // Ask several times, including the path the 426 server call sites take.
+    // The CALLS are what matter -- each one is a chance for a per-call builder to run -- so
+    // they stay even though only the first handle is used below. `create_test_server` is in
+    // the middle because it is the path 426 of the original 488 constructions came from.
     let first = get_test_db_pool();
-    let second = get_test_db_pool();
+    let _ = get_test_db_pool();
     let _server = create_test_server().await;
-    let third = get_test_db_pool();
+    let _ = get_test_db_pool();
 
     assert_eq!(
         test_pool_builds(),
@@ -47,18 +50,21 @@ async fn test_the_suite_builds_exactly_one_connection_pool() {
          `Pool::builder()` has come back; see this test's doc comment for what that did."
     );
 
-    // And the handles are the same pool rather than three pools that happen to agree on
-    // their settings: a shared pool's total capacity is fixed, so asking three times
-    // cannot raise it. Asserting the capacity by value is what distinguishes "memoised"
-    // from "three identical pools", which a build count alone would not catch if the
-    // counter were ever incremented in the wrong place.
-    // ⛔ NO LITERAL HERE. `64` is a tuning value: asserting it makes this test fail on a
-    // deliberate capacity change, which trains whoever makes that change to edit the
-    // assertion rather than read it. What matters is that the three handles report the SAME
-    // capacity, because a shared pool's capacity is fixed and three separate pools would not
-    // have to agree.
-    assert_eq!(second.max_size(), first.max_size());
-    assert_eq!(third.max_size(), first.max_size());
+    // ⛔ THERE IS NO CAPACITY ASSERTION HERE, AND THE ONE THAT WAS HERE HAD ZERO POWER.
+    //
+    // Two versions were wrong in opposite directions. The first asserted
+    // `first.max_size() == 64` -- a tuning value, so a deliberate capacity change would fail
+    // this test and train whoever made it to edit the assertion. The second compared the
+    // three handles to each other, justified as "three separate pools could not agree".
+    //
+    // ⇒ **They would agree.** `common::get_test_db_pool` builds from a single
+    // `Pool::builder().max_size(64).min_idle(Some(4))` expression, so ANY pool built by that
+    // code reports 64 and any two of them compare equal. The comparison could not have failed
+    // if the memoisation were removed, which is the only thing it was there to detect.
+    //
+    // ⇒ `test_pool_builds() == 1` is the whole guard, and it is the one a reviewer confirmed
+    // by mutation. ⛔ A cross-check has to vary the thing that could be wrong; both of those
+    // varied something else and read as corroboration.
 
     // ⛔ AND THE OTHER HALF OF THE FIX, ASSERTED RATHER THAN WRITTEN IN A COMMENT.
     //

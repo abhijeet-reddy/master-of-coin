@@ -49,9 +49,41 @@ export function SplitFields({ currency }: { currency: string }) {
   // This is not that. `equal` becomes `manual` because the owner typed in a row, which is
   // an event on a specific control, not a state derived by comparing arrays. Picking a
   // group sets it back to `equal`.
-  const [shareMode, setShareMode] = useState<'equal' | 'manual'>('equal');
+  //
+  // ⛔ THE INITIAL VALUE IS NOT ALWAYS `equal`, AND THAT WAS A MONEY BUG.
+  //
+  // It was `useState('equal')` unconditionally. On an EDIT, `txFormDefaults` loads the saved
+  // `split_group_id` AND the saved rows, so `splitGroupId` was truthy and `fields.length` was
+  // non-zero on the very first commit -- which satisfied the re-derive effect below and
+  // overwrote stored shares with equal ones before the owner touched anything. Open a saved
+  // 50/30/10 split of 90.00, fix a typo in the title, save: the rows went out as 22.50 each,
+  // 27.50 misallocated, silently, with a 200.
+  //
+  // ⇒ Rows already present at mount can only have come from storage, so they are by
+  // definition hand-set as far as this component knows: start in `manual`. `pickGroup` sets
+  // `equal` explicitly, so re-deriving on an amount change after picking a group is
+  // unaffected.
+  //
+  // ⛔ This is the backend's deleted "shares were set by hand" refusal, reborn in the client.
+  // That deletion was justified as "nothing re-derives" -- true of the backend, false of the
+  // client the backend now trusts. Guarded by `splitFields.test.tsx`, which MOUNTS this
+  // component; no test rendered it when the bug was written.
+  const [shareMode, setShareMode] = useState<'equal' | 'manual'>(() =>
+    fields.length > 0 ? 'manual' : 'equal'
+  );
 
   const splitEqually = () => {
+    // ⛔ THIS IS A HAND SET, SO IT MUST SWITCH THE MODE. `setValue` fires no DOM event, so the
+    // row inputs' `onInput` never ran and the mode stayed `equal` -- then the next amount
+    // edit silently re-derived over the division the owner had just asked for. Click Split
+    // equally on 100.01/3 to get 25.01/25.00/25.00, correct the amount to 100.02, and the
+    // rows became 25.01 x3: an explicit action undone by an unrelated edit.
+    //
+    // ⇒ And it matters more because `equalSplits` is a DIFFERENT rule from
+    // `equalGroupShares`: it leaves the remainder with the user, where the group rule leaves
+    // the payer the least. Re-deriving over it does not just reset the figures, it swaps the
+    // remainder convention.
+    setShareMode('manual');
     equalSplits(total, fields.length).forEach((v, i) =>
       setValue(`splits.${i}.amount`, v, {
         shouldDirty: true,
@@ -61,41 +93,55 @@ export function SplitFields({ currency }: { currency: string }) {
   };
 
   /**
-   * Pick a group: replace the rows with its members and seed equal shares.
+   * Pick a group: replace the rows with its members and compute their shares.
    *
-   * The rows come from a Set of members, so the duplicate-person rule in
-   * `transactionForm` cannot be tripped by a group pick. The seeded amounts are a
-   * convenience only: the server re-derives them when `splits` is omitted and is the
-   * authority on the division, which is by members PLUS you.
+   * The rows come from the group's members, so the duplicate-person rule in
+   * `transactionForm` cannot be tripped by a group pick.
+   *
+   * ⛔ THIS COMPONENT DOES THE SHARE ARITHMETIC. The block that used to sit here said the
+   * opposite -- "the UI performs NO share arithmetic for groups, the server supplies the
+   * figures" -- and it survived the 2026-12-12 ruling that moved the calculation here,
+   * sitting directly above the `equalGroupShares` call that performs it. It also still cited
+   * `formState.dirtyFields` as the edited-signal, which was deleted. Three false claims in
+   * one block, in the file a reader opens first to learn who owns the division.
+   *
+   * ⇒ What is true: `equalGroupShares` divides in integer cents by `members + 1`, the payer
+   * keeps the remainder and is never charged more than a member above the sub-euro floor
+   * band, and whatever is in the rows is what gets submitted. The backend validates the
+   * numbers and no longer derives any.
+   *
+   * ⇒ `setShareMode('equal')` below is what licenses the re-derive effect to track the
+   * amount; it is set here because picking a group is an explicit request for equal shares.
    */
-  // ---- The UI performs NO share arithmetic for groups ------------------------
-  //
-  // The owner's instruction is that all calculation happens on the backend and the
-  // client only views it. So there is no local deriver here: the server supplies the
-  // figures and this component displays them.
-  //
-  // That deleted a whole class of defect rather than fixing one. The old code carried
-  // its own copy of the rule, the two drifted by a cent on about 1% of amounts, and
-  // because seeded values are submitted verbatim the divergence was persisted. It also
-  // tracked "has the user edited a share" by hand, in a ref that was null whenever an
-  // existing transaction was opened, so editing the amount of a saved group split
-  // silently kept the old shares and the payer absorbed the difference.
-  //
-  // Both are gone by construction: one implementation, and `formState.dirtyFields` is
-  // the edited-signal instead of anything hand-rolled.
-  // ⛔ PICKING A GROUP NOW FILLS THE ROWS. It used to `replace([])` and leave the server to
-  // derive them, which is what the 2026-12-12 ruling reversed: the frontend calculates.
-  //
-  // That old line was also the cause of a money bug. With the dirty map subscribed,
-  // `replace([])` wrote `dirtyFields.splits = []`, the submit gate tested `!!dirty?.splits`,
-  // and `!![]` is true — so picking a group sent `splits: []` and the transaction billed
-  // nobody. There is no gate any more: the rows exist, and they are always sent.
   const pickGroup = (id: string | null) => {
-    setValue('split_group_id', id ?? '', { shouldDirty: true });
-    setShareMode('equal');
-
     const group = groups.data?.find((g) => g.id === id);
     const memberIds = group?.members?.map((m) => m.person_id) ?? [];
+
+    // ⛔ A MEMBERLESS GROUP MUST NOT WIPE THE ROWS. THIS WAS `replace([])` AND IT DELETED
+    // EVERY SPLIT ON A 200.
+    //
+    // `groupOptions` offers every group with no membership filter, so an empty group is one
+    // click away. `replace([])` emptied the field array, and `planSubmit` sends `splits`
+    // whenever the array exists -- `!![]` is `true` -- so `splits: []` went to the server,
+    // every stored row became `doomed`, and they were deleted behind a `warn!` with a 200.
+    // The sync records cascade with them, so the provider expense still bills everyone and
+    // nothing in MOC points at it any more.
+    //
+    // ⇒ The one-click route to zero rows was closed by the backend's empty-group refusal,
+    // which this change deleted. So it is closed here instead: picking a memberless group
+    // records the LABEL and leaves the rows alone. The alert below tells the owner why
+    // nothing happened to the shares.
+    //
+    // ⛔ And `planSubmit` must keep sending `[]` when the array is genuinely empty -- that is
+    // how turning splitting off clears the rows deliberately. The fix belongs here, at the
+    // point where an empty array is manufactured from a group pick, not at the submit.
+    if (id && memberIds.length === 0) {
+      setValue('split_group_id', id, { shouldDirty: true });
+      return;
+    }
+
+    setValue('split_group_id', id ?? '', { shouldDirty: true });
+    setShareMode('equal');
     if (memberIds.length === 0) {
       replace([]);
       return;
@@ -143,6 +189,14 @@ export function SplitFields({ currency }: { currency: string }) {
             clearable
           />
         </Field>
+      ) : null}
+      {/* ⛔ Says why picking this group changed no shares. Without it, the picker appears to
+          have done nothing at all, which reads as a broken dialog. */}
+      {pickedGroup && (pickedGroup.members?.length ?? 0) === 0 ? (
+        <FormAlert>
+          {pickedGroup.name} has no members yet, so there is nobody to split with. The
+          shares below were left as they were. Add people to the group first.
+        </FormAlert>
       ) : null}
       {pickedGroup && wouldBlockSync(pickedGroup) ? (
         <FormAlert>

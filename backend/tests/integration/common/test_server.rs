@@ -116,11 +116,6 @@ fn create_test_config() -> Config {
     }
 }
 
-/// Creates a database connection pool for testing.
-///
-/// The process-wide test database pool.
-///
-
 /// Helper to get the base URL for a test server.
 ///
 /// This is useful when you need to construct full URLs for testing

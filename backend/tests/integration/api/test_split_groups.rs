@@ -2187,9 +2187,13 @@ async fn test_put_sets_changes_and_clears_the_stored_split_group() {
 //   test_preview_matches_what_a_save_actually_stores               (endpoint deleted)
 //
 // ⇒ Their coverage is REPLACED, not dropped: `test_split_vector.rs` asserts the share rule's
-// numbers against the shared fixture that the TypeScript suite reads from the same file,
-// AND asserts what the database returns after a write. That is strictly more than these
-// checked, because they could only ever see one implementation.
+// numbers against the shared fixture that the TypeScript suite reads from the same file.
+//
+// ⛔ It does NOT read the database -- that file has no pool and no server. This comment, and
+// `test_split_vector.rs`'s own header, both claimed it "asserts what the database returns
+// after a write". The DB round-trip lives in THIS file
+// (`test_the_stored_rows_match_the_shared_vector`), which is a different test in a different
+// module, and attributing it to the vector file overstated what one file proves.
 //
 // Keeping them would have meant keeping assertions about a deleted code path, which is how
 // a suite stays green and stops meaning anything.
@@ -2485,8 +2489,6 @@ async fn test_clearing_the_group_leaves_the_splits_untouched() {
         "Clearing the label must not recreate any row"
     );
 }
-
-
 
 /// Free-form splits still behave exactly as before when no group is involved.
 #[tokio::test]
@@ -2856,7 +2858,6 @@ async fn test_create_refuses_a_split_for_a_non_member() {
     );
 }
 
-
 // ⛔ test_switching_groups_refuses_to_overwrite_hand_set_shares WAS HERE.
 //
 // Deleted 2026-12-12 for the same reason: a group switch sending no `splits` no longer
@@ -2866,8 +2867,6 @@ async fn test_create_refuses_a_split_for_a_non_member() {
 // ⇒ What replaces it is the absence of the hazard rather than another refusal. Shares change
 // only when a client sends them, and `validate_splits_sum` now bounds what it may send on
 // THIS path as well as on create.
-
-
 
 // ⛔ test_preview_of_an_empty_group_gives_the_whole_amount_to_the_payer WAS HERE.
 //
@@ -2881,11 +2880,18 @@ async fn test_create_refuses_a_split_for_a_non_member() {
 // and no vector case covered it -- 0 of 8. So deleting it silently dropped a property, which is
 // the third time in one evening that a deletion took an assertion with it.
 //
-// Replaced by a 0-member case in `shared/test-vectors/split-shares.json`, which is strictly
-// stronger than what was removed: the orphan tested one endpoint's JSON, the vector case is
-// asserted in TypeScript, in Rust, and through the DB round-trip, and the range sweep covers it
-// too. ⛔ A deletion is not done until you have named what asserted the property and what
-// asserts it now.
+// Replaced by a 0-member case in `shared/test-vectors/split-shares.json`, asserted in
+// TypeScript and in Rust.
+//
+// ⛔ AND THE CLAIM HERE WAS INFLATED UNTIL A REVIEWER COUNTED IT. It said the case is asserted
+// "in TypeScript, in Rust, and through the DB round-trip, and the range sweep covers it too" --
+// four surfaces, of which **two are false**: the DB round-trip filters `members == 3` and the
+// sweep runs `1..=12`, so zero members is excluded from both. The deletion was still sound,
+// because the two real surfaces do hold the property; the inflation was in the bookkeeping.
+//
+// ⇒ A deletion is not done until you have named what asserted the property and what asserts it
+// now -- and ⛔ the naming has to be CHECKED, not written from intent. This comment was the
+// mechanism for that rule and it got the count wrong.
 
 /// A duplicate group name is a 409, not a 500.
 ///
@@ -3107,6 +3113,12 @@ async fn test_stored_rows_round_trip_to_the_vector_figures() {
     let vector: Vector = serde_json::from_str(&raw).expect("vector must be valid JSON");
     let ctx = setup_api_group_ctx("vector").await;
 
+    // ⛔ A FILTERED LOOP NEEDS A MATCH COUNT, OR THE FILTER CAN SILENTLY SELECT NOTHING.
+    //
+    // Change a fixture case from `members: 3` to `4` and this body stops executing while the
+    // test stays green. The count is asserted after the loop.
+    let mut round_tripped = 0usize;
+
     for case in vector.cases.iter().filter(|c| c.members == 3) {
         let total = BigDecimal::from_str(&case.total).expect("total parses");
         let shares = equal_member_shares(&total, 3);
@@ -3154,7 +3166,17 @@ async fn test_stored_rows_round_trip_to_the_vector_figures() {
             "⛔ the payer's implied share, computed from what is STORED, disagrees for: {}",
             case.why
         );
+
+        round_tripped += 1;
     }
+
+    // ⛔ THE FILTER HAS TO HAVE MATCHED SOMETHING. Without this the whole loop is one
+    // fixture edit away from asserting nothing at all, silently.
+    assert!(
+        round_tripped >= 3,
+        "the DB round-trip must cover at least three 3-member fixture cases, covered {}",
+        round_tripped
+    );
 }
 
 /// A CREATE with a group stores the group AND the splits exactly as sent.
@@ -3364,4 +3386,204 @@ async fn test_splits_above_the_stored_amount_are_refused_with_no_amount_sent() {
         splits_before,
         "⛔ a refused over-allocation must leave the stored shares exactly as they were"
     );
+}
+
+/// An amount-only `PUT` that still fits the stored rows is ACCEPTED, and the rows are untouched.
+///
+/// ⛔ THE ACCEPTANCE HALF OF B2's GUARD, WHICH SHIPPED WITHOUT ONE.
+///
+/// `test_splits_above_the_stored_amount_are_refused_with_no_amount_sent` asserts the guard
+/// REFUSES. Nothing asserted it lets a legitimate edit through, and a polarity audit found
+/// that: the amount-only-PUT property had exactly one test and it pointed one way.
+///
+/// ⇒ The standing rule is that every new refusal ships with an acceptance test one step
+/// inside the boundary. That rule existed before this guard was written and the guard shipped
+/// without obeying it.
+///
+/// ⛔ AND THIS IS THE ONLY TEST THAT TOUCHES THE `.abs()`. The stored rows are NEGATIVE and
+/// the comparison is against `|amount|`; a sign slip would refuse everything and read exactly
+/// like a guard that works. A refusal-only suite cannot distinguish the two.
+#[tokio::test]
+async fn test_an_amount_only_update_that_still_covers_the_rows_is_accepted() {
+    let ctx = setup_api_group_ctx("amtonlyok").await;
+
+    let created: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/transactions",
+            &ctx.token,
+            &json!({
+                "account_id": ctx.account_id,
+                "category_id": ctx.category_id,
+                "title": "Reduce but still covered",
+                "amount": -90.00,
+                "date": "2026-12-01T12:00:00Z",
+                "split_group_id": ctx.group_a,
+                "splits": [
+                    {"person_id": ctx.person_ids[0], "amount": 30.00},
+                    {"person_id": ctx.person_ids[1], "amount": 30.00},
+                ],
+                "skip_split_sync": true,
+            }),
+        )
+        .await,
+    );
+    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+    let before = stored_splits(&ctx.pool, transaction_id);
+    assert_eq!(before.len(), 2);
+
+    // 60.00 of splits against a new total of 70.00: still covered, so this must pass.
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({"amount": -70.00}),
+    )
+    .await;
+    assert_status(&response, 200);
+
+    assert_eq!(
+        stored_splits(&ctx.pool, transaction_id),
+        before,
+        "an accepted amount-only edit must leave the split rows exactly as they were"
+    );
+}
+
+/// The BOUNDARY: splits summing to exactly the new amount is accepted, payer share 0.00.
+///
+/// ⛔ THIS IS THE CASE A `>=` WOULD BREAK, AND NOTHING ELSE IN THE SUITE WOULD NOTICE.
+///
+/// `validate_splits_sum` compares `total > limit`. Write `>=` and every full allocation is
+/// refused -- which is precisely the defect the f64 version had: it falsely rejected 13.3% of
+/// exact full allocations while the suite stayed green, because there was a test that it
+/// refused and none that it accepted.
+///
+/// ⇒ The contract legalises this explicitly: the payer has no stored row, so
+/// `0 <= sum(splits) <= |amount|`, and the upper bound is INCLUSIVE. The shared fixture
+/// asserts that on the CREATE path (`0.15 = 0.05 x3`, and two more). ⛔ It was asserted
+/// nowhere on the UPDATE path until here -- B2 added a second path to the property and
+/// carried only the refusal half across.
+#[tokio::test]
+async fn test_an_amount_only_update_to_exactly_the_split_total_is_accepted() {
+    let ctx = setup_api_group_ctx("amtonlybound").await;
+
+    let created: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/transactions",
+            &ctx.token,
+            &json!({
+                "account_id": ctx.account_id,
+                "category_id": ctx.category_id,
+                "title": "Exactly covered",
+                "amount": -90.00,
+                "date": "2026-12-01T12:00:00Z",
+                "split_group_id": ctx.group_a,
+                "splits": [
+                    {"person_id": ctx.person_ids[0], "amount": 30.00},
+                    {"person_id": ctx.person_ids[1], "amount": 30.00},
+                ],
+                "skip_split_sync": true,
+            }),
+        )
+        .await,
+    );
+    let transaction_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+
+    // 30 + 30 == 60.00 exactly. The payer owes nothing, which is legal.
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({"amount": -60.00}),
+    )
+    .await;
+    assert_status(&response, 200);
+
+    let stored = stored_splits(&ctx.pool, transaction_id);
+    let stored_total: BigDecimal = stored.iter().map(|(_, a)| a.abs()).sum();
+    let payer = dec("60.00") - &stored_total;
+    assert_eq!(
+        master_of_coin_backend::utils::decimal::money_string(&payer),
+        "0.00",
+        "a full allocation leaves the payer owing exactly nothing, and that is ACCEPTED"
+    );
+}
+
+/// A computed amount with NO splits is refused, not silently rounded.
+///
+/// ⛔ THE PATH THAT REACHED NO VALIDATOR AT ALL, WHICH IS WHY NO TEST INHERITED IT.
+///
+/// `validate_splits_sum` carries the amount's 2dp check, and two separate things kept this
+/// request away from it: the call sat inside `if let Some(splits)` in
+/// `validate_transaction_request`, and the amount check sat BELOW the empty-splits early
+/// return. Either one alone was enough. ⇒ So `POST {"amount": -33.333333333333336}` with no
+/// splits was accepted and Postgres stored -33.33.
+///
+/// ⛔ `utils/decimal.rs` states in bold that a computed number is REJECTED, NOT ROUNDED --
+/// and on this path it was rounded, silently, which is the outcome the whole four-flip
+/// rounding argument existed to prevent.
+///
+/// ⇒ Both halves are asserted here because both mutations point at this one test: restoring
+/// the `if let`, or moving the check back below the early return, must each turn it red.
+#[tokio::test]
+async fn test_a_computed_amount_is_refused_with_and_without_splits() {
+    let ctx = setup_api_group_ctx("computedamt").await;
+
+    // 100.0 / 3.0 in f64. Its shortest round-tripping form has 15 significant decimals, so
+    // `is_finer_than_cents` must refuse it.
+    let computed = -33.333333333333336_f64;
+
+    // ---- no splits: the path that reached no validator ---------------------------------
+    let response = post_authenticated(
+        &ctx.server,
+        "/api/v1/transactions",
+        &ctx.token,
+        &json!({
+            "account_id": ctx.account_id,
+            "category_id": ctx.category_id,
+            "title": "Computed, unsplit",
+            "amount": computed,
+            "date": "2026-12-01T12:00:00Z",
+        }),
+    )
+    .await;
+    assert_status(&response, 422);
+
+    // ---- and with splits, which always reached it --------------------------------------
+    let response = post_authenticated(
+        &ctx.server,
+        "/api/v1/transactions",
+        &ctx.token,
+        &json!({
+            "account_id": ctx.account_id,
+            "category_id": ctx.category_id,
+            "title": "Computed, split",
+            "amount": computed,
+            "date": "2026-12-01T12:00:00Z",
+            "split_group_id": ctx.group_a,
+            "splits": [{"person_id": ctx.person_ids[0], "amount": 10.00}],
+            "skip_split_sync": true,
+        }),
+    )
+    .await;
+    assert_status(&response, 422);
+
+    // ⛔ And an ordinary 2dp amount on the same path must still be ACCEPTED -- the refusal
+    // must not have been widened into refusing everything, which is the failure mode a
+    // refusal-only pair cannot see.
+    let response = post_authenticated(
+        &ctx.server,
+        "/api/v1/transactions",
+        &ctx.token,
+        &json!({
+            "account_id": ctx.account_id,
+            "category_id": ctx.category_id,
+            "title": "Exact, unsplit",
+            "amount": -33.33,
+            "date": "2026-12-01T12:00:00Z",
+        }),
+    )
+    .await;
+    assert_status(&response, 201);
 }

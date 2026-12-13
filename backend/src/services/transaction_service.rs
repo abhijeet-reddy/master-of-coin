@@ -142,10 +142,18 @@ pub fn equal_member_shares(total: &BigDecimal, member_count: usize) -> Vec<BigDe
     let hundred = BigDecimal::from(100);
 
     // Work in integer cents so the division is exact and the remainder is explicit.
-    // `with_scale(0)` truncates toward zero. Note the create path accepts `amount` as
-    // a bare `f64` with no decimal-place validation, so a request can carry more than
-    // two places even though the column is DECIMAL(19,2); truncating here means the
-    // sub-cent tail falls to the payer rather than being invented into a member share.
+    // `with_scale(0)` truncates toward zero.
+    //
+    // ⛔ THE JUSTIFICATION THAT USED TO BE HERE IS NO LONGER TRUE. It said the create path
+    // accepts `amount` as a bare `f64` with no decimal-place validation, so a sub-cent tail
+    // had to fall somewhere. Both halves of that are now false: the DTO is `BigDecimal`
+    // behind `deserialize_money`, and `validate_splits_sum` refuses anything finer than a
+    // cent -- on the create path AND the update path, with or without splits.
+    //
+    // ⇒ The truncation stays because this function takes a `BigDecimal` and is callable at
+    // any scale, so it must do something defined with one. Sub-cent input can no longer
+    // arrive through the API; if it ever does again, the tail falls to the payer rather than
+    // being invented into a member's share.
     let total_cents = (total.abs() * &hundred).with_scale(0);
     // An amount too large for i64 cents is absurd but representable in DECIMAL(19,2),
     // and `unwrap_or(0)` turned it into every-member-owes-nothing: a silent wrong answer
@@ -159,7 +167,7 @@ pub fn equal_member_shares(total: &BigDecimal, member_count: usize) -> Vec<BigDe
     // and correct are different claims.
     //
     // It is left saturating rather than returning an error because this function is
-    // infallible by signature and used at six call sites plus the preview endpoint; making
+    // infallible by signature; making
     // it fallible for an input that cannot arise in a personal ledger would be a worse
     // trade. The real fix, if such an amount ever becomes reachable, is an upper bound in
     // `CreateTransactionRequest`/`UpdateTransactionRequest` validation, where a rejection
@@ -680,7 +688,6 @@ pub async fn update_transaction(
     let existing_split_rows =
         repositories::transaction::list_splits_for_transaction(pool, transaction_id).await?;
 
-
     // A split for someone outside the group would make the group label describe a
     // split it does not match. Refuse, naming the people, rather than storing it.
     //
@@ -753,24 +760,44 @@ pub async fn update_transaction(
     // function the create path calls, not a second comparison -- two copies of one rule is
     // how the validator and the store stopped agreeing in the first place. It covers the
     // 2dp scale check too, for both the splits and the amount.
-    if let Some(split_inputs) = &request.splits {
-        let effective_amount = request
-            .amount
-            .as_ref()
-            .unwrap_or(&result.transaction.amount);
-        let split_amounts: Vec<BigDecimal> = split_inputs
+    // ⛔ AND IT IS NOT GATED ON `splits` BEING SENT. THAT WAS THE OTHER HALF OF THE SAME BUG.
+    //
+    // This was wrapped in `if let Some(split_inputs) = &request.splits`, so it bounded the
+    // direction a client SENDS and ignored the direction it OMITS. `PUT {"amount": -10.00}`
+    // against a transaction holding 30.00 + 30.00 skipped the check entirely, stored the new
+    // amount, left the rows alone, and left the payer's implied share at **-50.00** -- which
+    // `split_sync_service` then pushes upstream as `owed_share: "-50.00"`.
+    //
+    // ⇒ The comment above once said "validation still bounds the damage". That was true only
+    // of whatever was sent: a guard whose scope was narrower than its own description. The
+    // name of its test, `..._with_no_amount_sent`, is the artefact showing only one direction
+    // was ever considered.
+    //
+    // ⇒ So BOTH sides are effective now: the amount is the request's or the stored one, and
+    // the splits are the request's or THE ROWS ALREADY STORED. Either field changing alone
+    // re-checks the pair.
+    let effective_amount = request
+        .amount
+        .as_ref()
+        .unwrap_or(&result.transaction.amount);
+    let effective_split_amounts: Vec<BigDecimal> = match &request.splits {
+        Some(split_inputs) => split_inputs.iter().map(|i| i.amount.clone()).collect(),
+        None => existing_split_rows
             .iter()
-            .map(|input| input.amount.clone())
-            .collect();
-        crate::models::transaction_split::validate_splits_sum(&split_amounts, effective_amount)
-            .map_err(|e| {
-                ApiError::Validation(
-                    e.message
-                        .map(|m| m.to_string())
-                        .unwrap_or_else(|| "Invalid splits".to_string()),
-                )
-            })?;
-    }
+            .map(|row| row.amount.abs())
+            .collect(),
+    };
+    crate::models::transaction_split::validate_splits_sum(
+        &effective_split_amounts,
+        effective_amount,
+    )
+    .map_err(|e| {
+        ApiError::Validation(
+            e.message
+                .map(|m| m.to_string())
+                .unwrap_or_else(|| "Invalid splits".to_string()),
+        )
+    })?;
 
     // Convert amount if provided
     // Already an `Option<BigDecimal>`; see the note in `create_transaction`.
@@ -819,7 +846,6 @@ pub async fn update_transaction(
             // Re-read inside the transaction rather than trusting the earlier read.
             let existing_split_rows =
                 repositories::transaction::list_splits_for_transaction_conn(conn, transaction_id)?;
-
 
             let split_pairs: Option<Vec<(Uuid, BigDecimal)>> = match request_splits {
                 Some(split_inputs) => {
@@ -879,14 +905,14 @@ pub async fn update_transaction(
                         let name = repositories::person::find_by_id_conn(conn, *person_id)
                             .map(|person| person.name)
                             .unwrap_or_else(|_| {
-                        // ⛔ NEVER PUT THE UUID IN THE MESSAGE. The owner cannot act on
-                        // "a1b2c3d4-...", and it is the kind of detail that ends up pasted
-                        // into a screenshot. The id goes to the log, where it is useful.
-                        tracing::warn!(
-                            "split names person {person_id}, whose record could not be read"
-                        );
-                        "someone no longer in your people list".to_string()
-                    });
+                                // ⛔ NEVER PUT THE UUID IN THE MESSAGE. The owner cannot act on
+                                // "a1b2c3d4-...", and it is the kind of detail that ends up pasted
+                                // into a screenshot. The id goes to the log, where it is useful.
+                                tracing::warn!(
+                                    "split names person {person_id}, whose record could not be read"
+                                );
+                                "someone no longer in your people list".to_string()
+                            });
                         strangers.push(name);
                     }
                 }

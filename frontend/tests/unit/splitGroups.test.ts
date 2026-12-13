@@ -14,7 +14,12 @@ import {
   unmappedMembers,
   wouldBlockSync,
 } from '@/features/split-groups/lib/splitGroupModel';
-import { planSubmit, txFormDefaults, TxFormMode } from '@/features/transactions/forms/transactionForm';
+import {
+  planSubmit,
+  txFormDefaults,
+  txFormSchema,
+  TxFormMode,
+} from '@/features/transactions/forms/transactionForm';
 import { equalSplits } from '@/features/transactions/lib/ledger';
 
 function group(overrides: Partial<SplitGroup> = {}): SplitGroup {
@@ -149,6 +154,75 @@ describe('equalSplits survives the client-arithmetic removal', () => {
   it('still powers the free-form Split equally button', () => {
     expect(equalSplits(100.01, 4)).toEqual(['20.01', '20.00', '20.00', '20.00']);
     expect(equalSplits(17.43, 1)).toEqual(['8.72']);
+  });
+});
+
+const baseForm = {
+  title: 'Thai massage',
+  amount: '100.00',
+  kind: 'expense' as const,
+  payer: 'self' as const,
+  account_id: 'a1',
+  payer_person_id: '',
+  payer_currency: 'EUR',
+  category_id: '',
+  date: '2026-12-01',
+  time: '12:00',
+  notes: '',
+  split_enabled: false,
+  split_group_id: '',
+  splits: [] as { person_id: string; amount: string }[],
+  participants: [] as never[],
+  user_index: -1,
+};
+
+describe('txFormSchema: an amount too small to split', () => {
+  // ⛔ B7's GUARD, WHICH SHIPPED UNGUARDED UNTIL A MUTATION SURVIVED.
+  //
+  // Deleting the refusal left all 300 frontend tests green. The earlier attempt at this
+  // problem -- dropping zero-amount rows at submit -- was worse than no fix: on an EDIT it
+  // sends `splits: []` for a transaction that HAS stored rows, so the backend deletes them
+  // all and orphans the provider expense, with a 200. That is the state B3 was fixed to
+  // prevent, reached by arithmetic instead of by a picker.
+  //
+  // ⇒ So the rule is refusal, and the invariant it protects is **a group label implies rows
+  // exist**. Zero rows happen exactly when `cents < members`: 1 cent at 2 members up to 11
+  // at 12, and `each` is a scalar so it is all rows or none.
+  const small = {
+    ...baseForm,
+    amount: '0.02',
+    split_enabled: true,
+    split_group_id: 'g1',
+    splits: [
+      { person_id: 'p1', amount: '0.00' },
+      { person_id: 'p2', amount: '0.00' },
+      { person_id: 'p3', amount: '0.00' },
+    ],
+  };
+
+  it('refuses 0.02 across three people', () => {
+    const result = txFormSchema.safeParse(small);
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      const messages = result.error.issues.map((i) => i.message);
+      expect(messages.some((m) => m.includes('cannot be split across 3 people'))).toBe(true);
+    }
+  });
+
+  it('accepts the same split one cent above the band', () => {
+    // 3 cents across 3 members: each takes 0.01, the payer keeps 0.00. The boundary is
+    // `cents < members`, so 3 is the first acceptable total here -- asserted so the guard
+    // cannot be widened into refusing legitimate small splits.
+    const ok = {
+      ...small,
+      amount: '0.03',
+      splits: [
+        { person_id: 'p1', amount: '0.01' },
+        { person_id: 'p2', amount: '0.01' },
+        { person_id: 'p3', amount: '0.01' },
+      ],
+    };
+    expect(txFormSchema.safeParse(ok).success).toBe(true);
   });
 });
 

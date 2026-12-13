@@ -181,7 +181,7 @@ describe('useTransactionForm submit wiring', () => {
     expect(payload.body.splits?.map((s) => s.amount)).toEqual([40, 25.01, 25.01]);
   });
 
-  it('ALWAYS sends splits when splitting is enabled, with no edit at all', async () => {
+  it('sends the rows present when splitting is enabled, unedited', async () => {
     // ⛔ THIS TEST ASSERTED THE OPPOSITE UNTIL 2026-12-12 and it was green over a money
     // bug. It checked that picking a group OMITTED `splits` so the server would derive
     // them — and the shipped UI sent `splits: []` on that same flow, because `pickGroup`
@@ -199,5 +199,37 @@ describe('useTransactionForm submit wiring', () => {
     const payload = saved[0] as { body: { splits?: Array<{ amount: number }> } };
 
     expect(payload.body.splits?.map((s) => s.amount)).toEqual([25.01, 25.01, 25.01]);
+  });
+
+  it('⛔ sends an EMPTY splits array when a group is set and no rows exist', async () => {
+    // ⛔ `adjust={false}` WAS NEVER EXERCISED. The prop existed, the branch existed, and
+    // every call site passed `adjust` -- so the path a reviewer flagged as the dangerous one
+    // was dead while a test titled "with no edit at all" rendered the opposite.
+    //
+    // ⇒ What it pins: a group label with zero rows submits `splits: []`, NOT an omitted key.
+    // That is deliberate -- it is how turning splitting off clears rows -- and it is exactly
+    // why `SplitFields` must never manufacture an empty array from a group pick, which it
+    // used to do for a memberless group. The two behaviours are one keystroke apart and only
+    // one of them is wanted, so both are now asserted: this one here, the other in
+    // `splitFields.test.tsx`.
+    //
+    // ⛔ Note what the SERVER does with it: `validate_splits_sum` returns `Ok(())` on an
+    // empty slice, so nothing rejects a group-labelled transaction with no rows. The guard
+    // against reaching this state is in the client, which is why it is tested at both ends.
+    const { getByText, queryByTestId } = render(<Harness groupId="g3" adjust={false} />);
+
+    // No rows exist on this path, so there is no `row-0` to wait for -- which is the point.
+    // Wait on the form itself and assert the absence directly.
+    await waitFor(() => getByText('save'));
+    expect(queryByTestId('row-0')).toBeNull();
+    fireEvent.click(getByText('save'));
+
+    await waitFor(() => expect(saved.length).toBe(1));
+    const payload = saved[0] as {
+      body: { splits?: Array<{ amount: number }>; split_group_id?: string | null };
+    };
+
+    expect(payload.body.splits).toEqual([]);
+    expect(payload.body.split_group_id).toBe('g3');
   });
 });

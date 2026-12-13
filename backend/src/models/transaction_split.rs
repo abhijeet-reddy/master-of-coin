@@ -65,10 +65,12 @@ pub struct UpdateTransactionSplitRequest {
     /// Amount must be positive and non-zero if provided
     // `validator` unwraps the Option and hands the inner value to the function.
     #[validate(custom(function = "validate_positive_decimal"))]
-    #[serde(default, deserialize_with = "crate::utils::decimal::deserialize_money_opt")]
+    #[serde(
+        default,
+        deserialize_with = "crate::utils::decimal::deserialize_money_opt"
+    )]
     pub amount: Option<BigDecimal>,
 }
-
 
 /// `0 <= sum(splits) <= |amount|`, on exact decimals.
 ///
@@ -96,6 +98,27 @@ pub fn validate_splits_sum(
     splits: &[BigDecimal],
     transaction_amount: &BigDecimal,
 ) -> Result<(), validator::ValidationError> {
+    // ⛔ THE AMOUNT'S SCALE IS CHECKED BEFORE THE EMPTY-SPLITS EARLY RETURN.
+    //
+    // It used to sit below, so `POST {"amount": -33.333333333333336}` with no splits returned
+    // `Ok(())` at the early return and Postgres stored -33.33. `decimal.rs` states in bold
+    // that a computed number is REJECTED, NOT ROUNDED -- and on that path it was rounded,
+    // silently, which is the exact outcome the whole four-flip rounding argument was about.
+    //
+    // ⇒ The amount is a property of the request whether or not splits came with it, so its
+    // check belongs above anything that returns early on the splits.
+    if crate::utils::decimal::is_finer_than_cents(transaction_amount) {
+        let mut error = validator::ValidationError::new("amount_scale_too_fine");
+        error.message = Some(
+            format!(
+                "Amount {transaction_amount} is finer than a cent; amounts are stored \
+                 to two decimal places"
+            )
+            .into(),
+        );
+        return Err(error);
+    }
+
     if splits.is_empty() {
         return Ok(());
     }
@@ -112,18 +135,6 @@ pub fn validate_splits_sum(
             );
             return Err(error);
         }
-    }
-
-    if crate::utils::decimal::is_finer_than_cents(transaction_amount) {
-        let mut error = validator::ValidationError::new("amount_scale_too_fine");
-        error.message = Some(
-            format!(
-                "Amount {transaction_amount} is finer than a cent; amounts are stored \
-                 to two decimal places"
-            )
-            .into(),
-        );
-        return Err(error);
     }
 
     let total: BigDecimal = splits.iter().sum();

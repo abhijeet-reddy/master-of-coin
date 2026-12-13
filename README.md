@@ -2,6 +2,9 @@
 
 A personal finance tracker application to manage finances comprehensively, including multi-account management, transaction tracking with split payments, debt tracking, and budget management.
 
+**Read [PRINCIPLES.md](PRINCIPLES.md) before changing behaviour.** It records the product
+decisions the code is required to obey, each with the quote that established it.
+
 ## Features
 
 - **Multi-Account Management**: Support for checking, savings, credit cards, investments, and cash accounts
@@ -282,10 +285,11 @@ docker-compose down
 
 This is a personal project, but suggestions and improvements are welcome. Please follow these guidelines:
 
-1. Follow the existing code style
-2. Write tests for new features
-3. Update documentation as needed
-4. Keep commits atomic and well-described
+1. Read [PRINCIPLES.md](PRINCIPLES.md) and do not work around anything in it
+2. Follow the existing code style
+3. Write tests for new features
+4. Update documentation as needed
+5. Keep commits atomic and well-described
 
 ## License
 

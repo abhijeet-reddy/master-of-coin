@@ -19,6 +19,8 @@ pub mod person;
 pub mod person_split_config;
 pub mod portfolio_sync;
 pub mod schedule;
+pub mod split_group;
+pub mod split_group_config;
 pub mod split_provider;
 pub mod split_sync_record;
 pub mod transaction;
@@ -39,6 +41,8 @@ pub use debt_transaction_metadata::{DebtTransactionMetadata, NewDebtTransactionM
 pub use investment_provider::{InvestmentProviderRecord, NewInvestmentProvider};
 pub use person::{CreatePerson, Person, UpdatePerson};
 pub use person_split_config::{PersonSplitConfig, UpdatePersonSplitConfig};
+pub use split_group::{SplitGroup, SplitGroupMember};
+pub use split_group_config::SplitGroupConfig;
 pub use split_provider::{SplitProvider, UpdateSplitProvider};
 pub use split_sync_record::{SplitSyncRecord, SyncStatus, UpdateSplitSyncRecord};
 pub use transaction::{CreateTransaction, Transaction, UpdateTransaction};
@@ -54,6 +58,8 @@ pub use budget_range::NewBudgetRange;
 pub use category::NewCategory;
 pub use person::NewPerson;
 pub use person_split_config::NewPersonSplitConfig;
+pub use split_group::{NewSplitGroup, NewSplitGroupMember};
+pub use split_group_config::NewSplitGroupConfig;
 pub use split_provider::NewSplitProvider;
 pub use split_sync_record::NewSplitSyncRecord;
 pub use transaction::NewTransaction;
@@ -72,6 +78,10 @@ pub use investment_provider::ConnectInvestmentProviderRequest;
 pub use person::{CreatePersonRequest, UpdatePersonRequest};
 pub use person_split_config::SetPersonSplitConfigRequest;
 pub use portfolio_sync::PortfolioSyncRequest;
+pub use split_group::{
+    CreateSplitGroupRequest, SetSplitGroupMembersRequest, UpdateSplitGroupRequest,
+};
+pub use split_group_config::SetSplitGroupConfigRequest;
 pub use split_provider::CreateSplitProviderRequest;
 pub use transaction::{
     CreateTransactionRequest, DeleteTransactionQuery, TransactionFilter, TransactionType,
@@ -94,6 +104,11 @@ pub use person_split_config::PersonSplitConfigResponse;
 pub use portfolio_sync::{
     AccountSyncResult, PortfolioSyncJobResponse, PortfolioSyncReport, StartPortfolioSyncResponse,
 };
+pub use split_group::{
+    ProviderGroupMemberResponse, ProviderGroupResponse, SplitGroupConfigInfo,
+    SplitGroupMemberResponse, SplitGroupResponse,
+};
+pub use split_group_config::SplitGroupConfigResponse;
 pub use split_provider::{SplitProviderResponse, SplitwiseCredentials};
 pub use split_sync_record::SplitSyncStatusResponse;
 pub use transaction::TransactionResponse;

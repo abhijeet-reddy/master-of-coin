@@ -153,6 +153,7 @@ pub async fn settle_debt(
         amount: signed_amount,
         date: chrono::Utc::now(),
         notes: Some(format!("Settlement of debt with {}", person.name)),
+        split_group_id: None,
     };
 
     let transaction =

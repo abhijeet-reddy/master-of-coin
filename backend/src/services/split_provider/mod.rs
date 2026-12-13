@@ -9,7 +9,8 @@ pub use splitwise::SplitwiseProvider;
 pub use stub::StubSplitProvider;
 pub use types::{
     CreateExternalExpense, ExpenseUser, ExternalExpenseDetail, ExternalExpenseResult,
-    ExternalExpenseUser, SplitProviderError, UpdateExternalExpense,
+    ExternalExpenseUser, ExternalGroup, ExternalGroupMember, SplitProviderError,
+    UpdateExternalExpense,
 };
 
 use std::collections::HashMap;
@@ -152,6 +153,31 @@ pub trait SplitProvider: Send + Sync {
         credentials: &Value,
         external_expense_id: &str,
     ) -> Result<Option<ExternalExpenseDetail>, SplitProviderError>;
+
+    /// List the groups that exist on the external platform, with their members.
+    ///
+    /// A MOC split group maps onto one of these, so the owner picks the mapping from
+    /// this list, and the push path validates every MOC member against the returned
+    /// member list before sending an expense.
+    ///
+    /// Unlike friend listing (which is done with raw `reqwest` straight from
+    /// `handlers/split_providers.rs`), group listing has to live on the trait: the
+    /// pre-push membership check runs inside `SplitSyncService`, which only reaches
+    /// providers through this interface, and the integration tests need a stub seam.
+    ///
+    /// # Returns
+    ///
+    /// Every group the credentials can see, including the owner in `members`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SplitProviderError::NotSupported` when the provider has no group
+    /// concept this client can read. That is a permanent answer, not a failure, and
+    /// callers must treat it as "no mapping is possible here" rather than retrying.
+    async fn get_groups(
+        &self,
+        credentials: &Value,
+    ) -> Result<Vec<ExternalGroup>, SplitProviderError>;
 
     /// Validate that credentials are still valid
     ///

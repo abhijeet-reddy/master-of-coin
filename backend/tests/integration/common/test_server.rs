@@ -5,8 +5,6 @@
 //! setup, and provides convenient access to the test server.
 
 use axum_test::TestServer;
-use diesel::PgConnection;
-use diesel::r2d2::{self, ConnectionManager};
 use master_of_coin_backend::services::exchange_rate_service::{
     ExchangeRateProvider, MockExchangeRateProvider,
 };
@@ -50,8 +48,19 @@ pub async fn create_test_server() -> TestServer {
     // Load test configuration
     let config = create_test_config();
 
-    // Create database connection pool
-    let db_pool = create_test_db_pool();
+    // ⛔ THE SHARED POOL, DIRECTLY. There is no local wrapper to revert.
+    //
+    // This used to call a one-line `create_test_db_pool()` that delegated to
+    // `super::get_test_db_pool()`. The delegation was the whole fix for 426 of the 488
+    // per-run pool constructions -- and `api::test_harness` claimed to prove it while being
+    // structurally unable to: the build counter lives inside `get_test_db_pool`, so a wrapper
+    // reverted to building its own pool would not have moved it and every assertion would
+    // have stayed green.
+    //
+    // ⇒ Deleting the wrapper is cheaper than asserting it. A function whose only failure mode
+    // is "someone stops it delegating" should not exist when the call it delegates to is this
+    // short.
+    let db_pool = super::get_test_db_pool();
 
     // Use mock exchange rate provider — no real API calls in tests
     let exchange_provider: Arc<dyn ExchangeRateProvider> =
@@ -105,30 +114,6 @@ fn create_test_config() -> Config {
         encryption_key_configured: false,
         soft_delete_retention_days: 30,
     }
-}
-
-/// Creates a database connection pool for testing.
-///
-/// This function creates a connection pool with test-appropriate settings:
-/// - Smaller pool size (5 connections)
-/// - Uses test database URL
-/// - Configured for integration test workloads
-///
-/// # Returns
-///
-/// A database connection pool
-///
-/// # Panics
-///
-/// Panics if the database connection pool cannot be created
-fn create_test_db_pool() -> master_of_coin_backend::DbPool {
-    let database_url = get_test_database_url();
-    let manager = ConnectionManager::<PgConnection>::new(database_url);
-
-    r2d2::Pool::builder()
-        .max_size(5)
-        .build(manager)
-        .expect("Failed to create test database pool")
 }
 
 /// Helper to get the base URL for a test server.

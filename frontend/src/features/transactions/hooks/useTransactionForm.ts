@@ -54,6 +54,8 @@ export function useTransactionForm(input: TxFormInput, onSaved: () => void) {
 
   const submit = form.handleSubmit(async (values) => {
     try {
+      // `splits` is always sent: the frontend owns the arithmetic and the backend
+      // validates it. No dirty-map subscription, because there is nothing to infer.
       await save.mutateAsync(planSubmit(values, editing));
       onSaved();
     } catch (err) {

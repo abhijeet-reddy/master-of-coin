@@ -24,6 +24,12 @@ pub struct Transaction {
     pub updated_at: DateTime<Utc>,
     pub is_deleted: bool,
     pub deleted_at: Option<DateTime<Utc>>,
+    /// The split group this transaction was split by, when it was.
+    ///
+    /// NULL for every free-form split and for every transaction that predates the
+    /// feature, which is what keeps the existing behaviour untouched. Must stay LAST
+    /// to match the column order in `schema.rs`: Diesel maps `Queryable` by position.
+    pub split_group_id: Option<Uuid>,
 }
 
 #[derive(Debug, Insertable)]
@@ -36,6 +42,10 @@ pub struct NewTransaction {
     pub amount: BigDecimal,
     pub date: DateTime<Utc>,
     pub notes: Option<String>,
+    /// `None` for every construction site that has nothing to do with splitting.
+    /// Adding this field deliberately breaks all of them at compile time rather than
+    /// letting any of them quietly default.
+    pub split_group_id: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -56,6 +66,15 @@ pub struct UpdateTransaction {
     pub amount: Option<BigDecimal>,
     pub date: Option<DateTime<Utc>>,
     pub notes: Option<String>,
+    /// `None` = leave the column alone, `Some(None)` = set it to NULL,
+    /// `Some(Some(id))` = set it.
+    ///
+    /// Every other field here is a plain `Option` and therefore CANNOT be cleared:
+    /// the repository applies each one under `if let Some(..)`, so a JSON `null`
+    /// is indistinguishable from an omitted field and becomes a no-op. Clearing a
+    /// group has to be expressible, so this field is the first double-`Option` on
+    /// the transaction update path.
+    pub split_group_id: Option<Option<Uuid>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,8 +88,9 @@ pub enum TransactionType {
 pub struct TransactionSplitInput {
     pub person_id: Uuid,
     /// Amount must be positive and non-zero
-    #[validate(range(min = 0.01, message = "Split amount must be greater than 0"))]
-    pub amount: f64,
+    #[validate(custom(function = "crate::models::transaction_split::validate_positive_decimal"))]
+    #[serde(deserialize_with = "crate::utils::decimal::deserialize_money")]
+    pub amount: BigDecimal,
 }
 
 // Request DTOs
@@ -88,8 +108,9 @@ pub struct CreateTransactionRequest {
     pub title: String,
 
     /// Amount must be non-zero (can be negative for expenses)
-    #[validate(custom(function = "validate_amount_not_zero"))]
-    pub amount: f64,
+    #[validate(custom(function = "validate_decimal_not_zero"))]
+    #[serde(deserialize_with = "crate::utils::decimal::deserialize_money")]
+    pub amount: BigDecimal,
 
     pub date: DateTime<Utc>,
 
@@ -106,13 +127,28 @@ pub struct CreateTransactionRequest {
     /// preserving the existing behaviour of syncing on create.
     #[serde(default)]
     pub skip_split_sync: bool,
+
+    /// Records WHICH saved group this transaction was split by. Not an instruction.
+    ///
+    /// ⛔ Omitting `splits` does NOT generate anything. This doc used to say "equal shares
+    /// are generated for every member plus the owner", which was true until the 2026-12-12
+    /// ruling deleted every derivation arm -- and it then sat on the public request type,
+    /// telling an API caller the server would do arithmetic it no longer does.
+    ///
+    /// ⇒ So: send `splits` with the group, or get a transaction labelled with a group and no
+    /// rows. The client computes the division (`features/transactions/lib/ledger.ts`) and the
+    /// server validates what arrives.
+    #[serde(default)]
+    pub split_group_id: Option<Uuid>,
 }
 
 // Custom validator for amount not being zero
-fn validate_amount_not_zero(amount: f64) -> Result<(), validator::ValidationError> {
-    if amount == 0.0 {
+/// A transaction amount may be negative (an expense) or positive (income) but never zero.
+fn validate_decimal_not_zero(amount: &BigDecimal) -> Result<(), validator::ValidationError> {
+    use bigdecimal::Zero;
+    if amount.is_zero() {
         let mut error = validator::ValidationError::new("amount_zero");
-        error.message = Some("Transaction amount cannot be zero".into());
+        error.message = Some("Amount cannot be zero".into());
         return Err(error);
     }
     Ok(())
@@ -131,11 +167,27 @@ fn validate_transaction_request(
                 error
             })?;
         }
-
-        // Validate splits sum using the function from transaction_split module
-        let split_amounts: Vec<f64> = splits.iter().map(|s| s.amount).collect();
-        transaction_split::validate_splits_sum(&split_amounts, req.amount)?;
     }
+
+    // ⛔ CALLED UNCONDITIONALLY, INCLUDING WITH NO SPLITS AT ALL.
+    //
+    // This was inside the `if let` above, so a create with no `splits` never reached it and
+    // the amount's 2dp check never ran -- an amount of -33.333333333333336 was accepted and
+    // stored as -33.33. The sum check is vacuous on an empty slice by design (nothing to
+    // sum); the AMOUNT check is not, and it lives in the same function.
+    //
+    // ⇒ Exact decimals. ⛔ NOT "normalised to 2dp at the DTO boundary" -- that is what this
+    // comment used to say, and if it were true the scale check below would be dead code.
+    // `deserialize_money` is EXACT: a typed `25.01` arrives as `25.01` and a computed
+    // `33.333333333333336` arrives with all its digits. The 2dp rule is enforced by
+    // `validate_splits_sum`, not by the deserialiser, which is why it has to run on every
+    // path including this one.
+    let split_amounts: Vec<BigDecimal> = req
+        .splits
+        .as_ref()
+        .map(|splits| splits.iter().map(|s| s.amount.clone()).collect())
+        .unwrap_or_default();
+    transaction_split::validate_splits_sum(&split_amounts, &req.amount)?;
     Ok(())
 }
 
@@ -152,8 +204,13 @@ pub struct UpdateTransactionRequest {
     pub title: Option<String>,
 
     /// Amount must be non-zero if provided
-    #[validate(custom(function = "validate_optional_amount_not_zero"))]
-    pub amount: Option<f64>,
+    // `validator` unwraps the Option and hands the inner value to the function.
+    #[validate(custom(function = "validate_decimal_not_zero"))]
+    #[serde(
+        default,
+        deserialize_with = "crate::utils::decimal::deserialize_money_opt"
+    )]
+    pub amount: Option<BigDecimal>,
 
     pub date: Option<DateTime<Utc>>,
 
@@ -162,16 +219,33 @@ pub struct UpdateTransactionRequest {
 
     #[validate(nested)]
     pub splits: Option<Vec<TransactionSplitInput>>,
+
+    /// Set, change, or clear the split group.
+    ///
+    /// Absent leaves it alone, `null` clears it, a value sets it.
+    ///
+    /// The double-`Option` is load-bearing twice over. First, this struct has no
+    /// `#[serde(deny_unknown_fields)]` — deliberately, because the frontend posts
+    /// create-shaped bodies to the update endpoint, so rejecting unknown fields here
+    /// would break an existing contract — which means a field MISSING from this struct
+    /// is accepted, dropped, and answered with a 200. Second, a plain `Option` could
+    /// not express "clear", because the repository applies updates under
+    /// `if let Some(..)`, which makes a JSON `null` a no-op.
+    #[serde(default, deserialize_with = "deserialize_optional_uuid_field")]
+    pub split_group_id: Option<Option<Uuid>>,
 }
 
-// Custom validator for optional amount not being zero
-fn validate_optional_amount_not_zero(amount: f64) -> Result<(), validator::ValidationError> {
-    if amount == 0.0 {
-        let mut error = validator::ValidationError::new("amount_zero");
-        error.message = Some("Transaction amount cannot be zero".into());
-        return Err(error);
-    }
-    Ok(())
+/// Deserialize a double-`Option` UUID: absent stays `None`, `null` becomes
+/// `Some(None)`, a value becomes `Some(Some(v))`.
+///
+/// The `Uuid` counterpart of `models::person::deserialize_optional_field`.
+fn deserialize_optional_uuid_field<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<Uuid>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::deserialize(deserializer)?))
 }
 
 // Filter for querying transactions (renamed from TransactionFilters to match mod.rs export)
@@ -348,6 +422,11 @@ pub struct TransactionResponse {
     /// Computed date when the transaction will be permanently purged (None if not deleted)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permanent_delete_at: Option<DateTime<Utc>>,
+    /// The split group this transaction was split by, or null for a free-form split.
+    ///
+    /// Always serialised, including when null: a client needs to tell "no group" from
+    /// "the server does not know about groups", and omitting the key conflates them.
+    pub split_group_id: Option<Uuid>,
 }
 
 impl From<Transaction> for TransactionResponse {
@@ -368,6 +447,7 @@ impl From<Transaction> for TransactionResponse {
             updated_at: transaction.updated_at,
             deleted_at: transaction.deleted_at,
             permanent_delete_at: None, // Computed in service layer
+            split_group_id: transaction.split_group_id,
         }
     }
 }
@@ -418,6 +498,7 @@ impl From<crate::repositories::transaction::TransactionWithDebtInfo> for Transac
             updated_at: info.transaction.updated_at,
             deleted_at,
             permanent_delete_at: None, // Computed in service layer
+            split_group_id: info.transaction.split_group_id,
         }
     }
 }

@@ -250,6 +250,38 @@ diesel::table! {
 }
 
 diesel::table! {
+    split_group_configs (id) {
+        id -> Uuid,
+        split_group_id -> Uuid,
+        split_provider_id -> Uuid,
+        #[max_length = 255]
+        external_group_id -> Varchar,
+        created_at -> Timestamptz,
+        updated_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    split_group_members (id) {
+        id -> Uuid,
+        split_group_id -> Uuid,
+        person_id -> Uuid,
+        created_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    split_groups (id) {
+        id -> Uuid,
+        user_id -> Uuid,
+        #[max_length = 255]
+        name -> Varchar,
+        created_at -> Timestamptz,
+        updated_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
     use diesel::sql_types::*;
     use super::sql_types::SplitProviderType;
 
@@ -308,6 +340,7 @@ diesel::table! {
         updated_at -> Timestamptz,
         is_deleted -> Bool,
         deleted_at -> Nullable<Timestamptz>,
+        split_group_id -> Nullable<Uuid>,
     }
 }
 
@@ -372,6 +405,11 @@ diesel::joinable!(people -> users (user_id));
 diesel::joinable!(person_split_configs -> people (person_id));
 diesel::joinable!(person_split_configs -> split_providers (split_provider_id));
 diesel::joinable!(schedules -> users (user_id));
+diesel::joinable!(split_group_configs -> split_groups (split_group_id));
+diesel::joinable!(split_group_configs -> split_providers (split_provider_id));
+diesel::joinable!(split_group_members -> people (person_id));
+diesel::joinable!(split_group_members -> split_groups (split_group_id));
+diesel::joinable!(split_groups -> users (user_id));
 diesel::joinable!(split_providers -> users (user_id));
 diesel::joinable!(split_sync_records -> split_providers (split_provider_id));
 diesel::joinable!(split_sync_records -> transaction_splits (transaction_split_id));
@@ -379,6 +417,7 @@ diesel::joinable!(transaction_splits -> people (person_id));
 diesel::joinable!(transaction_splits -> transactions (transaction_id));
 diesel::joinable!(transactions -> accounts (account_id));
 diesel::joinable!(transactions -> categories (category_id));
+diesel::joinable!(transactions -> split_groups (split_group_id));
 diesel::joinable!(transactions -> users (user_id));
 diesel::joinable!(user_preferences -> users (user_id));
 
@@ -396,6 +435,9 @@ diesel::allow_tables_to_appear_in_same_query!(
     people,
     person_split_configs,
     schedules,
+    split_group_configs,
+    split_group_members,
+    split_groups,
     split_providers,
     split_sync_records,
     transaction_splits,

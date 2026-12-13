@@ -113,6 +113,8 @@ export interface Transaction {
   permanent_delete_at?: string;
   created_at: string;
   updated_at: string;
+  /** The split group this transaction was split by, or null for a free-form split. */
+  split_group_id?: string | null;
 }
 
 // Transfer metadata attached to transactions that are part of a transfer
@@ -152,6 +154,8 @@ export interface EnrichedTransaction {
   permanent_delete_at?: string;
   created_at: string;
   updated_at: string;
+  /** The split group this transaction was split by, or null for a free-form split. */
+  split_group_id?: string | null;
 }
 
 // Transfer request/response types
@@ -211,6 +215,14 @@ export interface CreateTransactionRequest {
   account_id: string;
   category_id?: string;
   notes?: string;
+  /**
+   * The saved split group this transaction is split by.
+   *
+   * On CREATE, omit it for a free-form split. On UPDATE, send `null` to CLEAR it:
+   * the backend distinguishes absent (leave alone) from null (clear), which is why
+   * this is `string | null` and not just `string`.
+   */
+  split_group_id?: string | null;
   splits?: {
     person_id: string;
     amount: number; // Backend expects f64 (number)
@@ -265,6 +277,8 @@ export interface UpdateTransactionRequest {
   account_id?: string;
   category_id?: string;
   notes?: string;
+  /** Absent leaves the group alone; `null` clears it; a value sets it. */
+  split_group_id?: string | null;
   splits?: {
     person_id: string;
     amount: number; // Backend expects f64 (number)

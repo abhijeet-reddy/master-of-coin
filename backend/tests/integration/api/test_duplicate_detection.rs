@@ -36,6 +36,7 @@ fn create_test_transaction_in_db(
         amount: BigDecimal::from_str(amount).unwrap(),
         date,
         notes: Some("Test transaction".to_string()),
+        split_group_id: None,
     };
 
     diesel::insert_into(transactions::table)

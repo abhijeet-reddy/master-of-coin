@@ -80,9 +80,17 @@ pub struct UpdateTransactionSplitRequest {
 /// EUR 100 stores four rows of 20.01 and the payer keeps 19.96; an equality check would
 /// reject every correct group split.
 ///
-/// ⛔ AND IT NO LONGER TOUCHES `f64`. The amounts arrive as `BigDecimal`, normalised to 2dp
-/// at the DTO boundary by `utils::decimal::deserialize_money`, so the value validated here
-/// **is** the value stored. That gap was the whole defect class:
+/// ⛔ AND IT NO LONGER TOUCHES `f64`. The amounts arrive as exact `BigDecimal` from
+/// `utils::decimal::deserialize_money`, so the value validated here **is** the value stored.
+///
+/// ⛔ NOT "normalised to 2dp at the DTO boundary" -- that is what this doc used to claim, and
+/// **if it were true the two scale checks below would be dead code.** `deserialize_money` is
+/// exact: a typed `25.01` arrives as `25.01` and a computed `33.333333333333336` arrives with
+/// all of its digits. The 2dp rule is enforced *here*, by those checks, which is why they have
+/// to run on every path. The same false sentence was deleted from `transaction.rs` in the same
+/// round; this was its fifth surface.
+///
+/// That gap was the whole defect class:
 ///
 /// - summing `f64` falsely rejected **13.3% of exact full allocations** — `0.15` as three
 ///   shares of `0.05` sums to `0.15000000000000002`, which is `> 0.15`, and that case is a

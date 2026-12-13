@@ -38,15 +38,30 @@ const positive = (v: string) => Number.isFinite(Number(v)) && Number(v) > 0;
  * ⇒ And I had swept it -- over 0.01..200.00, where there are none -- then stated the result
  * without its domain. A tolerance that works at the scale you tested is not a tolerance.
  *
- * ⇒ So there is no tolerance now: the decimal places are counted on the STRING the user
- * typed. Exact, scale-free, and it cannot drift with magnitude. Non-plain-decimal input
- * (exponent notation, pasted junk) defers to `positive` and to the server's exact check
- * rather than being guessed at here.
+ * ⛔ AND THE STRING REPAIR SHIPPED TWO FALSE REFUSALS OF ITS OWN, THEN THE OBVIOUS FIX FOR
+ * THOSE SHIPPED THREE MORE. Both were found by review, neither by me, and the sequence is the
+ * reason this function now checks the VALUE THAT GOES OVER THE WIRE and nothing else:
+ *
+ * 1. Counting CHARACTERS after the point refused `1.500`, `5.000`, `25.000` -- anything a
+ *    spreadsheet or a bank export has padded -- with "Amounts go to two decimal places", **a
+ *    message untrue of the input**. The float version it replaced accepted all of them.
+ * 2. Stripping trailing zeros fixed those and then refused `1e2`, `1.005e3` and `0x10`, whose
+ *    values are 100, 1005 and 16. ⇒ **A predicate on the typed TEXT cannot be right, because
+ *    the text is not what is validated.** `planSubmit` sends `Number(v)`.
+ *
+ * ⇒ So: parse, then ask whether the number survives a round-trip through two decimals. Exact
+ * at every magnitude, nothing to tune, and it is the same question the server asks of the same
+ * value. Non-numeric input defers to `positive`/`money`, which own that message.
+ *
+ * Measured on this version: **0 false refusals across all 20,000,000 two-decimal values from
+ * 0.01 to 200,000.00**, and 0 disagreements against an independent wire-level oracle over
+ * 500,000 randomised magnitudes spanning 1e-5..1e9. ⇒ The first attempt was cleared by a sweep
+ * that stopped at 200.00; this one is swept past the band it would have had to cross.
  */
 const atMostCents = (v: string) => {
-  const m = v.trim().match(/^[+-]?\d*(?:\.(\d*))?$/);
-  if (!m) return true;
-  return (m[1] ?? '').length <= 2;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return true;
+  return Number(n.toFixed(2)) === n;
 };
 const money = (v: string) => v.trim() !== '' && Number.isFinite(Number(v)) && Number(v) >= 0;
 

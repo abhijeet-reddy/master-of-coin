@@ -16,7 +16,12 @@ import {
 import type { TxFormValues } from '../../forms/transactionForm';
 import { usePeople } from '../../hooks/useTxQueries';
 import { groupOptions, useSplitGroups, wouldBlockSync } from '@/features/split-groups';
-import { equalGroupShares, equalSplits, payerShare, round2 } from '../../lib/ledger';
+// ⛔ `payerShare` is deliberately NOT imported any more. It has no production caller: the
+// dialog shows `mine`, derived from the rows. It survives in `lib/ledger.ts` as the oracle the
+// shared vector asserts against (`splitVector.test.ts`), the same arrangement as
+// `equal_member_shares` on the Rust side -- a function kept because a fixture pins it, with the
+// reason written down so nobody deletes it as dead or re-wires a component to it.
+import { equalGroupShares, equalSplits, round2 } from '../../lib/ledger';
 import { personOptions } from '../../lib/options';
 import { FormAlert } from '../FormAlert';
 import styles from './Dialogs.module.css';
@@ -191,13 +196,22 @@ export function SplitFields({ currency }: { currency: string }) {
         </Field>
       ) : null}
       {/* ⛔ Says why picking this group changed no shares. Without it, the picker appears to
-          have done nothing at all, which reads as a broken dialog. */}
+          have done nothing at all, which reads as a broken dialog.
+
+          ⛔ AND THE PROMISE IS SCOPED TO "A NEW SPLIT" BECAUSE IT IS FALSE ON AN EDIT. The
+          copy said "saving with this group will be refused until the people in the split are
+          members of it". True on create -- the stranger check there grandfathers nothing, and
+          says so in its own comment. **False on update**, where `grandfathered` is the set of
+          person_ids that already hold a row (`transaction_service.rs`, the update stranger
+          check), so opening a saved split, picking a memberless group and saving returns 200.
+          ⇒ A dialog that overstates a guarantee is the same defect as a comment that does, and
+          this PR has spent the night deleting the comment version. */}
       {pickedGroup && (pickedGroup.members?.length ?? 0) === 0 ? (
         <FormAlert>
           {pickedGroup.name} has no members yet, so there is nobody to split with. The
-          shares below were left as they were, and saving with this group will be refused
-          until the people in the split are members of it. Add people to the group, or pick
-          a different one.
+          shares below were left as they were. A NEW split with this group will be refused
+          until the people in it are members. Add people to the group, or pick a different
+          one.
         </FormAlert>
       ) : null}
       {pickedGroup && wouldBlockSync(pickedGroup) ? (
@@ -209,13 +223,23 @@ export function SplitFields({ currency }: { currency: string }) {
       {/* ⛔ NO PREVIEW ENDPOINT. The rows below ARE the shares, computed here when the
           group was picked. The server used to compute a preview and the UI displayed it;
           the 12 Dec ruling reverses that, so there is nothing to fetch and nothing to be
-          stale. `payerShare` is the remainder and is display-only — the backend has no
-          payer row and recomputes the same remainder when it pushes. */}
+          stale.
+
+          ⛔ AND THIS FIGURE IS `mine`, NOT `payerShare(total, fields.length)`. It was the
+          latter, which is the remainder of an EQUAL division and therefore ignores what is
+          actually in the rows. On the saved 50/30/10 split of 90.00 the dialog said "Your
+          share is 22.50" in this line and "My share 0.00" in the totals below it -- two
+          different payer shares on screen at once, and the 22.50 was the false one: the
+          members already take the whole 90.00. Found by browser-agent clicking the fixture,
+          not by any test; no test renders this line.
+
+          ⇒ `mine` is `total - others`, computed from the rows themselves, which is also
+          exactly what the backend computes at push time (`payer_owed = abs_amount -
+          total_split`). So this now agrees with the totals row AND with the provider. */}
       {splitGroupId && fields.length > 0 ? (
         <p className={styles.hint}>
           Split {fields.length + 1} ways with {pickedGroup?.name ?? 'the group'}. Your share
-          is <Money amount={Number(payerShare(total, fields.length))} currency={currency}
-            sign={SignDisplay.Never} />
+          is <Money amount={mine} currency={currency} sign={SignDisplay.Never} />
           . Edit any row to change it.
         </p>
       ) : (

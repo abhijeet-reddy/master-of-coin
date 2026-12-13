@@ -244,6 +244,38 @@ describe('txFormSchema: an amount too small to split', () => {
     expect(txFormSchema.safeParse(big).success).toBe(true);
   });
 
+  it('⛔ accepts a PADDED amount: 1.500 was refused by the second fix', () => {
+    // ⛔ THE REGRESSION GUARD FOR THE REPAIR OF THE REPAIR.
+    //
+    // Fix 1 (float tolerance) refused 131072.02. Fix 2 counted CHARACTERS after the point and
+    // refused `1.500` / `5.000` / `25.000` -- padding a spreadsheet or a bank export produces
+    // for free -- telling the owner "Amounts go to two decimal places" about an input with ONE
+    // decimal place. Fix 3 stripped trailing zeros and then refused `1e2` (= 100), `1.005e3`
+    // (= 1005) and `0x10` (= 16).
+    //
+    // ⇒ Three attempts, three false-refusal sets, one cause: **the predicate was reading the
+    // typed TEXT when the thing validated is `Number(v)`** -- that is what `planSubmit` sends
+    // and what the server parses. So the check now parses first and asks whether the number
+    // survives a two-decimal round trip.
+    //
+    // These are the values each attempt got wrong, pinned by name so the next author cannot
+    // "simplify" back into any of them.
+    for (const amount of ['1.500', '5.000', '25.000', '1.5000000', '0.100', '1e2', '1.005e3']) {
+      const ok = { ...baseForm, amount, split_enabled: false, splits: [] };
+      expect(txFormSchema.safeParse(ok).success, `${amount} must be accepted`).toBe(true);
+    }
+  });
+
+  it('⛔ refuses exponent notation that IS finer than a cent, instead of failing open', () => {
+    // Fix 2 returned `true` for anything the plain-decimal regex did not match, so `1.0005e1`
+    // (= 10.005) sailed through the form and came back as a 422 from the server -- the exact
+    // "discover on save that it was never storable" UX this refinement exists to prevent.
+    for (const amount of ['1.0005e1', '1e-3', '1.5e-7']) {
+      const bad = { ...baseForm, amount, split_enabled: false, splits: [] };
+      expect(txFormSchema.safeParse(bad).success, `${amount} must be refused`).toBe(false);
+    }
+  });
+
   it('still refuses three decimals at every scale', () => {
     // The other direction, at both ends, so the string check cannot be relaxed into
     // accepting sub-cent input for large values.

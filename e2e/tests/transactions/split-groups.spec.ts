@@ -145,6 +145,10 @@ async function txWithShares(
     date: new Date().toISOString(),
     split_group_id: groupId,
     splits: shares,
+    // ⛔ The fixture must not fire the real provider push. Every backend integration test
+    // sets this; omitting it leaves each fixture triggering fire-and-forget split sync, which
+    // is a no-op with no provider configured but is not something a test should depend on.
+    skip_split_sync: true,
   });
 }
 
@@ -216,13 +220,28 @@ test.describe("Split groups: the dialog (#107)", () => {
 
     const d = page.getByRole("dialog", { name: "Edit transaction" });
     await expect(d).toBeVisible();
-    // The rows as stored, read back through the form. 22.50 here is the bug.
     await expect(owes(d)).toHaveCount(3);
-    await expect(owes(d).nth(0)).not.toHaveValue("22.50");
-    const shown = await owes(d).evaluateAll((els) =>
-      els.map((e) => (e as HTMLInputElement).value).sort(),
-    );
-    expect(shown).toEqual(["10.00", "30.00", "50.00"]);
+    // ⛔ COMPARED AS NUMBERS, NOT STRINGS, AND THE REASON IS NOT STYLE.
+    //
+    // The server returns `"50.00"` (`transaction_split.rs`: `format!("{:.2}", ..)`), but
+    // `txFormDefaults` pipes every amount through `abs = (v) => String(Math.abs(toNumber(v)))`,
+    // so the DOM value is `"50"`. Asserting `"50.00"` fails against a CORRECT app and reads as
+    // a B1 regression -- the worst possible false positive for this particular case.
+    //
+    // ⇒ Numeric comparison also removes a latent string-sort bug: `"100.00" < "20.00"`.
+    // `duplicate-transaction.spec.ts` hit the same formatting question and solved it with a
+    // regex ("the copy may show 4.5 or 4.50"); numbers are the same idea without the regex.
+    const shown = (
+      await owes(d).evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value))
+    )
+      .map(Number)
+      .sort((a, b) => a - b);
+    expect(shown).toEqual([10, 30, 50]);
+
+    // The payer's share stated in the dialog must be the remainder of the ACTUAL rows, which
+    // on 50/30/10 of 90.00 is 0.00. It read 22.50 (an equal-division remainder that ignores
+    // the rows) while the totals row said 0.00 -- two payer shares on screen at once.
+    await expect(d).not.toContainText("Your share is 22.50");
 
     await d.getByLabel("Title").fill(`${title} edited`);
     await d.getByRole("button", { name: "Save changes" }).click();
@@ -319,12 +338,17 @@ test.describe("Split groups: the dialog (#107)", () => {
     await d.getByRole("button", { name: "Add person" }).click();
     await d.getByRole("combobox", { name: "Person 1" }).click();
     await page.getByRole("option", { name: friend.name }).click();
-    await owes(d).nth(0).fill("12.00");
+    // ⛔ 5.00, NOT 12.00, AND THE DIFFERENCE IS THE WHOLE TEST.
+    //
+    // At amount 24 with one row, `equalGroupShares(24, 1)` is ALSO 12.00 -- so "12.00 is still
+    // there" could not distinguish "left alone" from "re-derived", and the assertion had no
+    // power over the fix. 5.00 is a value no derivation produces here.
+    await owes(d).nth(0).fill("5.00");
 
     await pickGroup(page, d, empty.name);
 
     await expect(owes(d)).toHaveCount(1);
-    await expect(owes(d).nth(0)).toHaveValue("12.00");
+    await expect(owes(d).nth(0)).toHaveValue("5.00");
     await expect(d).toContainText("has no members yet");
   });
 
@@ -368,9 +392,32 @@ test.describe("Split groups: the dialog (#107)", () => {
     const title = tag("E2E sg band ");
     const d = await openAdd(page);
     await fillBasics(page, d, title, "131072.02");
+    // ⛔ ASSERTED BEFORE THE SUBMIT, NOT AFTER IT.
+    //
+    // This was `toBeHidden()` followed by `not.toContainText("two decimal places")`. Once the
+    // dialog is detached `toContainText` cannot resolve, so the NEGATED form passes for any
+    // argument -- it passed for `""`. An unfailable assertion is worse than none, because it
+    // reads as coverage.
     await d.getByRole("button", { name: "Add transaction" }).click();
     await expect(d).toBeHidden();
-    await expect(d).not.toContainText("two decimal places");
+  });
+
+  /**
+   * The other side of the same repair: a padded amount must still be accepted.
+   *
+   * ⛔ The first fix for the band counted CHARACTERS after the decimal point, so `1.500` --
+   * which is one significant decimal, and which a spreadsheet or bank export produces
+   * routinely -- was refused with "Amounts go to two decimal places", a message untrue of the
+   * input. The second counted significant characters and then refused `1e2`. The check now
+   * tests the NUMBER that `planSubmit` actually sends, which is what the server validates.
+   */
+  test("a padded amount like 1.500 is accepted", async ({
+    authenticatedPage: page,
+  }) => {
+    const d = await openAdd(page);
+    await fillBasics(page, d, tag("E2E sg padded "), "1.500");
+    await d.getByRole("button", { name: "Add transaction" }).click();
+    await expect(d).toBeHidden();
   });
 
   /**
@@ -398,13 +445,31 @@ test.describe("Split groups: the dialog (#107)", () => {
     await expect(owes(d1)).toHaveCount(2);
     for (let i = 0; i < 2; i++) await expect(owes(d1).nth(i)).toHaveValue("30.00");
     await d1.getByRole("button", { name: "Cancel" }).click();
+    await expect(d1).toBeHidden();
 
+    // ⛔ ADDED THROUGH `page.request`, WHICH SHARES THE SESSION BUT NOT THE QUERY CACHE --
+    // that is what makes this a stale-cache test rather than a round trip.
     const third = await createPerson(page, tag("E2E sg stale p3 "));
     await ok(page, "PUT", `/split-groups/${g.id}/members`, {
       person_ids: [...people.map((p) => p.id), third.id],
     });
 
-    const d2 = await openAdd(page);
+    // ⛔ NO NAVIGATION HERE, AND THAT IS THE ENTIRE POWER OF THIS TEST.
+    //
+    // The first draft called `openAdd` again, which goes through `openLedger` -> `page.goto`.
+    // A full navigation builds a NEW `QueryClient` (it is a module-level singleton with no
+    // persister -- `grep persistQueryClient frontend/src` finds nothing), so membership is
+    // refetched whatever `staleTime` says. ⇒ The test passed with `staleTime: 0` DELETED,
+    // i.e. it had no power over the only thing its doc comment claims to cover.
+    //
+    // Re-opening the dialog in the same page remounts `useSplitGroups` against a cache that
+    // still holds the two-member answer. `staleTime: 0` is what makes the remount refetch.
+    await page
+      .getByRole("button", { name: "Add transaction", exact: true })
+      .first()
+      .click();
+    const d2 = page.getByRole("dialog", { name: "Add transaction" });
+    await expect(d2).toBeVisible();
     await fillBasics(page, d2, tag("E2E sg stale b "), "90");
     await d2.getByRole("switch", { name: "Split with others" }).click();
     await pickGroup(page, d2, g.name);
@@ -511,7 +576,14 @@ test.describe("Split groups: the API refuses and accepts at the boundary (#107)"
     authenticatedPage: page,
   }) => {
     const { group: g } = await group(page, "E2E sg stranger", 2);
-    const outsider = await createPerson(page, tag("E2E sg outsider "));
+    // ⛔ THE FIXTURE NAME MUST NOT CONTAIN THE SUBSTRING BEING ASSERTED.
+    //
+    // It was `tag("E2E sg outsider ")` against a regex containing `outside`, and the server
+    // interpolates the person's NAME into the refusal -- so "outsider" matched and the
+    // assertion passed no matter what the server said. It would have passed against
+    // "Person does not belong to user", and it would have passed with the check deleted and
+    // some other 422 raised. **A test that passes because of its own fixture name.**
+    const outsider = await createPerson(page, tag("Zed Quill "));
     const [account] = await spendingAccounts(page);
 
     const r = await raw(page, "POST", "/transactions", {
@@ -523,7 +595,10 @@ test.describe("Split groups: the API refuses and accepts at the boundary (#107)"
       splits: [{ person_id: outsider.id, amount: 20 }],
     });
     expect(r.status).toBe(422);
-    expect(r.text).toMatch(/[Nn]ot a member|outside|does not belong/);
+    // The real message, read from `transaction_service.rs`: "These people are not members of
+    // the split group: <name>. Add them to the group, or omit the group, before splitting
+    // with them." ⇒ "not a member" (singular) cannot match "not members".
+    expect(r.text).toContain("not members of the split group");
     expect(
       r.text,
       `⛔ a raw UUID reached the owner: ${r.text}`,

@@ -11,9 +11,14 @@
  *
  * ⇒ This half asserts what the TS rule returns; `test_split_vector.rs` asserts the same
  * figures in Rust. ⛔ NEITHER touches the database -- that claim was corrected on three
- * surfaces and survived here. The DB round-trip is a separate test in
- * `test_split_groups.rs` (`test_the_stored_rows_match_the_shared_vector`), which is where
- * the fixtures live.
+ * surfaces and survived here. The DB round-trip is a separate test,
+ * `test_stored_rows_round_trip_to_the_vector_figures` in `test_split_groups.rs`.
+ *
+ * ⛔ The previous version of this sentence named `test_the_stored_rows_match_the_shared_vector`,
+ * which has 0 definitions and 3 citations: **the correction replaced a false claim with a
+ * dangling pointer**, which is worse, because a reader who greps for it concludes the coverage
+ * does not exist. It also said the fixtures live in that file; they live in
+ * `shared/test-vectors/split-shares.json`, as this very doc says three lines above.
  */
 
 import { readFileSync } from 'node:fs';

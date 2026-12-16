@@ -49,16 +49,26 @@
 //! API key has the required permission (read or write) for the resource type.
 //! JWT tokens have full access to all resources.
 use crate::{
-    AppState, handlers,
+    AppState,
+    errors::ApiError,
+    handlers,
     middleware::{auth::require_auth, scope::require_scope},
     models::{OperationType, ResourceType},
 };
 use axum::{
-    Router, middleware,
+    Router,
+    extract::Request,
+    middleware,
+    response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
-use std::path::PathBuf;
+use http::StatusCode;
+use std::{convert::Infallible, path::PathBuf};
+use tower::{ServiceExt, service_fn};
 use tower_http::services::{ServeDir, ServeFile};
+
+/// Directory the production image copies the built frontend into.
+const STATIC_DIR: &str = "/app/static";
 
 /// Creates the main application router with all API routes.
 ///
@@ -73,6 +83,14 @@ use tower_http::services::{ServeDir, ServeFile};
 ///
 /// A configured [`Router`] ready to be served by Axum
 pub fn create_router(state: AppState) -> Router {
+    create_router_with_static_dir(state, STATIC_DIR)
+}
+
+/// Same as [`create_router`], but serves the frontend from `static_dir`.
+///
+/// Exists so tests can point the SPA fallback at a temporary directory.
+pub fn create_router_with_static_dir(state: AppState, static_dir: impl Into<PathBuf>) -> Router {
+    let static_dir = static_dir.into();
     // Public routes (no authentication required)
     let auth_routes = Router::new()
         .route("/auth/register", post(handlers::auth::register))
@@ -1086,19 +1104,63 @@ pub fn create_router(state: AppState) -> Router {
         .route("/health", get(handlers::health::check))
         .with_state(state.clone());
 
-    // Static file serving for frontend with SPA fallback
-    // ServeDir will serve files if they exist, otherwise fall back to index.html for SPA routing
-    let static_dir = PathBuf::from("/app/static");
-    let index_file = PathBuf::from("/app/static/index.html");
-
-    let serve_dir = ServeDir::new(&static_dir)
-        .append_index_html_on_directories(true)
-        .not_found_service(ServeFile::new(&index_file));
-
-    // Combine API routes, health check, and static file serving
-    // API routes and health check take precedence, then ServeDir handles everything else (including SPA fallback)
+    // Combine API routes, health check, and static file serving.
+    // API routes and health check take precedence; everything else goes to the frontend.
     Router::new()
         .merge(api_routes)
         .merge(health_route)
-        .fallback_service(serve_dir)
+        .fallback_service(frontend_service(static_dir))
+}
+
+/// Serves the built frontend with an SPA fallback.
+///
+/// - Existing files under `static_dir` are served as-is.
+/// - Unmatched `/api` paths get a JSON 404 instead of the HTML shell.
+/// - Missing files that look like assets (`/assets/...`, or a last path segment with an
+///   extension) get a plain 404, so a stale bundle reference fails loudly.
+/// - Every other path is a client-side route and gets `index.html` with 200.
+///
+/// `ServeDir::not_found_service` forces the status to 404 even for the index fallback
+/// (tower-http 0.5), which is what broke deep links in #122. `fallback` keeps the inner
+/// service's status, so the branching happens in the fallback service below.
+fn frontend_service(
+    static_dir: PathBuf,
+) -> ServeDir<
+    impl tower::Service<Request, Response = Response, Error = Infallible, Future: Send>
+    + Clone
+    + Send
+    + 'static,
+> {
+    let index = ServeFile::new(static_dir.join("index.html"));
+
+    let spa_fallback = service_fn(move |req: Request| {
+        let index = index.clone();
+        async move {
+            let path = req.uri().path();
+            if is_api_path(path) {
+                return Ok(ApiError::NotFound("API route not found".to_string()).into_response());
+            }
+            if is_asset_path(path) {
+                return Ok(StatusCode::NOT_FOUND.into_response());
+            }
+            let response = index.oneshot(req).await?;
+            Ok::<_, Infallible>(response.into_response())
+        }
+    });
+
+    ServeDir::new(static_dir)
+        .append_index_html_on_directories(true)
+        .fallback(spa_fallback)
+}
+
+fn is_api_path(path: &str) -> bool {
+    path == "/api" || path.starts_with("/api/")
+}
+
+fn is_asset_path(path: &str) -> bool {
+    path.starts_with("/assets/")
+        || path
+            .rsplit('/')
+            .next()
+            .is_some_and(|segment| segment.contains('.'))
 }

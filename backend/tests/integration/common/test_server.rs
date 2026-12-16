@@ -8,7 +8,10 @@ use axum_test::TestServer;
 use master_of_coin_backend::services::exchange_rate_service::{
     ExchangeRateProvider, MockExchangeRateProvider,
 };
-use master_of_coin_backend::{AppState, Config, api::routes::create_router};
+use master_of_coin_backend::{
+    AppState, Config,
+    api::routes::{create_router, create_router_with_static_dir},
+};
 use std::sync::Arc;
 
 use super::get_test_database_url;
@@ -73,6 +76,20 @@ pub async fn create_test_server() -> TestServer {
     let app = create_router(state);
 
     // Wrap in TestServer for easy testing
+    TestServer::new(app).expect("Failed to create test server")
+}
+
+/// Like [`create_test_server`], but serves the frontend from `static_dir` so the
+/// SPA fallback can be exercised against real files.
+pub async fn create_test_server_with_static_dir(static_dir: &std::path::Path) -> TestServer {
+    let config = create_test_config();
+    let db_pool = super::get_test_db_pool();
+    let exchange_provider: Arc<dyn ExchangeRateProvider> =
+        Arc::new(MockExchangeRateProvider::new());
+    let state = AppState::with_exchange_provider(db_pool, config, exchange_provider);
+
+    let app = create_router_with_static_dir(state, static_dir);
+
     TestServer::new(app).expect("Failed to create test server")
 }
 

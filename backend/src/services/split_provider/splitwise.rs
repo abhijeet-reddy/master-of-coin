@@ -15,6 +15,7 @@ use super::{
 /// Splitwise API provider implementation
 pub struct SplitwiseProvider {
     http_client: Client,
+    base_url: String,
 }
 
 impl SplitwiseProvider {
@@ -23,8 +24,15 @@ impl SplitwiseProvider {
 
     /// Create a new Splitwise provider instance
     pub fn new() -> Self {
+        Self::with_base_url(Self::BASE_URL)
+    }
+
+    /// Create a provider that talks to a different API root, so tests can capture
+    /// the exact requests sent instead of reaching the real Splitwise API.
+    pub fn with_base_url(base_url: impl Into<String>) -> Self {
         Self {
             http_client: Client::new(),
+            base_url: base_url.into(),
         }
     }
 
@@ -114,9 +122,11 @@ impl SplitProvider for SplitwiseProvider {
             ("cost".to_string(), request.cost),
             ("description".to_string(), request.description),
             ("currency_code".to_string(), request.currency_code),
+            // Explicit UTC designator: Splitwise reads a naive datetime in the
+            // account's timezone, shifting the expense (#100).
             (
                 "date".to_string(),
-                request.date.format("%Y-%m-%dT%H:%M:%S").to_string(),
+                request.date.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
             ),
         ];
 
@@ -136,7 +146,7 @@ impl SplitProvider for SplitwiseProvider {
         // Make API request
         let response = self
             .http_client
-            .post(format!("{}/create_expense", Self::BASE_URL))
+            .post(format!("{}/create_expense", self.base_url))
             .bearer_auth(&access_token)
             .form(&params)
             .send()
@@ -211,7 +221,7 @@ impl SplitProvider for SplitwiseProvider {
         if let Some(date) = request.date {
             params.push((
                 "date".to_string(),
-                date.format("%Y-%m-%dT%H:%M:%S").to_string(),
+                date.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
             ));
         }
         // Add group_id when the transaction belongs to a mapped split group.
@@ -236,8 +246,7 @@ impl SplitProvider for SplitwiseProvider {
             .http_client
             .post(format!(
                 "{}/update_expense/{}",
-                Self::BASE_URL,
-                external_expense_id
+                self.base_url, external_expense_id
             ))
             .bearer_auth(&access_token)
             .form(&params)
@@ -295,8 +304,7 @@ impl SplitProvider for SplitwiseProvider {
             .http_client
             .post(format!(
                 "{}/delete_expense/{}",
-                Self::BASE_URL,
-                external_expense_id
+                self.base_url, external_expense_id
             ))
             .bearer_auth(&access_token)
             .send()
@@ -352,7 +360,7 @@ impl SplitProvider for SplitwiseProvider {
 
         let response = self
             .http_client
-            .get(format!("{}/get_expenses", Self::BASE_URL))
+            .get(format!("{}/get_expenses", self.base_url))
             .bearer_auth(&access_token)
             .query(&params)
             .send()
@@ -417,8 +425,7 @@ impl SplitProvider for SplitwiseProvider {
             .http_client
             .get(format!(
                 "{}/get_expense/{}",
-                Self::BASE_URL,
-                external_expense_id
+                self.base_url, external_expense_id
             ))
             .bearer_auth(&access_token)
             .send()
@@ -538,7 +545,7 @@ impl SplitProvider for SplitwiseProvider {
 
         let response = self
             .http_client
-            .get(format!("{}/get_groups", Self::BASE_URL))
+            .get(format!("{}/get_groups", self.base_url))
             .bearer_auth(&access_token)
             .send()
             .await
@@ -590,7 +597,7 @@ impl SplitProvider for SplitwiseProvider {
 
         let response = self
             .http_client
-            .get(format!("{}/get_current_user", Self::BASE_URL))
+            .get(format!("{}/get_current_user", self.base_url))
             .bearer_auth(&access_token)
             .send()
             .await

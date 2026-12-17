@@ -43,6 +43,7 @@ mod test_split_groups;
 mod test_split_providers;
 mod test_split_sync;
 mod test_split_vector;
+mod test_splitwise_date_format;
 mod test_splitwise_debt_sync;
 mod test_transactions;
 mod test_transfers;

@@ -7,17 +7,17 @@ import { categoryShares, type CategoryShare } from '../lib/dashboardModel';
 import { PanelState } from '@/ui/PanelState';
 import styles from './Dashboard.module.css';
 
-/** Spend over the last 30 days split by category: a share tape and the table behind it. */
+/** Spend so far this calendar month split by category: a share tape and the table behind it. */
 export function CategoryPanel() {
   const summary = useSummary();
   return (
-    <Panel title="Spend by category" actions={<span className={styles.meta}>Last 30 days</span>}>
+    <Panel title="Spend by category" actions={<span className={styles.meta}>This month</span>}>
       <PanelState
         query={summary}
         skeleton={<Skeleton lines={8} height={12} />}
         empty={(s) =>
           categoryShares(s.category_breakdown).slices.length === 0 ? (
-            <EmptyState compact title="No spending in the last 30 days" />
+            <EmptyState compact title="No spending this month yet" />
           ) : null
         }
       >
@@ -44,7 +44,7 @@ function Shares({ share }: { share: CategoryShare }) {
           <span key={s.key} style={{ flexGrow: s.share, background: s.color }} />
         ))}
       </div>
-      <Table caption="Spend by category, last 30 days" hideCaption>
+      <Table caption="Spend by category, this month" hideCaption>
         <thead>
           <tr>
             <Th>Category</Th>

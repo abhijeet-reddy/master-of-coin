@@ -67,6 +67,7 @@ urlencoding = "2.1"
 cron = "0.15"
 tokio-postgres = "0.7"
 hex = "0.4"
+chrono-tz = "0.10"
 
 [dev-dependencies]
 serial_test = "3.0"

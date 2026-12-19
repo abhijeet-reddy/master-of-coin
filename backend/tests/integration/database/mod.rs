@@ -19,6 +19,7 @@ mod test_budget_period;
 mod test_connection;
 mod test_cron_utils;
 mod test_custom_types;
+mod test_dashboard_month;
 mod test_drift_classify;
 mod test_encryption;
 mod test_relationships;

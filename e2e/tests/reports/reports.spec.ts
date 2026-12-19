@@ -94,7 +94,7 @@ test.describe("Reports", () => {
       page.getByRole("group", { name: "Report period" }),
     ).toHaveCount(0);
     await expect(
-      page.getByText(/always covers the last 30 days/),
+      page.getByText(/always covers the current calendar month so far/),
     ).toBeVisible();
 
     await page.getByRole("tab", { name: "Budgets" }).click();

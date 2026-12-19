@@ -1,5 +1,6 @@
 use bigdecimal::BigDecimal;
-use chrono::{DateTime, Datelike, Days, Months, NaiveDate, NaiveTime, Utc};
+use chrono::{DateTime, Datelike, Days, Months, NaiveDate, NaiveTime, TimeZone, Utc};
+use chrono_tz::Tz;
 use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
 use uuid::Uuid;
@@ -478,14 +479,36 @@ async fn get_category_breakdown(
         .collect()
 }
 
+/// First instant of the calendar month containing `now`, as seen in `tz`.
+/// A month boundary in Dublin summer time is 23:00 UTC on the last day of the
+/// previous month, so this must not be computed in raw UTC.
+pub fn month_start(now: DateTime<Utc>, tz: Tz) -> DateTime<Utc> {
+    let local = now.with_timezone(&tz);
+    let first = local.date_naive() - Days::new(u64::from(local.day0()));
+    // Midnight can fall in a DST gap in a few zones; take the first valid
+    // local hour of the day in that case.
+    (0..24)
+        .find_map(|hour| {
+            first
+                .and_hms_opt(hour, 0, 0)
+                .and_then(|t| tz.from_local_datetime(&t).earliest())
+        })
+        .map(|start| start.with_timezone(&Utc))
+        .unwrap_or_else(|| start_of_day(first))
+}
+
 /// Get dashboard summary with all key metrics, in the user's default currency.
+/// The category breakdown (and the top spending categories derived from it)
+/// covers the current calendar month in `tz`, from its first instant to `now`.
 pub async fn get_dashboard_summary(
     pool: &DbPool,
     user_id: Uuid,
+    now: DateTime<Utc>,
+    tz: Tz,
     exchange_provider: &dyn ExchangeRateProvider,
 ) -> Result<DashboardSummary, ApiError> {
-    let end_date = Utc::now();
-    let start_date = end_date - chrono::Duration::days(30);
+    let end_date = now;
+    let start_date = month_start(now, tz);
     let currency = preferences_service::user_primary_currency(pool, user_id).await;
 
     let (net_worth, recent_transactions, budget_statuses, category_breakdown, debt_overview) = tokio::join!(

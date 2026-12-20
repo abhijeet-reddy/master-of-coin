@@ -7,11 +7,11 @@ import { topSpend, type RankRow } from '../lib/dashboardModel';
 import { PanelState } from '@/ui/PanelState';
 import styles from './Dashboard.module.css';
 
-/** The five biggest categories, ranked, bars scaled to the top one. */
+/** The five biggest categories this calendar month, ranked, bars scaled to the top one. */
 export function TopSpendPanel() {
   const summary = useSummary();
   return (
-    <Panel title="Top spend" actions={<span className={styles.meta}>30 days</span>}>
+    <Panel title="Top spend" actions={<span className={styles.meta}>This month</span>}>
       <PanelState
         query={summary}
         skeleton={<Skeleton lines={5} height={14} />}

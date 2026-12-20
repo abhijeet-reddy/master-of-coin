@@ -1156,6 +1156,112 @@ async fn test_get_dashboard_debt_overview() {
 }
 
 // ============================================================================
+// Calendar-month window (#84)
+// ============================================================================
+
+/// The category breakdown covers the current calendar month in the requested
+/// time zone: a transaction dated last month is excluded, even when it falls
+/// inside the old rolling 30-day window, and one dated this month is included.
+#[tokio::test]
+async fn test_dashboard_breakdown_is_current_calendar_month() {
+    let server = create_test_server().await;
+    let timestamp = Utc::now().timestamp_nanos_opt().unwrap();
+
+    let auth = register_test_user(
+        &server,
+        &format!("monthuser_{}", timestamp),
+        &format!("month_{}@example.com", timestamp),
+        "SecurePass123!",
+        "Calendar Month User",
+    )
+    .await;
+
+    let groceries = create_test_category(&server, &auth.token, "Groceries").await;
+    let groceries_id = groceries["id"].as_str().unwrap();
+    let rent = create_test_category(&server, &auth.token, "Rent").await;
+    let rent_id = rent["id"].as_str().unwrap();
+    let account = create_test_account(&server, &auth.token, "Checking", "CHECKING", 5000.0).await;
+    let account_id = account["id"].as_str().unwrap();
+
+    let now = Utc::now();
+    let this_month_start = master_of_coin_backend::services::analytics_service::month_start(
+        now,
+        chrono_tz::Europe::Dublin,
+    );
+
+    // An hour before this month began (Dublin): last month, but well inside
+    // the last 30 days.
+    create_test_transaction(
+        &server,
+        &auth.token,
+        account_id,
+        -900.0,
+        "Last month's rent",
+        Some(rent_id),
+        Some(this_month_start - Duration::hours(1)),
+    )
+    .await;
+    create_test_transaction(
+        &server,
+        &auth.token,
+        account_id,
+        -60.0,
+        "This month's groceries",
+        Some(groceries_id),
+        Some(now),
+    )
+    .await;
+
+    let response =
+        get_authenticated(&server, "/api/v1/dashboard?tz=Europe/Dublin", &auth.token).await;
+    assert_status(&response, 200);
+    let dashboard = extract_dashboard(response);
+    let breakdown = dashboard["category_breakdown"].as_array().unwrap();
+
+    assert!(
+        !breakdown
+            .iter()
+            .any(|c| c["category_name"].as_str() == Some("Rent")),
+        "A transaction dated last month must not be in the breakdown"
+    );
+    let groceries_bd = breakdown
+        .iter()
+        .find(|c| c["category_name"].as_str() == Some("Groceries"))
+        .expect("A transaction dated this month must be in the breakdown");
+    assert_eq!(
+        BigDecimal::from_str(groceries_bd["total"].as_str().unwrap()).unwrap(),
+        BigDecimal::from_str("60").unwrap()
+    );
+    assert_eq!(breakdown.len(), 1);
+    assert_eq!(
+        dashboard["top_spending_categories"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+/// An unknown time zone is a validation error, not a silent UTC fallback.
+#[tokio::test]
+async fn test_dashboard_rejects_unknown_time_zone() {
+    let server = create_test_server().await;
+    let timestamp = Utc::now().timestamp_nanos_opt().unwrap();
+    let auth = register_test_user(
+        &server,
+        &format!("tzuser_{}", timestamp),
+        &format!("tz_{}@example.com", timestamp),
+        "SecurePass123!",
+        "Time Zone User",
+    )
+    .await;
+
+    let response =
+        get_authenticated(&server, "/api/v1/dashboard?tz=Mars/Olympus", &auth.token).await;
+    assert_status(&response, 422);
+}
+
+// ============================================================================
 // Excluded-from-analysis Tests
 // ============================================================================
 

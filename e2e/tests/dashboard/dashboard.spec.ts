@@ -62,6 +62,24 @@ test.describe("Dashboard", () => {
     }
   });
 
+  test("category panels cover this calendar month in the browser's time zone", async ({
+    authenticatedPage: page,
+  }) => {
+    const request = page.waitForRequest((r) =>
+      /\/api\/v1\/dashboard\?tz=/.test(r.url()),
+    );
+    await page.reload();
+    expect(new URL((await request).url()).searchParams.get("tz")).toBe(
+      await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone),
+    );
+
+    for (const name of ["Spend by category", "Top spend"]) {
+      const panel = page.getByRole("region", { name, exact: true });
+      await expect(panel.getByText("This month", { exact: true })).toBeVisible();
+      await expect(panel.getByText(/30 days/)).toHaveCount(0);
+    }
+  });
+
   test("net worth notes that past points use today's rates", async ({
     authenticatedPage: page,
   }) => {

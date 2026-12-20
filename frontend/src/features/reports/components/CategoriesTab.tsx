@@ -18,18 +18,18 @@ import { useSummary } from '@/features/dashboard/hooks/useDashboardQueries';
 import { categoryShares, type CategoryShare } from '@/features/dashboard/lib/dashboardModel';
 import styles from './Reports.module.css';
 
-/** Spend by category from the server breakdown, which always covers the last 30 days. */
+/** Spend by category from the server breakdown, which always covers the current calendar month. */
 export function CategoriesTab() {
   const summary = useSummary();
   return (
     <div className={styles.tabBody}>
-      <Panel title="Spend by category" actions={<span className={styles.meta}>Last 30 days</span>}>
+      <Panel title="Spend by category" actions={<span className={styles.meta}>This month</span>}>
         <PanelState
           query={summary}
           skeleton={<Skeleton lines={8} height={12} />}
           empty={(s) =>
             categoryShares(s.category_breakdown).slices.length === 0 ? (
-              <EmptyState compact title="No spending in the last 30 days" />
+              <EmptyState compact title="No spending this month yet" />
             ) : null
           }
         >
@@ -48,7 +48,8 @@ function Breakdown({ share, currency }: { share: CategoryShare; currency: string
   return (
     <>
       <p className={styles.intro}>
-        This breakdown always covers the last 30 days, whatever period the other tabs show.
+        This breakdown always covers the current calendar month so far, whatever period the other
+        tabs show.
       </p>
       <div className={styles.split}>
         <div className={styles.hero}>
@@ -62,7 +63,7 @@ function Breakdown({ share, currency }: { share: CategoryShare; currency: string
           <Donut title="Spend by category" items={share.slices} format={money} />
         </div>
         <div className={styles.tableWrap}>
-          <Table caption="Spend by category, last 30 days" hideCaption>
+          <Table caption="Spend by category, this month" hideCaption>
             <thead>
               <tr>
                 <Th>Category</Th>
@@ -88,7 +89,7 @@ function Breakdown({ share, currency }: { share: CategoryShare; currency: string
         </div>
       </div>
       <p className={styles.summary} aria-hidden>
-        {shareSummary('Spend by category over the last 30 days', share.slices, money)}
+        {shareSummary('Spend by category this month', share.slices, money)}
       </p>
     </>
   );

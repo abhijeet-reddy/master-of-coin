@@ -1,0 +1,61 @@
+name: Frontend Tests
+
+# Until now a frontend-only change had no CI at all, so nothing gated its merge.
+# This runs lint, the unit tests and a full typecheck + production build on every
+# frontend change, so a frontend PR gets the same green/red signal a backend PR does.
+
+on:
+  pull_request:
+    paths:
+      - "frontend/**"
+      - ".github/workflows/frontend-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "frontend/**"
+      - ".github/workflows/frontend-tests.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: frontend-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: lint, unit tests and build
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Node 22, not the Dockerfile's 20: the unit tests run on jsdom 30, which requires
+      # Node >= 22.22 (on 20, every test file fails with `markAsUncloneable is not a function`).
+      # The production build itself still works on 20.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit tests
+        run: npm test
+
+      # `build` is `tsc -b && vite build`, so this is also the typecheck.
+      - name: Typecheck and build
+        run: npm run build
+
+      # Some existing files already fail this check, so it reports without blocking.
+      # Make it blocking once `npm run format` has been run across the tree.
+      - name: Prettier (non-blocking)
+        continue-on-error: true
+        run: npm run format:check

@@ -5,6 +5,7 @@ import { Controller, useForm } from 'react-hook-form';
 import { toApiError } from '@/api/client';
 import { JobType, type Schedule } from '@/api/types';
 import { JOB_TYPE_LABEL } from '@/features/jobs';
+import { SYNC_RANGE_DAYS, syncRangeLabel } from '@/lib/syncRange';
 import { Button, ButtonVariant, Dialog, Field, Input, Select } from '@/ui';
 import {
   buildScheduleCreate,
@@ -34,6 +35,7 @@ interface Props {
 }
 
 const TYPE_OPTIONS = SCHEDULE_JOB_TYPES.map((t) => ({ value: t, label: JOB_TYPE_LABEL[t] }));
+const RANGE_OPTIONS = SYNC_RANGE_DAYS.map((d) => ({ value: String(d), label: syncRangeLabel(d) }));
 
 /** Create or edit a schedule: what to run, with which parameters, and when. */
 export function ScheduleFormDialog({ open, onOpenChange, schedule }: Props) {
@@ -136,6 +138,25 @@ export function ScheduleFormDialog({ open, onOpenChange, schedule }: Props) {
                         : 'No bank connections'
                   }
                   disabled={!banks.options.length}
+                />
+              )}
+            />
+          </Field>
+        ) : null}
+        {jobType === JobType.BANK_SYNC ? (
+          <Field
+            label="How far back"
+            required
+            hint="Each run fetches this many days, ending at the run time."
+          >
+            <Controller
+              control={control}
+              name="bankLookback"
+              render={({ field }) => (
+                <Select
+                  value={field.value}
+                  onValueChange={field.onChange}
+                  options={RANGE_OPTIONS}
                 />
               )}
             />

@@ -6,6 +6,7 @@ import {
   type Schedule,
   type UpdateScheduleRequest,
 } from '@/api/types';
+import { DEFAULT_SYNC_RANGE, isSyncRangeDays } from '@/lib/syncRange';
 import {
   CRON_PRESETS,
   cronShapeError,
@@ -24,6 +25,7 @@ export const scheduleSchema = z
     cron: z.string(),
     lookback: z.string(),
     bankProviderId: z.string(),
+    bankLookback: z.string(),
   })
   .superRefine((v, ctx) => {
     const cronErr = cronShapeError(v.cron);
@@ -57,6 +59,7 @@ export function scheduleDefaults(s?: Schedule): ScheduleFormValues {
     cron: s?.cron_expr ?? CRON_PRESETS[1].expr,
     lookback: String(lookback),
     bankProviderId: str(p.bank_provider_id),
+    bankLookback: String(isSyncRangeDays(p.lookback_days) ? p.lookback_days : DEFAULT_SYNC_RANGE),
   };
 }
 
@@ -71,7 +74,10 @@ export function scheduleParameters(
   delete out.lookback_days;
   delete out.bank_provider_id;
   if (v.jobType === JobType.DRIFT_DETECTION) out.lookback_days = Number(v.lookback);
-  if (v.jobType === JobType.BANK_SYNC) out.bank_provider_id = v.bankProviderId;
+  if (v.jobType === JobType.BANK_SYNC) {
+    out.bank_provider_id = v.bankProviderId;
+    out.lookback_days = Number(v.bankLookback);
+  }
   return out;
 }
 

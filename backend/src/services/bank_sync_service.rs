@@ -311,7 +311,7 @@ pub async fn sync_bank_transactions(
             .await
     })
     .await
-    .map_err(|e| ApiError::InternalWithMessage(format!("Failed to fetch transactions: {}", e)))?;
+    .map_err(fetch_transactions_error)?;
 
     tracing::info!("Fetched {} transactions", bank_transactions.len());
 
@@ -628,6 +628,43 @@ async fn get_valid_access_token(
     }
 
     Ok((access_token, record.clone()))
+}
+
+/// Map a failed transaction fetch to an `ApiError`.
+///
+/// Date-range errors (the bank refusing how far back we asked) keep their
+/// readable message so the job shows the reason; the sync fails outright and
+/// nothing is imported. The range is never shortened silently.
+pub fn fetch_transactions_error(e: BankProviderError) -> ApiError {
+    if e.is_date_range_error() {
+        ApiError::BadRequest(e.to_string())
+    } else {
+        ApiError::InternalWithMessage(format!("Failed to fetch transactions: {}", e))
+    }
+}
+
+/// The error text stored on a failed bank sync job and shown to the user.
+/// User-facing errors (bad request, validation) drop their HTTP-style prefix.
+pub fn job_error_message(e: &ApiError) -> String {
+    match e {
+        ApiError::BadRequest(msg) | ApiError::Validation(msg) => {
+            format!("Bank sync failed: {}", msg)
+        }
+        other => format!("Bank sync failed: {}", other),
+    }
+}
+
+/// Reject a sync range that ends before it starts.
+pub fn validate_sync_range(
+    from_date: Option<DateTime<Utc>>,
+    to_date: Option<DateTime<Utc>>,
+) -> ApiResult<()> {
+    if matches!((from_date, to_date), (Some(from), Some(to)) if from >= to) {
+        return Err(ApiError::BadRequest(
+            "The start date must be before the end date.".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// Retry a provider API call with exponential backoff for transient errors.

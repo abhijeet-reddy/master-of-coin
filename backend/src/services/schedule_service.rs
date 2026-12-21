@@ -18,6 +18,9 @@ use crate::{
 /// Default drift-detection lookback when the schedule does not set one.
 pub const DEFAULT_DRIFT_LOOKBACK_DAYS: i64 = 7;
 
+/// Default bank-sync lookback when the schedule does not set `lookback_days`.
+pub const DEFAULT_BANK_SYNC_LOOKBACK_DAYS: i64 = 30;
+
 /// Build the job input JSON from the schedule's `job_type` and `parameters`.
 ///
 /// Every input carries `schedule_id` (which is how jobs link back to their
@@ -25,6 +28,8 @@ pub const DEFAULT_DRIFT_LOOKBACK_DAYS: i64 = 7;
 /// - `DRIFT_DETECTION`: `start_date = now - lookback_days` (default 7) and
 ///   `end_date = now`.
 /// - `BULK_SYNC`, `PORTFOLIO_SYNC`, `BANK_SYNC`: the schedule's parameters.
+///   `BANK_SYNC` also gets `from_date = now - lookback_days` (default 30) and
+///   `to_date = now`, so every run covers the chosen window.
 pub fn build_job_input(schedule: &Schedule, now: DateTime<Utc>) -> serde_json::Value {
     let schedule_id = schedule.id.to_string();
 
@@ -54,6 +59,23 @@ pub fn build_job_input(schedule: &Schedule, now: DateTime<Utc>) -> serde_json::V
                     "schedule_id".to_string(),
                     serde_json::Value::String(schedule_id),
                 );
+                if schedule.job_type == JobType::BankSync {
+                    // A rolling window from each run's own `now`, always both ends.
+                    let lookback_days = obj
+                        .get("lookback_days")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(DEFAULT_BANK_SYNC_LOOKBACK_DAYS);
+                    obj.insert(
+                        "from_date".to_string(),
+                        serde_json::Value::String(
+                            (now - Duration::days(lookback_days)).to_rfc3339(),
+                        ),
+                    );
+                    obj.insert(
+                        "to_date".to_string(),
+                        serde_json::Value::String(now.to_rfc3339()),
+                    );
+                }
             }
             input
         }

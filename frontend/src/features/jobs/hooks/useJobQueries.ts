@@ -2,6 +2,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { getSyncJob, startSync } from '@/api/bankProviders';
+import { syncRange, syncRangeDaysOf } from '@/lib/syncRange';
 import { getBulkSyncJob, retryBulkSync, startBulkSync } from '@/api/bulkSync';
 import { toApiError } from '@/api/client';
 import { getDriftJob, retryDriftJob } from '@/api/drift';
@@ -102,7 +103,8 @@ export function useRetryJob(type: JobType) {
         case JobType.BANK_SYNC: {
           const provider = input?.bank_provider_id;
           if (typeof provider !== 'string') throw new Error('This job has no bank connection.');
-          return (await startSync(provider)).job_id;
+          // Reach back as far as the original sync did, ending now.
+          return (await startSync(provider, syncRange(syncRangeDaysOf(input)))).job_id;
         }
       }
     },

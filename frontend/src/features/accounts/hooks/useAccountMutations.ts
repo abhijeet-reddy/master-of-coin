@@ -246,8 +246,11 @@ export function useDisconnect(account: Account) {
     mutationFn: (providerId: string) =>
       investment ? disconnectBroker(providerId) : disconnectBank(providerId),
     onSuccess: () => {
+      // Only the list: the kept bank row is now inactive, so refetching its
+      // balance (a child key) would just fail until it is reconnected.
       void qc.invalidateQueries({
         queryKey: investment ? keys.investmentProviders : keys.bankProviders,
+        exact: !investment,
       });
       toast.success('Provider disconnected', { description: account.name });
     },

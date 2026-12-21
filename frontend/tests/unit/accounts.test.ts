@@ -19,6 +19,7 @@ import {
   portfolioDrift,
   providerState,
   ProviderKind,
+  ReconnectReason,
   SyncAction,
 } from '@/features/accounts/lib/accountsModel';
 import { bankReturnPath, BankReturn, readBankReturn } from '@/features/accounts/lib/bankConnect';
@@ -118,8 +119,30 @@ describe('providerState', () => {
     is_active: true,
     last_sync_at: null,
     external_account_id: 'ext',
+    disconnected_at: null,
   };
   const broker = { id: 'p2', account_id: 'inv', is_active: true };
+
+  it('keeps a disconnected or expired bank connection visible with reconnect (#141)', () => {
+    const chk = acct('chk', AccountType.CHECKING, 0);
+    const off = providerState(
+      chk,
+      [{ ...bank, is_active: false, disconnected_at: '2026-12-21T10:00:00Z' }],
+      []
+    );
+    expect(off.kind).toBe(ProviderKind.Bank);
+    expect(off.id).toBe('p1');
+    expect(off.reconnect).toBe(ReconnectReason.Disconnected);
+    expect(off.linked).toBe(false);
+    expect(off.sync).toBeNull();
+    expect(off.connectable).toBe(false);
+
+    const expired = providerState(chk, [{ ...bank, is_active: false }], []);
+    expect(expired.reconnect).toBe(ReconnectReason.Expired);
+    expect(expired.sync).toBeNull();
+
+    expect(providerState(chk, [bank], []).reconnect).toBeNull();
+  });
 
   it('bank sync only for a linked bank-type account', () => {
     const s = providerState(acct('chk', AccountType.CHECKING, 0), [bank], []);

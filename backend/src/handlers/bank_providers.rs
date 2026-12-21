@@ -116,7 +116,8 @@ pub async fn disconnect_bank_provider(
         return Err(ApiError::NotFound("Bank provider not found".to_string()));
     }
 
-    repositories::bank_provider::delete(&state.db, id).await?;
+    // Keep the row and its import history; only deleting the account removes it.
+    repositories::bank_provider::disconnect(&state.db, id).await?;
     tracing::info!("Bank provider {} disconnected by user {}", id, user_id);
 
     Ok(StatusCode::NO_CONTENT)
@@ -145,6 +146,13 @@ pub async fn start_sync(
     if !provider.is_active {
         return Err(ApiError::BadRequest(
             "Bank provider is not active. Please reconnect.".to_string(),
+        ));
+    }
+
+    // After a reconnect the bank account has to be picked again.
+    if provider.external_account_id.is_none() {
+        return Err(ApiError::BadRequest(
+            "No external bank account linked. Please link a bank account first.".to_string(),
         ));
     }
 

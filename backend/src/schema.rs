@@ -116,6 +116,8 @@ diesel::table! {
         last_sync_at -> Nullable<Timestamptz>,
         created_at -> Timestamptz,
         updated_at -> Timestamptz,
+        disconnected_at -> Nullable<Timestamptz>,
+        credentials_version -> Int4,
     }
 }
 

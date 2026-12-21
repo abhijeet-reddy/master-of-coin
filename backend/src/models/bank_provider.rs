@@ -23,6 +23,11 @@ pub struct BankProviderRecord {
     pub last_sync_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// Set when the user disconnects. NULL while connected, and when consent
+    /// expired (`is_active = false` with no `disconnected_at`).
+    pub disconnected_at: Option<DateTime<Utc>>,
+    /// Bumped on every credential change; worker writes are conditional on it.
+    pub credentials_version: i32,
 }
 
 #[derive(Debug, Insertable)]
@@ -80,6 +85,8 @@ pub struct BankProviderResponse {
     pub last_sync_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// Set when the user disconnected; NULL when connected or when consent expired.
+    pub disconnected_at: Option<DateTime<Utc>>,
     // Note: credentials are never exposed in responses for security
 }
 
@@ -95,6 +102,7 @@ impl From<BankProviderRecord> for BankProviderResponse {
             last_sync_at: record.last_sync_at,
             created_at: record.created_at,
             updated_at: record.updated_at,
+            disconnected_at: record.disconnected_at,
         }
     }
 }

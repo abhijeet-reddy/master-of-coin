@@ -192,20 +192,40 @@ export interface ProviderState {
   sync: SyncAction | null;
   /** Whether a provider could be connected (right account type, nothing connected yet). */
   connectable: boolean;
+  /**
+   * Bank only: the connection is kept but not active, so it needs the normal
+   * connect flow again. Null while connected (and for brokerages).
+   */
+  reconnect: ReconnectReason | null;
 }
+
+/** Why a kept bank connection needs reconnecting. */
+export enum ReconnectReason {
+  /** The user disconnected it. */
+  Disconnected = 'disconnected',
+  /** The bank's consent ran out. */
+  Expired = 'expired',
+}
+
+/** Short status for a connection that needs reconnecting. */
+export const RECONNECT_STATUS: Record<ReconnectReason, string> = {
+  [ReconnectReason.Disconnected]: 'Disconnected',
+  [ReconnectReason.Expired]: 'Connection expired',
+};
 
 export const PROVIDER_NAMES = { bank: 'TrueLayer', investment: 'Trading 212' } as const;
 
 /**
  * What is connected to an account. "Sync bank" only for bank-type accounts with
  * a linked bank account; "Sync portfolio" only for investment accounts with a
- * brokerage. Archived accounts never sync (the server refuses).
+ * brokerage. Archived accounts never sync (the server refuses). A disconnected
+ * or expired bank connection stays visible with `reconnect` set.
  */
 export function providerState(
   account: Pick<Account, 'id' | 'account_type' | 'archived_at'>,
   banks: readonly Pick<
     BankProvider,
-    'id' | 'account_id' | 'is_active' | 'last_sync_at' | 'external_account_id'
+    'id' | 'account_id' | 'is_active' | 'last_sync_at' | 'external_account_id' | 'disconnected_at'
   >[],
   investments: readonly Pick<InvestmentProvider, 'id' | 'account_id' | 'is_active'>[]
 ): ProviderState {
@@ -221,12 +241,14 @@ export function providerState(
         linked: true,
         sync: archived ? null : SyncAction.Portfolio,
         connectable: false,
+        reconnect: null,
       };
     }
   } else if (isBankType(account.account_type)) {
-    const p = banks.find((b) => b.account_id === account.id && b.is_active);
+    // One connection per account; an inactive one is kept (history) and offered for reconnect.
+    const p = banks.find((b) => b.account_id === account.id);
     if (p) {
-      const linked = !!p.external_account_id;
+      const linked = p.is_active && !!p.external_account_id;
       return {
         kind: ProviderKind.Bank,
         id: p.id,
@@ -235,6 +257,11 @@ export function providerState(
         linked,
         sync: archived || !linked ? null : SyncAction.Bank,
         connectable: false,
+        reconnect: p.is_active
+          ? null
+          : p.disconnected_at
+            ? ReconnectReason.Disconnected
+            : ReconnectReason.Expired,
       };
     }
   }
@@ -247,6 +274,7 @@ export function providerState(
     sync: null,
     connectable:
       !archived && (isBankType(account.account_type) || isInvestmentType(account.account_type)),
+    reconnect: null,
   };
 }
 

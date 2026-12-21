@@ -28,7 +28,13 @@ import {
 } from '@/ui';
 import { useAccountDialogs } from '../hooks/accountDialogs';
 import { useAccountSync } from '../hooks/useAccountSync';
-import { isArchived, ProviderKind, type Converted, type ProviderState } from '../lib/accountsModel';
+import {
+  isArchived,
+  ProviderKind,
+  RECONNECT_STATUS,
+  type Converted,
+  type ProviderState,
+} from '../lib/accountsModel';
 import styles from './Accounts.module.css';
 import { SyncRangeButton } from './SyncRangeButton';
 
@@ -111,11 +117,13 @@ function CardFoot({
   const status =
     provider.kind === ProviderKind.None
       ? 'Manual ledger'
-      : !provider.linked
-        ? `${provider.name}, pick an account`
-        : provider.lastSyncAt
-          ? `${provider.name}, synced ${fmt.relative(provider.lastSyncAt)}`
-          : `${provider.name}, connected`;
+      : provider.reconnect
+        ? `${provider.name}, ${RECONNECT_STATUS[provider.reconnect].toLowerCase()}`
+        : !provider.linked
+          ? `${provider.name}, pick an account`
+          : provider.lastSyncAt
+            ? `${provider.name}, synced ${fmt.relative(provider.lastSyncAt)}`
+            : `${provider.name}, connected`;
   return (
     <div className={styles.foot}>
       <span className={styles.st}>
@@ -148,17 +156,17 @@ function CardFoot({
         >
           {sync.label}
         </Button>
-      ) : provider.connectable ? (
+      ) : provider.connectable || (provider.reconnect && !isArchived(account)) ? (
         <Button
           size={ControlSize.Sm}
           variant={ButtonVariant.Ghost}
           icon={<Link2 aria-hidden />}
           onClick={() => dialogs.openConnect(account)}
-          aria-label={`Connect ${account.name}`}
+          aria-label={`${provider.reconnect ? 'Reconnect' : 'Connect'} ${account.name}`}
         >
-          Connect
+          {provider.reconnect ? 'Reconnect' : 'Connect'}
         </Button>
-      ) : provider.kind === ProviderKind.Bank && !provider.linked ? (
+      ) : provider.kind === ProviderKind.Bank && !provider.linked && !provider.reconnect ? (
         <Link to={`/accounts/${account.id}`} className={styles.footLink}>
           Finish setup
         </Link>
@@ -206,6 +214,10 @@ function CardMenu({
       ) : provider.connectable ? (
         <MenuItem icon={<Link2 aria-hidden />} onSelect={() => dialogs.openConnect(account)}>
           Connect provider
+        </MenuItem>
+      ) : provider.reconnect && !archived ? (
+        <MenuItem icon={<Link2 aria-hidden />} onSelect={() => dialogs.openConnect(account)}>
+          Reconnect bank
         </MenuItem>
       ) : null}
       <MenuItem

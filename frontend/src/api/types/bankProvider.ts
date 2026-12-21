@@ -16,6 +16,8 @@ export interface BankProvider {
   last_sync_at: string | null;
   created_at: string;
   updated_at: string;
+  /** Set when the user disconnected; null while connected or when consent expired. */
+  disconnected_at: string | null;
 }
 
 /** Response for GET /bank-providers/truelayer/auth-url */

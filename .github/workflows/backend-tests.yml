@@ -88,8 +88,31 @@ jobs:
       # exhausts the service container's default max_connections=100 when cargo runs
       # them all at once. A service container's command cannot be overridden in the
       # workflow syntax, so bound the test threads instead.
+      # The run is tee'd so the next step can check that specific tests actually passed.
       - name: Integration tests (API)
-        run: cargo test --test integration_api -- --test-threads=4
+        shell: bash
+        run: |
+          set -eo pipefail
+          cargo test --test integration_api -- --test-threads=4 --color never \
+            | tee "$RUNNER_TEMP/integration-api.log"
+
+      # A deleted, renamed or #[ignore]d test does not fail the suite: it just reports a
+      # smaller green result. These tests guard rules that nothing else covers as widely,
+      # so each one must show up as passed by its exact name. (#119)
+      - name: Required tests passed
+        shell: bash
+        run: |
+          required=(
+            "test_split_groups::test_equal_member_shares_properties_hold_across_a_sweep"
+          )
+          missing=0
+          for t in "${required[@]}"; do
+            if ! grep -Fxq "test $t ... ok" "$RUNNER_TEMP/integration-api.log"; then
+              echo "::error::required test did not pass: $t"
+              missing=1
+            fi
+          done
+          exit $missing
 
       - name: Integration tests (database)
         run: cargo test --test integration_database

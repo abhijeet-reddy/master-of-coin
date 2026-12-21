@@ -10,8 +10,8 @@ use crate::{
     config::Config,
     errors::ApiError,
     models::{
-        BankSyncMetadata, CreateTransactionRequest, NewBankSyncRecord, NewTransaction,
-        NewTransactionSplit, TransactionFilter, TransactionResponse, UpdateTransactionRequest,
+        BankSyncMetadata, CreateTransactionRequest, NewTransaction, NewTransactionSplit,
+        TransactionFilter, TransactionResponse, UpdateTransactionRequest,
     },
     repositories,
 };
@@ -1443,9 +1443,12 @@ pub async fn bulk_create_transactions(
     account_id: Uuid,
     requests: Vec<CreateTransactionRequest>,
     bank_sync_metadata: Option<BankSyncMetadata>,
-) -> Result<Vec<TransactionResponse>, ApiError> {
+) -> Result<BulkCreated, ApiError> {
     if requests.is_empty() {
-        return Ok(Vec::new());
+        return Ok(BulkCreated {
+            transactions: Vec::new(),
+            already_imported: Vec::new(),
+        });
     }
 
     // Validate bank sync metadata array length matches transactions
@@ -1511,7 +1514,63 @@ pub async fn bulk_create_transactions(
 
     let count = new_transactions.len();
 
-    // 4. Single multi-row INSERT
+    // 4a. Bank imports: each transaction is created with its sync record in one
+    // DB transaction that locks the connection, skipping rows already linked to a
+    // live transaction (#141). Any failed write rolls the whole import back.
+    if let Some(metadata) = bank_sync_metadata {
+        let rows: Vec<repositories::bank_sync::LinkedImportRow> = new_transactions
+            .into_iter()
+            .zip(metadata.external_transaction_ids)
+            .map(
+                |(transaction, external_id)| repositories::bank_sync::LinkedImportRow {
+                    external_id,
+                    transaction,
+                },
+            )
+            .collect();
+
+        let outcomes = repositories::bank_sync::import_linked(
+            pool,
+            user_id,
+            metadata.bank_provider_id,
+            rows,
+            repositories::bank_sync::RowFailure::AbortAll,
+        )
+        .await?
+        .ok_or_else(|| ApiError::NotFound("Bank provider not found".to_string()))?;
+
+        let mut created = Vec::new();
+        let mut already_imported = Vec::new();
+        for (index, outcome) in outcomes.into_iter().enumerate() {
+            match outcome {
+                repositories::bank_sync::LinkedImportOutcome::Created(t) => {
+                    created.push(TransactionResponse::from(t))
+                }
+                repositories::bank_sync::LinkedImportOutcome::AlreadyImported => {
+                    already_imported.push(index)
+                }
+                // AbortAll returns an error instead of a failed row.
+                repositories::bank_sync::LinkedImportOutcome::Failed(e) => {
+                    return Err(ApiError::InternalWithMessage(e));
+                }
+            }
+        }
+
+        tracing::info!(
+            "Bulk created {} bank transactions for user {} in account {} ({} already imported)",
+            created.len(),
+            user_id,
+            account_id,
+            already_imported.len()
+        );
+
+        return Ok(BulkCreated {
+            transactions: created,
+            already_imported,
+        });
+    }
+
+    // 4b. Single multi-row INSERT
     let transactions =
         repositories::transaction::bulk_create_transactions(pool, new_transactions).await?;
 
@@ -1522,35 +1581,43 @@ pub async fn bulk_create_transactions(
         account_id
     );
 
-    // 5. Create bank sync records if metadata is present
-    if let Some(metadata) = bank_sync_metadata {
-        let sync_records: Vec<NewBankSyncRecord> = transactions
-            .iter()
-            .zip(metadata.external_transaction_ids.iter())
-            .map(|(txn, external_id)| NewBankSyncRecord {
-                bank_provider_id: metadata.bank_provider_id,
-                external_transaction_id: external_id.clone(),
-                transaction_id: Some(txn.id),
-            })
-            .collect();
-
-        let record_count = sync_records.len();
-        repositories::bank_sync::create_records(pool, sync_records).await?;
-
-        tracing::info!(
-            "Created {} bank sync records for provider {}",
-            record_count,
-            metadata.bank_provider_id
-        );
-    }
-
-    // 6. Convert to response DTOs
+    // 5. Convert to response DTOs
     let responses: Vec<TransactionResponse> = transactions
         .into_iter()
         .map(TransactionResponse::from)
         .collect();
 
-    Ok(responses)
+    Ok(BulkCreated {
+        transactions: responses,
+        already_imported: Vec::new(),
+    })
+}
+
+/// Result of [`bulk_create_transactions`].
+#[derive(Debug)]
+pub struct BulkCreated {
+    /// The transactions that were created.
+    pub transactions: Vec<TransactionResponse>,
+    /// Request indexes skipped because that bank transaction is already imported.
+    pub already_imported: Vec<usize>,
+}
+
+impl BulkCreated {
+    /// One entry per skipped row, for the bulk-create response.
+    pub fn skipped_errors(&self) -> Option<Vec<crate::models::bulk_transaction::BulkCreateError>> {
+        if self.already_imported.is_empty() {
+            return None;
+        }
+        Some(
+            self.already_imported
+                .iter()
+                .map(|&index| crate::models::bulk_transaction::BulkCreateError {
+                    index,
+                    error: "Already imported, skipped.".to_string(),
+                })
+                .collect(),
+        )
+    }
 }
 
 /// Soft-delete up to [`BULK_DELETE_MAX`] transactions in one DB transaction.

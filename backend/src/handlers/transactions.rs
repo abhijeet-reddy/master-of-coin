@@ -216,15 +216,16 @@ pub async fn bulk_create(
     )
     .await?;
 
-    let count = created_transactions.len();
+    let count = created_transactions.transactions.len();
+    let errors = created_transactions.skipped_errors();
 
     Ok(Json(crate::models::BulkCreateResponse {
         success: true,
         data: crate::models::BulkCreateData {
             created: count,
             failed: 0,
-            transactions: created_transactions,
-            errors: None,
+            transactions: created_transactions.transactions,
+            errors,
         },
     }))
 }

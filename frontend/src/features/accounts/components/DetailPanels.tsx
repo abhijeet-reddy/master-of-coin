@@ -59,6 +59,8 @@ import {
   isArchived,
   portfolioDrift,
   ProviderKind,
+  RECONNECT_STATUS,
+  ReconnectReason,
   type Converted,
   type Drift,
   type ProviderState,
@@ -282,17 +284,43 @@ export function ProviderPanel({
     <Panel title="Provider" actions={<span className={styles.meta}>{provider.name}</span>}>
       <div className={styles.stack}>
         <StatGroup label="Provider">
-          <Stat label="Status" value={provider.linked ? 'Connected' : 'Pick an account'} />
+          <Stat
+            label="Status"
+            value={
+              provider.reconnect
+                ? RECONNECT_STATUS[provider.reconnect]
+                : provider.linked
+                  ? 'Connected'
+                  : 'Pick an account'
+            }
+          />
           <Stat
             label="Last sync"
             value={provider.lastSyncAt ? fmt.relative(provider.lastSyncAt) : 'Not yet'}
           />
         </StatGroup>
-        {provider.kind === ProviderKind.Bank && !provider.linked ? (
+        {provider.reconnect ? (
+          <Notice kind={NoticeKind.Info}>
+            {provider.reconnect === ReconnectReason.Expired
+              ? 'The bank asks you to confirm access again. '
+              : ''}
+            Reconnect to sync again. Transactions you already imported stay marked as imported.
+          </Notice>
+        ) : null}
+        {provider.kind === ProviderKind.Bank && !provider.linked && !provider.reconnect ? (
           <LinkBankAccount providerId={provider.id} />
         ) : null}
         {archived ? <Notice kind={NoticeKind.Info}>Archived accounts cannot sync.</Notice> : null}
         <div className={styles.actionsRow}>
+          {provider.reconnect && !archived ? (
+            <Button
+              variant={ButtonVariant.Primary}
+              icon={<Link2 aria-hidden />}
+              onClick={() => dialogs.openConnect(account)}
+            >
+              Reconnect
+            </Button>
+          ) : null}
           {sync?.runRange ? (
             <SyncRangeButton
               variant={ButtonVariant.Primary}
@@ -311,13 +339,15 @@ export function ProviderPanel({
               {sync.label}
             </Button>
           ) : null}
-          <Button
-            variant={ButtonVariant.Ghost}
-            icon={<Unplug aria-hidden />}
-            onClick={() => setConfirm(true)}
-          >
-            Disconnect
-          </Button>
+          {provider.reconnect ? null : (
+            <Button
+              variant={ButtonVariant.Ghost}
+              icon={<Unplug aria-hidden />}
+              onClick={() => setConfirm(true)}
+            >
+              Disconnect
+            </Button>
+          )}
         </div>
       </div>
       <ConfirmDialog

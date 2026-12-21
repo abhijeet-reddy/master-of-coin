@@ -20,10 +20,10 @@ use crate::models::bank_provider::{
 };
 use crate::models::bank_sync::{
     BankBalanceInfo, BankImportResult, BankSyncReport, BankSyncSummary, FetchedBankTransaction,
-    NewBankSyncRecord,
 };
 use crate::models::transaction::NewTransaction;
 use crate::repositories;
+use crate::repositories::bank_sync::{LinkedImportOutcome, LinkedImportRow, RowFailure};
 use crate::services::bank_provider::{BankProvider, BankProviderError, TrueLayerProvider};
 use crate::types::BankProviderType;
 use crate::utils::encryption;
@@ -61,24 +61,15 @@ pub fn generate_auth_url(user_id: Uuid, account_id: Uuid) -> ApiResult<(String, 
 }
 
 /// Handle the OAuth callback: exchange code for tokens, encrypt, and store provider.
+///
+/// If the account already has a connection (disconnected, expired or still
+/// active), it is reconnected in place so its id and import history are kept.
 pub async fn handle_oauth_callback(
     pool: &DbPool,
     user_id: Uuid,
     account_id: Uuid,
     code: &str,
 ) -> ApiResult<()> {
-    // Check if account already has a bank provider — replace if so
-    if let Some(existing) =
-        repositories::bank_provider::find_by_account_id(pool, account_id).await?
-    {
-        tracing::warn!(
-            "Account {} already has bank provider {}, replacing",
-            account_id,
-            existing.id
-        );
-        repositories::bank_provider::delete(pool, existing.id).await?;
-    }
-
     // Create TrueLayer provider and exchange code for tokens
     let provider = TrueLayerProvider::from_env()
         .map_err(|e| ApiError::Configuration(format!("TrueLayer not configured: {}", e)))?;
@@ -106,17 +97,54 @@ pub async fn handle_oauth_callback(
         ApiError::InternalWithMessage("Failed to encrypt credentials".to_string())
     })?;
 
-    // Store the bank provider
+    store_connection(
+        pool,
+        user_id,
+        account_id,
+        serde_json::Value::String(encrypted),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Store new OAuth credentials for an account's bank connection.
+///
+/// Reuses the account's existing connection row when there is one (never
+/// deletes it): new credentials, active again, `disconnected_at` cleared,
+/// `external_account_id` cleared so the bank account is picked again, and
+/// `credentials_version` bumped. Otherwise creates the connection.
+pub async fn store_connection(
+    pool: &DbPool,
+    user_id: Uuid,
+    account_id: Uuid,
+    credentials: serde_json::Value,
+) -> ApiResult<BankProviderRecord> {
+    if let Some(existing) =
+        repositories::bank_provider::find_by_account_id(pool, account_id).await?
+    {
+        if existing.user_id != user_id {
+            return Err(ApiError::NotFound("Account not found".to_string()));
+        }
+        let record = repositories::bank_provider::reconnect(pool, existing.id, credentials).await?;
+        tracing::info!(
+            "Bank provider {} reconnected for user {} account {}",
+            record.id,
+            user_id,
+            account_id
+        );
+        return Ok(record);
+    }
+
     let new_provider = NewBankProvider {
         user_id,
         account_id,
         provider_type: BankProviderType::TrueLayer,
-        credentials: serde_json::Value::String(encrypted),
+        credentials,
         external_account_id: None,
         is_active: true,
     };
 
-    repositories::bank_provider::create(pool, new_provider).await?;
+    let record = repositories::bank_provider::create(pool, new_provider).await?;
 
     tracing::info!(
         "TrueLayer bank provider created for user {} account {}",
@@ -124,7 +152,7 @@ pub async fn handle_oauth_callback(
         account_id
     );
 
-    Ok(())
+    Ok(record)
 }
 
 // ─── Balance & Accounts ──────────────────────────────────────────────
@@ -136,6 +164,7 @@ pub async fn fetch_balance(
     pool: &DbPool,
     record: &BankProviderRecord,
 ) -> ApiResult<Json<BankBalanceResponse>> {
+    ensure_connected(record)?;
     let external_account_id = record
         .external_account_id
         .as_deref()
@@ -165,6 +194,7 @@ pub async fn fetch_balance(
 pub async fn fetch_external_accounts(
     record: &BankProviderRecord,
 ) -> ApiResult<Json<Vec<ExternalBankAccountResponse>>> {
+    ensure_connected(record)?;
     let provider = TrueLayerProvider::from_env()
         .map_err(|e| ApiError::Configuration(format!("TrueLayer not configured: {}", e)))?;
 
@@ -281,7 +311,7 @@ pub async fn sync_bank_transactions(
         })?;
 
     // Step 3: Get valid access token (auto-refresh if expired)
-    let (access_token, _) =
+    let (access_token, current_record) =
         get_valid_access_token(pool, &provider_record, provider.as_ref()).await?;
 
     // Step 4: Get the external account ID
@@ -380,8 +410,17 @@ pub async fn sync_bank_transactions(
 
     let total_fetched = fetched_transactions.len() as i64;
 
-    // Step 9: Update last_sync_at
-    repositories::bank_provider::update_last_sync(pool, bank_provider_id).await?;
+    // Step 9: Update last_sync_at — only if the connection did not change
+    // (reconnect/disconnect) while we were fetching.
+    if !repositories::bank_provider::update_last_sync(
+        pool,
+        bank_provider_id,
+        current_record.credentials_version,
+    )
+    .await?
+    {
+        return Err(connection_changed_error());
+    }
 
     let report = BankSyncReport {
         provider_type: provider_record.provider_type,
@@ -412,6 +451,10 @@ pub async fn sync_bank_transactions(
 // ─── Transaction Import ──────────────────────────────────────────────
 
 /// Import selected transactions from a sync report into the user's account.
+///
+/// Decisions use the live link state, never the `already_imported` flag saved
+/// in the job result, so importing from an older job, a second tab or a
+/// double-click cannot create duplicates (#141).
 pub async fn import_transactions(
     pool: &DbPool,
     user_id: Uuid,
@@ -422,18 +465,11 @@ pub async fn import_transactions(
 ) -> ApiResult<BankImportResult> {
     let selected_set: HashSet<&str> = selected_ids.iter().map(|s| s.as_str()).collect();
 
-    let mut imported_count: i64 = 0;
-    let mut skipped_count: i64 = 0;
     let mut errors: Vec<String> = Vec::new();
-    let mut sync_records: Vec<NewBankSyncRecord> = Vec::new();
+    let mut rows: Vec<LinkedImportRow> = Vec::new();
 
     for txn in &report.transactions {
         if !selected_set.contains(txn.external_id.as_str()) {
-            continue;
-        }
-
-        if txn.already_imported {
-            skipped_count += 1;
             continue;
         }
 
@@ -482,27 +518,34 @@ pub async fn import_transactions(
             split_group_id: None,
         };
 
-        match repositories::transaction::create_transaction(pool, user_id, new_txn).await {
-            Ok(created) => {
-                sync_records.push(NewBankSyncRecord {
-                    bank_provider_id,
-                    external_transaction_id: txn.external_id.clone(),
-                    transaction_id: Some(created.id),
-                });
-                imported_count += 1;
-            }
-            Err(e) => {
-                errors.push(format!(
-                    "Failed to create transaction for {}: {}",
-                    txn.external_id, e
-                ));
-            }
-        }
+        rows.push(LinkedImportRow {
+            external_id: txn.external_id.clone(),
+            transaction: new_txn,
+        });
     }
 
-    // Batch insert sync records
-    if !sync_records.is_empty() {
-        repositories::bank_sync::create_records(pool, sync_records).await?;
+    let external_ids: Vec<String> = rows.iter().map(|r| r.external_id.clone()).collect();
+    let outcomes = repositories::bank_sync::import_linked(
+        pool,
+        user_id,
+        bank_provider_id,
+        rows,
+        RowFailure::SkipRow,
+    )
+    .await?
+    .ok_or_else(|| ApiError::NotFound("Bank provider not found".to_string()))?;
+
+    let mut imported_count: i64 = 0;
+    let mut skipped_count: i64 = 0;
+    for (external_id, outcome) in external_ids.iter().zip(outcomes) {
+        match outcome {
+            LinkedImportOutcome::Created(_) => imported_count += 1,
+            LinkedImportOutcome::AlreadyImported => skipped_count += 1,
+            LinkedImportOutcome::Failed(e) => errors.push(format!(
+                "Failed to create transaction for {}: {}",
+                external_id, e
+            )),
+        }
     }
 
     Ok(BankImportResult {
@@ -510,6 +553,24 @@ pub async fn import_transactions(
         skipped_count,
         errors,
     })
+}
+
+/// Refuse to call the bank for a connection that is disconnected or expired.
+fn ensure_connected(record: &BankProviderRecord) -> ApiResult<()> {
+    if record.is_active {
+        Ok(())
+    } else {
+        Err(ApiError::BadRequest(
+            "Bank provider is not active. Please reconnect.".to_string(),
+        ))
+    }
+}
+
+/// The job error when the connection was reconnected or disconnected mid-sync.
+fn connection_changed_error() -> ApiError {
+    ApiError::BadRequest(
+        "The bank connection changed while syncing. Please run the sync again.".to_string(),
+    )
 }
 
 // ─── Internal Helpers ────────────────────────────────────────────────
@@ -597,15 +658,25 @@ async fn get_valid_access_token(
                     let updated = repositories::bank_provider::update_credentials(
                         pool,
                         record.id,
+                        record.credentials_version,
                         serde_json::Value::String(encrypted_new),
                     )
-                    .await?;
+                    .await?
+                    .ok_or_else(connection_changed_error)?;
 
                     return Ok((new_tokens.access_token, updated));
                 }
                 Err(BankProviderError::TokenExpired) => {
                     tracing::warn!("Refresh token expired, deactivating bank provider");
-                    repositories::bank_provider::deactivate(pool, record.id).await?;
+                    if !repositories::bank_provider::deactivate(
+                        pool,
+                        record.id,
+                        record.credentials_version,
+                    )
+                    .await?
+                    {
+                        return Err(connection_changed_error());
+                    }
                     return Err(ApiError::BadRequest(
                         "Bank consent has expired. Please reconnect your bank account.".to_string(),
                     ));
@@ -620,7 +691,11 @@ async fn get_valid_access_token(
             }
         } else {
             tracing::warn!("Token expired but no refresh token available");
-            repositories::bank_provider::deactivate(pool, record.id).await?;
+            if !repositories::bank_provider::deactivate(pool, record.id, record.credentials_version)
+                .await?
+            {
+                return Err(connection_changed_error());
+            }
             return Err(ApiError::BadRequest(
                 "Bank consent has expired. Please reconnect your bank account.".to_string(),
             ));

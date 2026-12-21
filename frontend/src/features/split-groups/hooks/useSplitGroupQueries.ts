@@ -1,10 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { keys } from '@/api/keys';
-import {
-  getProviderGroups,
-  getSplitGroup,
-  getSplitGroups,
-} from '@/api/splitGroups';
+import { getProviderGroups, getSplitGroup, getSplitGroups } from '@/api/splitGroups';
 import { getPeople } from '@/api/people';
 import { listProviders } from '@/api/integrations';
 

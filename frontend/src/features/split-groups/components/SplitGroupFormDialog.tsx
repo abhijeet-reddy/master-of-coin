@@ -53,9 +53,7 @@ export function SplitGroupFormDialog({ open, onOpenChange, group }: Props) {
       open={open}
       onOpenChange={(o) => !f.saving && onOpenChange(o)}
       title={f.creating ? 'Add group' : 'Edit group'}
-      description={
-        f.creating ? 'A set of people you split with regularly.' : undefined
-      }
+      description={f.creating ? 'A set of people you split with regularly.' : undefined}
       footer={
         <>
           <Button onClick={() => onOpenChange(false)} disabled={f.saving}>

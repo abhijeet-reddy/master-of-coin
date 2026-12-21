@@ -165,8 +165,8 @@ export function GroupLinkDialog({ open, onOpenChange, group }: Props) {
             </Field>
             {missingFromProvider.length > 0 ? (
               <Warning>
-                {missingFromProvider.join(', ')} have no provider link yet, so syncing this
-                group will be refused until they do.
+                {missingFromProvider.join(', ')} have no provider link yet, so syncing this group
+                will be refused until they do.
               </Warning>
             ) : null}
           </>

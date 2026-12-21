@@ -32,10 +32,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Same major as the frontend-builder stage in the Dockerfile.
+      # Node 22, not the Dockerfile's 20: the unit tests run on jsdom 30, which requires
+      # Node >= 22.22 (on 20, every test file fails with `markAsUncloneable is not a function`).
+      # The production build itself still works on 20.
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 

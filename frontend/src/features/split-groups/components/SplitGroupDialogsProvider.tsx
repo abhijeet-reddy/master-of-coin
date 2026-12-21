@@ -23,8 +23,7 @@ export function SplitGroupDialogsProvider({ children }: { children: ReactNode })
     return {
       openCreate: () => show({ kind: SplitGroupDialog.Form }),
       openEdit: (group) => show({ kind: SplitGroupDialog.Form, group }),
-      confirmDelete: (group, onDone) =>
-        show({ kind: SplitGroupDialog.Delete, group, onDone }),
+      confirmDelete: (group, onDone) => show({ kind: SplitGroupDialog.Delete, group, onDone }),
       openLink: (group) => show({ kind: SplitGroupDialog.Link, group }),
     };
   }, []);
@@ -39,12 +38,7 @@ export function SplitGroupDialogsProvider({ children }: { children: ReactNode })
       {children}
       <Suspense fallback={null}>
         {state?.kind === SplitGroupDialog.Form ? (
-          <SplitGroupFormDialog
-            key={key}
-            open={state.open}
-            onOpenChange={onOpenChange}
-            group={g}
-          />
+          <SplitGroupFormDialog key={key} open={state.open} onOpenChange={onOpenChange} group={g} />
         ) : null}
         {state?.kind === SplitGroupDialog.Link && g ? (
           <GroupLinkDialog key={key} open={state.open} onOpenChange={onOpenChange} group={g} />

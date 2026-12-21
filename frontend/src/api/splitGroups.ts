@@ -48,10 +48,7 @@ export async function deleteSplitGroup(id: string): Promise<void> {
  * Whole-set rather than add/remove, so an edit cannot be left half-applied. Already
  * created splits on past transactions are deliberately untouched by this.
  */
-export async function setSplitGroupMembers(
-  id: string,
-  personIds: string[]
-): Promise<SplitGroup> {
+export async function setSplitGroupMembers(id: string, personIds: string[]): Promise<SplitGroup> {
   const response = await apiClient.put<SplitGroup>(`/split-groups/${id}/members`, {
     person_ids: personIds,
   });
@@ -94,4 +91,3 @@ export async function getProviderGroups(providerId: string): Promise<ProviderGro
   );
   return response.data;
 }
-

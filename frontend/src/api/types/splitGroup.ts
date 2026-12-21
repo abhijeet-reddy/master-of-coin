@@ -73,5 +73,3 @@ export interface SplitGroupConfig {
   created_at: string;
   updated_at: string;
 }
-
-

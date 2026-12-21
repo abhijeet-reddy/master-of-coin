@@ -218,16 +218,15 @@ export function SplitFields({ currency }: { currency: string }) {
           this PR has spent the night deleting the comment version. */}
       {pickedGroup && (pickedGroup.members?.length ?? 0) === 0 ? (
         <FormAlert>
-          {pickedGroup.name} has no members yet, so there is nobody to split with. The
-          shares below were left as they were. A NEW split with this group will be refused
-          until the people in it are members. Add people to the group, or pick a different
-          one.
+          {pickedGroup.name} has no members yet, so there is nobody to split with. The shares below
+          were left as they were. A NEW split with this group will be refused until the people in it
+          are members. Add people to the group, or pick a different one.
         </FormAlert>
       ) : null}
       {pickedGroup && wouldBlockSync(pickedGroup) ? (
         <FormAlert>
-          Some members of {pickedGroup.name} are not linked to the split provider, so
-          syncing this transaction will be refused until they are.
+          Some members of {pickedGroup.name} are not linked to the split provider, so syncing this
+          transaction will be refused until they are.
         </FormAlert>
       ) : null}
       {/* ⛔ NO PREVIEW ENDPOINT. The rows below ARE the shares, computed here when the
@@ -248,9 +247,9 @@ export function SplitFields({ currency }: { currency: string }) {
           total_split`). So this now agrees with the totals row AND with the provider. */}
       {splitGroupId && fields.length > 0 ? (
         <p className={styles.hint}>
-          Split {ways(fields.length + 1)} with {pickedGroup?.name ?? 'the group'}. Your share
-          is <Money amount={mine} currency={currency} sign={SignDisplay.Never} />
-          . Edit any row to change it.
+          Split {ways(fields.length + 1)} with {pickedGroup?.name ?? 'the group'}. Your share is{' '}
+          <Money amount={mine} currency={currency} sign={SignDisplay.Never} />. Edit any row to
+          change it.
         </p>
       ) : (
         <p className={styles.hint}>

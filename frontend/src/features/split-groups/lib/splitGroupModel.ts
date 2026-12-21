@@ -38,9 +38,7 @@ export function groupOptions(groups: readonly SplitGroup[] | undefined): SelectO
     }));
 }
 
-export function providerGroupOptions(
-  groups: readonly ProviderGroup[] | undefined
-): SelectOption[] {
+export function providerGroupOptions(groups: readonly ProviderGroup[] | undefined): SelectOption[] {
   return [...(groups ?? [])]
     .sort((a, b) => a.name.localeCompare(b.name))
     .map((g) => ({

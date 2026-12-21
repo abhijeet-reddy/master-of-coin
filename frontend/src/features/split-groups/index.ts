@@ -7,4 +7,9 @@
 
 export { SplitGroupsPage } from './pages/SplitGroupsPage';
 export { useSplitGroups } from './hooks/useSplitGroupQueries';
-export { groupOptions, memberSummary, unmappedMembers, wouldBlockSync } from './lib/splitGroupModel';
+export {
+  groupOptions,
+  memberSummary,
+  unmappedMembers,
+  wouldBlockSync,
+} from './lib/splitGroupModel';

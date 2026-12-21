@@ -1,4 +1,4 @@
-import { apiClient } from './client';
+import { ApiError, ApiErrorKind, apiClient } from './client';
 import type {
   Transaction,
   CreateTransactionRequest,
@@ -29,14 +29,10 @@ export async function getTransactions(
   // Backend returns a simple array directly (not wrapped in ApiResponse)
   const transactions = response.data;
 
-  // The server total comes from X-Total-Count (needs CORS exposure); fall back
-  // to "a full page means there may be more".
-  const headerTotal = Number(response.headers['x-total-count']);
-  const total =
-    Number.isFinite(headerTotal) && headerTotal >= 0 ? headerTotal : transactions.length;
-  const has_more = Number.isFinite(headerTotal)
-    ? offset + transactions.length < headerTotal
-    : transactions.length === limit;
+  // The real total is X-Total-Count (exposed via CORS). Never guess it from the
+  // page length: that shows the page size as the total and offers an empty next
+  // page whenever the match count is an exact multiple of the page size (#88).
+  const total = readTotalCount(response.headers['x-total-count']);
 
   return {
     data: transactions,
@@ -44,9 +40,22 @@ export async function getTransactions(
       total,
       limit,
       offset,
-      has_more,
+      has_more: offset + transactions.length < total,
     },
   };
+}
+
+/** The X-Total-Count header as a non-negative integer; rejects when absent or malformed. */
+function readTotalCount(raw: unknown): number {
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  if (!/^\d+$/.test(text)) {
+    throw new ApiError(
+      ApiErrorKind.Server,
+      'The server did not report how many transactions match. Try again.',
+      null
+    );
+  }
+  return Number(text);
 }
 
 /**

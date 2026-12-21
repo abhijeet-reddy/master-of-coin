@@ -3,6 +3,7 @@
  * 1 (Sunday) to 7 (Saturday), not 0 to 6, and runs every schedule in UTC.
  */
 import { JobType } from '@/api/types';
+import { DEFAULT_SYNC_RANGE, syncRangeLabel } from '@/lib/syncRange';
 
 export enum CronPresetId {
   Hourly = 'hourly',
@@ -131,7 +132,11 @@ export function parameterLines(
   }
   if (jobType === (JobType.BANK_SYNC as string)) {
     const id = typeof p.bank_provider_id === 'string' ? p.bank_provider_id : '';
-    return [{ label: 'Bank connection', value: id ? (bankName?.(id) ?? id) : 'Not set' }];
+    const days = typeof p.lookback_days === 'number' ? p.lookback_days : DEFAULT_SYNC_RANGE;
+    return [
+      { label: 'Bank connection', value: id ? (bankName?.(id) ?? id) : 'Not set' },
+      { label: 'How far back', value: syncRangeLabel(days) },
+    ];
   }
   return [];
 }

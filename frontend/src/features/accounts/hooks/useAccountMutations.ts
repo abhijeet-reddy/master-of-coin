@@ -28,6 +28,7 @@ import {
 } from '@/api/investmentProviders';
 import { keys } from '@/api/keys';
 import { AccountType, InvestmentProviderType, JobStatus, type Account } from '@/api/types';
+import { DEFAULT_SYNC_RANGE, syncRange, syncRangeLabel } from '@/lib/syncRange';
 import { toast } from '@/ui';
 import {
   buildConnectRequest,
@@ -130,15 +131,17 @@ export function useSetBalance(account: Account) {
   });
 }
 
-/** Queue a bank sync and open its review page. */
+/** Queue a bank sync reaching back `days` days (default 30) and open its review page. */
 export function useSyncBank(account: Account, providerId: string | null) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   return useMutation({
-    mutationFn: () => startSync(providerId ?? '', {}),
-    onSuccess: (res) => {
+    mutationFn: (days: number = DEFAULT_SYNC_RANGE) => startSync(providerId ?? '', syncRange(days)),
+    onSuccess: (res, days = DEFAULT_SYNC_RANGE) => {
       void qc.invalidateQueries({ queryKey: keys.jobs.all });
-      toast.info('Bank sync started', { description: `Fetching ${account.name} from the bank.` });
+      toast.info('Bank sync started', {
+        description: `Fetching ${account.name} from the bank, ${syncRangeLabel(days).toLowerCase()}.`,
+      });
       void navigate(`/jobs/bank-sync/${res.job_id}`);
     },
     onError: fail(`Couldn't sync ${account.name}`),

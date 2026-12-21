@@ -187,34 +187,42 @@ impl TrueLayerProvider {
             .await
             .unwrap_or_else(|_| "Failed to read response body".to_string());
 
-        if status.as_u16() == 401 {
-            // Check if this is a token expiry
-            if let Ok(err_resp) = serde_json::from_str::<TrueLayerErrorResponse>(&body) {
-                if err_resp.error.as_deref().map_or(false, |e| {
-                    e.contains("expired") || e.contains("invalid_token")
-                }) {
-                    return Err(BankProviderError::TokenExpired);
-                }
-            }
-            return Err(BankProviderError::AuthenticationFailed(format!(
-                "HTTP 401: {}",
-                body
-            )));
-        }
-
-        if status.as_u16() == 429 {
-            return Err(BankProviderError::RateLimited(None));
-        }
-
         if !status.is_success() {
-            return Err(BankProviderError::ApiError(format!(
-                "HTTP {}: {}",
-                status, body
-            )));
+            return Err(classify_data_api_error(status.as_u16(), &body));
         }
 
         serde_json::from_str(&body)
             .map_err(|e| BankProviderError::InvalidResponse(format!("{} (body: {})", e, body)))
+    }
+}
+
+/// Map a failed Data API response to a [`BankProviderError`].
+///
+/// Date-range errors get their own variants so the user sees a readable reason
+/// instead of a raw HTTP body (see docs.truelayer.com/docs/data-api-errors):
+/// - `403 sca_exceeded`: history older than 90 days is only reachable for a few
+///   minutes after the user grants consent.
+/// - `400 invalid_date_range`: the bank rejected the `from`/`to` range.
+pub fn classify_data_api_error(status: u16, body: &str) -> BankProviderError {
+    let code = serde_json::from_str::<TrueLayerErrorResponse>(body)
+        .ok()
+        .and_then(|e| e.error);
+
+    match (status, code.as_deref()) {
+        (403, Some("sca_exceeded")) => BankProviderError::HistoryNotAvailable,
+        (400, Some("invalid_date_range")) => BankProviderError::InvalidDateRange,
+        (401, Some(e)) if e.contains("expired") || e.contains("invalid_token") => {
+            BankProviderError::TokenExpired
+        }
+        (401, _) => BankProviderError::AuthenticationFailed(format!("HTTP 401: {}", body)),
+        (429, _) => BankProviderError::RateLimited(None),
+        _ => BankProviderError::ApiError(format!(
+            "HTTP {}: {}",
+            reqwest::StatusCode::from_u16(status)
+                .map(|s| s.to_string())
+                .unwrap_or_else(|_| status.to_string()),
+            body
+        )),
     }
 }
 

@@ -90,9 +90,13 @@ describe('parameterLines', () => {
     ]);
     expect(
       parameterLines(JobType.BANK_SYNC, { bank_provider_id: 'b1' }, () => 'Monzo (TrueLayer)')
-    ).toEqual([{ label: 'Bank connection', value: 'Monzo (TrueLayer)' }]);
-    expect(parameterLines(JobType.BANK_SYNC, {})).toEqual([
+    ).toEqual([
+      { label: 'Bank connection', value: 'Monzo (TrueLayer)' },
+      { label: 'How far back', value: 'Last 30 days' },
+    ]);
+    expect(parameterLines(JobType.BANK_SYNC, { lookback_days: 90 })).toEqual([
       { label: 'Bank connection', value: 'Not set' },
+      { label: 'How far back', value: 'Last 90 days' },
     ]);
     expect(parameterLines(JobType.PORTFOLIO_SYNC, {})).toEqual([]);
   });
@@ -116,6 +120,7 @@ describe('scheduleForm', () => {
       cron: '0 0 * * *',
       lookback: '7',
       bankProviderId: '',
+      bankLookback: '30',
     });
   });
 
@@ -138,7 +143,12 @@ describe('scheduleForm', () => {
         lookback_days: 3,
         other: true,
       })
-    ).toEqual({ bank_provider_id: 'b1', other: true });
+    ).toEqual({ bank_provider_id: 'b1', lookback_days: 30, other: true });
+    expect(
+      scheduleParameters(
+        values({ jobType: JobType.BANK_SYNC, bankProviderId: 'b1', bankLookback: '90' })
+      )
+    ).toEqual({ bank_provider_id: 'b1', lookback_days: 90 });
     expect(
       buildScheduleCreate(values({ jobType: JobType.PORTFOLIO_SYNC, cron: ' 0  1 * * * ' }))
     ).toEqual({ name: 'Nightly', job_type: JobType.PORTFOLIO_SYNC, cron_expr: '0 1 * * *' });
@@ -150,15 +160,20 @@ describe('scheduleForm', () => {
       name: 'Bank',
       job_type: JobType.BANK_SYNC,
       cron_expr: '0 * * * *',
-      parameters: { bank_provider_id: 'b1' },
+      parameters: { bank_provider_id: 'b1', lookback_days: 60 },
     } as unknown as Schedule;
     const v = scheduleDefaults(s);
-    expect(v).toMatchObject({ name: 'Bank', jobType: JobType.BANK_SYNC, bankProviderId: 'b1' });
+    expect(v).toMatchObject({
+      name: 'Bank',
+      jobType: JobType.BANK_SYNC,
+      bankProviderId: 'b1',
+      bankLookback: '60',
+    });
     const body = buildScheduleUpdate({ ...v, name: 'Bank hourly ' }, s);
     expect(body).toEqual({
       name: 'Bank hourly',
       cron_expr: '0 * * * *',
-      parameters: { bank_provider_id: 'b1' },
+      parameters: { bank_provider_id: 'b1', lookback_days: 60 },
     });
     expect('job_type' in body).toBe(false);
   });

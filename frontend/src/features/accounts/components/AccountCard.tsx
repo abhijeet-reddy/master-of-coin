@@ -30,6 +30,7 @@ import { useAccountDialogs } from '../hooks/accountDialogs';
 import { useAccountSync } from '../hooks/useAccountSync';
 import { isArchived, ProviderKind, type Converted, type ProviderState } from '../lib/accountsModel';
 import styles from './Accounts.module.css';
+import { SyncRangeButton } from './SyncRangeButton';
 
 export interface AccountCardProps {
   account: Account;
@@ -130,7 +131,15 @@ function CardFoot({
         />
         {status}
       </span>
-      {sync ? (
+      {sync?.runRange ? (
+        <SyncRangeButton
+          size={ControlSize.Sm}
+          label={sync.label}
+          name={account.name}
+          loading={sync.pending}
+          onSync={sync.runRange}
+        />
+      ) : sync ? (
         <Button
           size={ControlSize.Sm}
           icon={<RefreshCw aria-hidden />}

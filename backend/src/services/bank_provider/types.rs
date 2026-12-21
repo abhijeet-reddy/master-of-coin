@@ -85,9 +85,29 @@ pub enum BankProviderError {
 
     #[error("Invalid response from provider: {0}")]
     InvalidResponse(String),
+
+    /// The bank only shares this much history shortly after the user (re)connects
+    /// it (TrueLayer `sca_exceeded`). Older transactions need a fresh consent.
+    #[error(
+        "The bank only shares transactions older than 90 days for a few minutes after you connect it. Sync a shorter range, or reconnect the bank and sync again straight away."
+    )]
+    HistoryNotAvailable,
+
+    /// The bank rejected the requested date range (TrueLayer `invalid_date_range`).
+    #[error("The bank did not accept this date range. Sync a shorter range and try again.")]
+    InvalidDateRange,
 }
 
 impl BankProviderError {
+    /// Errors caused by the requested date range. Shown to the user as-is,
+    /// never retried and never treated as a partial import.
+    pub fn is_date_range_error(&self) -> bool {
+        matches!(
+            self,
+            BankProviderError::HistoryNotAvailable | BankProviderError::InvalidDateRange
+        )
+    }
+
     /// Check if this error is retryable (transient failures)
     pub fn is_retryable(&self) -> bool {
         matches!(

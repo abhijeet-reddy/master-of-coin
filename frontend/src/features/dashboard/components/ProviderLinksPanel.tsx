@@ -10,8 +10,9 @@ import {
 } from '../hooks/useDashboardQueries';
 import { combineQueries } from '@/lib/panelQuery';
 import { useSyncProvider } from '../hooks/useSyncProvider';
-import { fxPairs, providerLinks, type ProviderLink } from '../lib/dashboardModel';
+import { fxPairs, providerLinks, ProviderKind, type ProviderLink } from '../lib/dashboardModel';
 import type { Account } from '@/api/types';
+import { SyncRangeButton } from '@/features/accounts/components/SyncRangeButton';
 import { PanelState } from '@/ui/PanelState';
 import styles from './Dashboard.module.css';
 
@@ -82,15 +83,25 @@ function ProviderRow({ link }: { link: ProviderLink }) {
           {synced ? `, ${synced}` : ''}
         </span>
       </div>
-      <Button
-        size={ControlSize.Sm}
-        icon={<RefreshCw aria-hidden />}
-        loading={sync.isPending}
-        onClick={() => sync.mutate()}
-        aria-label={`Sync now: ${link.accountName}`}
-      >
-        Sync now
-      </Button>
+      {link.kind === ProviderKind.Bank ? (
+        <SyncRangeButton
+          size={ControlSize.Sm}
+          label="Sync now"
+          name={link.accountName}
+          loading={sync.isPending}
+          onSync={(days) => sync.mutate(days)}
+        />
+      ) : (
+        <Button
+          size={ControlSize.Sm}
+          icon={<RefreshCw aria-hidden />}
+          loading={sync.isPending}
+          onClick={() => sync.mutate(undefined)}
+          aria-label={`Sync now: ${link.accountName}`}
+        >
+          Sync now
+        </Button>
+      )}
     </li>
   );
 }

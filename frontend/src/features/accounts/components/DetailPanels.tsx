@@ -52,6 +52,7 @@ import {
   useLatestPortfolioSync,
 } from '../hooks/useAccountQueries';
 import { useAccountSync } from '../hooks/useAccountSync';
+import { SyncRangeButton } from './SyncRangeButton';
 import {
   balanceHistory,
   bankDrift,
@@ -292,7 +293,15 @@ export function ProviderPanel({
         ) : null}
         {archived ? <Notice kind={NoticeKind.Info}>Archived accounts cannot sync.</Notice> : null}
         <div className={styles.actionsRow}>
-          {sync ? (
+          {sync?.runRange ? (
+            <SyncRangeButton
+              variant={ButtonVariant.Primary}
+              label={sync.label}
+              name={account.name}
+              loading={sync.pending}
+              onSync={sync.runRange}
+            />
+          ) : sync ? (
             <Button
               variant={ButtonVariant.Primary}
               icon={<RefreshCw aria-hidden />}

@@ -803,7 +803,7 @@ async fn execute_bank_sync_job(
         to_date,
     )
     .await
-    .map_err(|e| format!("Bank sync failed: {}", e))?;
+    .map_err(|e| bank_sync_service::job_error_message(&e))?;
 
     serde_json::to_value(&report)
         .map_err(|e| format!("Failed to serialize bank sync report: {}", e))

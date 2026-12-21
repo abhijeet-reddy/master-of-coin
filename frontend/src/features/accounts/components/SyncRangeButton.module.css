@@ -1,0 +1,15 @@
+/* Two buttons joined into one control: sync, and the range picker beside it. */
+.split {
+  display: inline-flex;
+  align-items: stretch;
+}
+.split > * + * {
+  margin-left: -1px;
+}
+.split > :hover,
+.split > :focus-visible {
+  z-index: 1;
+}
+.more {
+  border-left-color: color-mix(in srgb, currentColor 28%, transparent);
+}

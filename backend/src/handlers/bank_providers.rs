@@ -152,6 +152,8 @@ pub async fn start_sync(
     let account = repositories::account::find_by_id(&state.db, provider.account_id).await?;
     crate::services::account_service::ensure_not_archived(&account)?;
 
+    crate::services::bank_sync_service::validate_sync_range(body.from_date, body.to_date)?;
+
     tracing::info!(
         "Starting bank sync job for user {} provider {}",
         user_id,

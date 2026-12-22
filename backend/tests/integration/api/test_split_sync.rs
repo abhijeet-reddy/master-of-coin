@@ -1625,3 +1625,203 @@ async fn test_splitpro_same_total_transactions_each_get_their_own_expense() {
         "Two SplitPro transactions must never share one expense"
     );
 }
+
+// ============================================================================
+// #106: a split with an unmapped person is refused, never silently dropped
+// ============================================================================
+//
+// `group_splits_by_provider` cannot bucket a split whose person has no
+// `person_split_configs` row, and the push used to go ahead without it: `cost` stayed
+// the full amount, the payer's owed share became `|amount| - sum(mapped splits)`, the
+// provider accepted the expense, and the sync was recorded `synced`. MOC said the
+// person owed their share; the provider said the payer ate it.
+
+impl MatcherFixture {
+    /// Add a split for a NEW person who has no provider mapping, returning
+    /// `(person_id, split_id)`.
+    fn add_unmapped_split(&self, transaction_id: Uuid, name: &str, share: &str) -> (Uuid, Uuid) {
+        let mut conn = self.pool.get().expect("Failed to get DB connection");
+        let person = PersonFactory::new(self.user_id).name(name).build(&mut conn);
+        let split_id = diesel::insert_into(transaction_splits::table)
+            .values(&NewTransactionSplit {
+                transaction_id,
+                person_id: person.id,
+                amount: BigDecimal::from_str(share).expect("Test share must parse"),
+                sync_skipped: false,
+            })
+            .returning(transaction_splits::id)
+            .get_result::<Uuid>(&mut conn)
+            .expect("Failed to create transaction split");
+        (person.id, split_id)
+    }
+
+    fn records(
+        &self,
+        transaction_id: Uuid,
+    ) -> Vec<master_of_coin_backend::models::split_sync_record::SplitSyncRecord> {
+        SplitSyncRecordRepository::find_by_transaction_id(&self.pool, transaction_id)
+            .expect("Failed to load sync records")
+    }
+}
+
+const UNMAPPED_MESSAGE: &str = "Snehith has no Splitwise mapping. Link them on the People page, or remove them from \
+     this split.";
+
+/// A free-form split with one mapped and one unmapped person refuses the push, names
+/// the unmapped person, and leaves a failed sync record on every split.
+#[tokio::test]
+async fn test_free_form_split_with_an_unmapped_person_refuses_the_push() {
+    let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+
+    let transaction = fx.add_transaction(
+        "Dinner for three",
+        "-90.06",
+        "30.02",
+        "2026-11-10T12:00:00Z",
+    );
+    let (_, unmapped_split) = fx.add_unmapped_split(transaction, "Snehith", "30.02");
+
+    let error = fx
+        .service
+        .sync_transaction(transaction)
+        .await
+        .expect_err("A split whose share would fall to the payer must not sync");
+
+    assert!(
+        error.to_string().contains(UNMAPPED_MESSAGE),
+        "The error must name who is unmapped and how to fix it, got: {}",
+        error
+    );
+    assert_eq!(
+        fx.stub.created_count(),
+        0,
+        "No expense may be pushed without the unmapped person's share"
+    );
+
+    let records = fx.records(transaction);
+    assert_eq!(
+        records.len(),
+        2,
+        "Both splits, including the unmapped one, must carry a sync record, got {:?}",
+        records
+    );
+    assert!(
+        records
+            .iter()
+            .any(|r| r.transaction_split_id == Some(unmapped_split)),
+        "The unmapped split must be visible in its own sync status"
+    );
+    for record in &records {
+        assert_eq!(record.sync_status, "failed");
+        assert_eq!(record.last_error.as_deref(), Some(UNMAPPED_MESSAGE));
+        assert_eq!(record.external_expense_id, None);
+    }
+}
+
+/// Re-pushing an already synced expense after an unmapped person joins the split is
+/// refused too, leaves the provider expense untouched, and keeps the link to it.
+#[tokio::test]
+async fn test_re_push_after_adding_an_unmapped_person_refuses_and_keeps_the_link() {
+    let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+
+    let transaction = fx.add_transaction("Cinema", "-24.08", "12.04", "2026-11-11T12:00:00Z");
+    fx.service
+        .sync_transaction(transaction)
+        .await
+        .expect("The first push, with only mapped people, must succeed");
+    let expense_id = fx.linked_expense_id(transaction).expect("Should be linked");
+
+    // The edit adds a person who has no provider mapping.
+    let (_, unmapped_split) = fx.add_unmapped_split(transaction, "Snehith", "8.02");
+
+    let error = fx
+        .service
+        .sync_on_update(transaction)
+        .await
+        .expect_err("The re-push must refuse rather than drop the new person");
+    assert!(
+        error.to_string().contains(UNMAPPED_MESSAGE),
+        "got: {}",
+        error
+    );
+    assert!(
+        fx.stub.updated_expense_ids().is_empty(),
+        "The provider expense must not be rewritten without the new person"
+    );
+
+    for record in fx.records(transaction) {
+        assert_eq!(record.sync_status, "failed");
+        assert_eq!(record.last_error.as_deref(), Some(UNMAPPED_MESSAGE));
+        if record.transaction_split_id == Some(unmapped_split) {
+            assert_eq!(record.external_expense_id, None);
+        } else {
+            assert_eq!(
+                record.external_expense_id.as_deref(),
+                Some(expense_id.as_str()),
+                "A refusal must not lose the link to the existing expense"
+            );
+        }
+    }
+}
+
+/// Once the person is linked, retrying the failed record pushes the expense WITH their
+/// share, so the refusal is recoverable rather than a dead end.
+#[tokio::test]
+async fn test_retry_after_linking_the_person_pushes_their_share() {
+    let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+
+    let transaction = fx.add_transaction("Groceries", "-60.10", "20.04", "2026-11-12T12:00:00Z");
+    let (person_id, unmapped_split) = fx.add_unmapped_split(transaction, "Snehith", "20.03");
+    fx.service
+        .sync_transaction(transaction)
+        .await
+        .expect_err("Refused while Snehith is unmapped");
+
+    let record = fx
+        .records(transaction)
+        .into_iter()
+        .find(|r| r.transaction_split_id == Some(unmapped_split))
+        .expect("The unmapped split must have a failed record to retry");
+    let snehith_external_id = format!("snehith-{}", Uuid::new_v4());
+    create_person_split_config(
+        &fx.pool,
+        person_id,
+        record.split_provider_id,
+        &snehith_external_id,
+    );
+
+    fx.service
+        .retry_failed_sync(record.id)
+        .await
+        .expect("With everyone mapped the retry must push");
+
+    let created = fx.stub.created();
+    assert_eq!(created.len(), 1, "Exactly one expense");
+    let owed = |external_id: &str| -> BigDecimal {
+        let user = created[0]
+            .users
+            .iter()
+            .find(|u| u.external_user_id == external_id)
+            .unwrap_or_else(|| panic!("{} must be on the expense", external_id));
+        BigDecimal::from_str(&user.owed_share).expect("owed share must parse")
+    };
+    assert_eq!(
+        owed(&snehith_external_id),
+        BigDecimal::from_str("20.03").unwrap()
+    );
+    assert_eq!(
+        owed(&fx.friend_external_id),
+        BigDecimal::from_str("20.04").unwrap()
+    );
+    assert_eq!(
+        owed(&fx.payer_external_id),
+        BigDecimal::from_str("20.03").unwrap(),
+        "The payer keeps only their own share"
+    );
+    assert!(
+        fx.records(transaction)
+            .iter()
+            .all(|r| r.sync_status == "synced"),
+        "Every split is synced after the retry"
+    );
+}

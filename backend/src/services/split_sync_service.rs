@@ -65,7 +65,13 @@ impl SplitSyncService {
         }
     }
 
-    /// Sync when a split is deleted
+    /// Sync when ONE split is removed from a transaction that stays alive.
+    ///
+    /// Not for whole-transaction deletes: the split rows of a soft-deleted transaction
+    /// are untouched, so this function would see every split as still present, take
+    /// the update branch and never delete the expense (#118). Soft delete and restore
+    /// go through [`Self::on_transaction_soft_deleted`] and
+    /// [`Self::on_transaction_restored`] instead.
     ///
     /// If no splits remain for a provider, delete the expense
     /// Otherwise, update the expense with remaining users
@@ -77,6 +83,14 @@ impl SplitSyncService {
         // Fetch remaining splits for this transaction
         let (transaction, splits_with_configs) =
             self.fetch_transaction_and_splits(transaction_id).await?;
+
+        // A soft-deleted transaction keeps every split row, so the branch below would
+        // see all of them as "remaining", update the expense instead of deleting it,
+        // and then throw the record away (#118). The whole transaction is gone, so
+        // mirror that instead: delete the expense once and keep the records.
+        if transaction.is_deleted {
+            return self.on_transaction_soft_deleted(transaction_id).await;
+        }
 
         // Get sync records for the deleted split
         let deleted_sync_records =
@@ -125,7 +139,289 @@ impl SplitSyncService {
         Ok(())
     }
 
+    /// Mirror a whole-transaction soft delete onto the split provider (#118).
+    ///
+    /// Call this AFTER the soft delete has committed. Every remote expense the
+    /// transaction's records point at is deleted, once per expense (not once per
+    /// split), and the records are KEPT, marked `deleted`, with their
+    /// `external_expense_id` intact: restore needs that id to undelete or re-point
+    /// (#115). Records are only removed when the transaction is permanently deleted.
+    ///
+    /// A failed provider call marks that expense's records `failed` with the reason,
+    /// so the divergence is visible and retryable, and is returned as an error.
+    /// Does nothing if the transaction is not (or no longer) in the trash.
+    pub async fn on_transaction_soft_deleted(&self, transaction_id: Uuid) -> ApiResult<()> {
+        let transaction = self.find_transaction(transaction_id)?;
+        if !transaction.is_deleted {
+            return Ok(());
+        }
+
+        let records =
+            SplitSyncRecordRepository::find_by_transaction_id(&self.pool, transaction_id)?;
+        let targets = records_by_expense(&records, |r| r.status() != SyncStatus::Deleted);
+
+        let mut failures = Vec::new();
+        for ((provider_id, expense_id), record_ids) in targets {
+            match self.delete_remote_expense(provider_id, &expense_id).await {
+                Ok(()) => {
+                    SplitSyncRecordRepository::set_status_for_ids(
+                        &self.pool,
+                        &record_ids,
+                        SyncStatus::Deleted,
+                        None,
+                    )?;
+                }
+                Err(reason) => {
+                    let message =
+                        format!("Deleting the expense on the provider failed: {}", reason);
+                    SplitSyncRecordRepository::set_status_for_ids(
+                        &self.pool,
+                        &record_ids,
+                        SyncStatus::Failed,
+                        Some(message.clone()),
+                    )?;
+                    failures.push(format!("expense {}: {}", expense_id, message));
+                }
+            }
+        }
+
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(ApiError::External(failures.join("; ")))
+        }
+    }
+
+    /// Mirror a restore from the trash onto the split provider (#115).
+    ///
+    /// Call this AFTER the restore has committed. Per provider, as the owner ruled:
+    /// - a provider that can undelete (Splitwise) brings back the ORIGINAL expense,
+    ///   same id, history intact;
+    /// - a provider that cannot (SplitPro) gets a NEW expense, and every record that
+    ///   pointed at the deleted one is re-pointed at the new id together.
+    ///
+    /// A failure marks the records `failed` with the reason and is returned as an
+    /// error. A failed re-create also clears the id, so no record is left pointing
+    /// at a deleted expense. Does nothing if the transaction is still in the trash.
+    pub async fn on_transaction_restored(&self, transaction_id: Uuid) -> ApiResult<()> {
+        let transaction = self.find_transaction(transaction_id)?;
+        if transaction.is_deleted {
+            return Ok(());
+        }
+
+        let records =
+            SplitSyncRecordRepository::find_by_transaction_id(&self.pool, transaction_id)?;
+        let targets = records_by_expense(&records, |r| r.status() == SyncStatus::Deleted);
+
+        let mut failures = Vec::new();
+        for ((provider_id, expense_id), record_ids) in targets {
+            if let Err(message) = self
+                .restore_remote_expense(transaction_id, provider_id, &expense_id, &record_ids)
+                .await
+            {
+                failures.push(format!("expense {}: {}", expense_id, message));
+            }
+        }
+
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(ApiError::External(failures.join("; ")))
+        }
+    }
+
+    fn find_transaction(&self, transaction_id: Uuid) -> ApiResult<Transaction> {
+        let mut conn = self.pool.get().map_err(|e| {
+            tracing::error!("Failed to get DB connection: {}", e);
+            ApiError::Internal
+        })?;
+        Ok(transactions::table
+            .find(transaction_id)
+            .first::<Transaction>(&mut conn)?)
+    }
+
+    /// Load a provider's implementation and its decrypted credentials.
+    fn provider_and_credentials(
+        &self,
+        provider_id: Uuid,
+    ) -> ApiResult<(Arc<dyn SplitProvider>, serde_json::Value)> {
+        let mut conn = self.pool.get().map_err(|e| {
+            tracing::error!("Failed to get DB connection: {}", e);
+            ApiError::Internal
+        })?;
+        let provider_model = split_providers::table
+            .find(provider_id)
+            .first::<SplitProviderModel>(&mut conn)?;
+
+        let provider = self
+            .providers
+            .get(&provider_model.provider_type)
+            .cloned()
+            .ok_or_else(|| {
+                ApiError::BadRequest(format!(
+                    "Unknown provider type: {}",
+                    provider_model.provider_type
+                ))
+            })?;
+
+        let encrypted = provider_model
+            .credentials
+            .get("encrypted")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                ApiError::InternalWithMessage("Invalid credentials format".to_string())
+            })?;
+
+        let credentials = encryption::decrypt_credentials(encrypted).map_err(|e| {
+            ApiError::InternalWithMessage(format!("Failed to decrypt credentials: {}", e))
+        })?;
+
+        Ok((provider, credentials))
+    }
+
+    /// Delete one remote expense. An expense the provider no longer has counts as
+    /// deleted: the end state is the one asked for, and it must not be retried.
+    async fn delete_remote_expense(
+        &self,
+        provider_id: Uuid,
+        expense_id: &str,
+    ) -> Result<(), String> {
+        let (provider, credentials) = self
+            .provider_and_credentials(provider_id)
+            .map_err(|e| e.to_string())?;
+        match provider.delete_expense(&credentials, expense_id).await {
+            Ok(()) | Err(SplitProviderError::NotFound(_)) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// Bring one deleted remote expense back for a restored transaction, by undelete
+    /// where the provider supports it, otherwise by creating a new expense and
+    /// re-pointing `record_ids` at it. Records the outcome on `record_ids`.
+    async fn restore_remote_expense(
+        &self,
+        transaction_id: Uuid,
+        provider_id: Uuid,
+        expense_id: &str,
+        record_ids: &[Uuid],
+    ) -> Result<(), String> {
+        let fail = |message: String| -> Result<(), String> {
+            SplitSyncRecordRepository::set_status_for_ids(
+                &self.pool,
+                record_ids,
+                SyncStatus::Failed,
+                Some(message.clone()),
+            )
+            .map_err(|e| e.to_string())?;
+            Err(message)
+        };
+
+        let (provider, credentials) = match self.provider_and_credentials(provider_id) {
+            Ok(found) => found,
+            Err(e) => {
+                return fail(format!(
+                    "Restoring the expense on the provider failed: {}",
+                    e
+                ));
+            }
+        };
+
+        match provider.undelete_expense(&credentials, expense_id).await {
+            Ok(()) => {
+                SplitSyncRecordRepository::set_status_for_ids(
+                    &self.pool,
+                    record_ids,
+                    SyncStatus::Synced,
+                    None,
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(())
+            }
+            Err(SplitProviderError::NotSupported(_)) => {
+                self.recreate_and_repoint(transaction_id, provider_id, record_ids)
+                    .await
+            }
+            Err(e) => fail(format!(
+                "Restoring the expense on the provider failed: {}",
+                e
+            )),
+        }
+    }
+
+    /// For a provider with no undelete: create a new expense from the transaction as it
+    /// stands, then re-point every record that tracked the deleted expense at the new
+    /// id in one statement. On failure the records are marked `failed` and their id is
+    /// cleared, because the old id names an expense that is deleted for good.
+    async fn recreate_and_repoint(
+        &self,
+        transaction_id: Uuid,
+        provider_id: Uuid,
+        record_ids: &[Uuid],
+    ) -> Result<(), String> {
+        let fail = |message: String| -> Result<(), String> {
+            SplitSyncRecordRepository::repoint_ids(
+                &self.pool,
+                record_ids,
+                None,
+                SyncStatus::Failed,
+                Some(message.clone()),
+            )
+            .map_err(|e| e.to_string())?;
+            Err(message)
+        };
+
+        let (transaction, splits_with_configs) = self
+            .fetch_transaction_and_splits(transaction_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        let grouped = self.group_splits_by_provider(splits_with_configs);
+        let Some(pushed) = grouped.get(&provider_id).filter(|g| !g.is_empty()).cloned() else {
+            return fail(
+                "Re-creating the expense on the provider failed: no split on this \
+                 transaction is mapped to that provider any more"
+                    .to_string(),
+            );
+        };
+        let anchor_split_id = pushed[0].0.id;
+
+        if let Err(e) = self
+            .sync_splits_group(&transaction, provider_id, pushed)
+            .await
+        {
+            return fail(format!(
+                "Re-creating the expense on the provider failed: {}",
+                e
+            ));
+        }
+
+        let new_expense_id = SplitSyncRecordRepository::find_by_split_and_provider(
+            &self.pool,
+            anchor_split_id,
+            provider_id,
+        )
+        .map_err(|e| e.to_string())?
+        .and_then(|record| record.external_expense_id)
+        .ok_or_else(|| "The new expense was created but its id was not recorded".to_string())?;
+
+        SplitSyncRecordRepository::repoint_ids(
+            &self.pool,
+            record_ids,
+            Some(new_expense_id),
+            SyncStatus::Synced,
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+
+        Ok(())
+    }
+
     /// Retry a failed sync
+    ///
+    /// The right remote action depends on the transaction's state, not just the
+    /// record's: a transaction in the trash retries the remote DELETE (pushing would
+    /// bring the expense back for a deleted transaction), and a live transaction whose
+    /// linked expense is gone on the provider retries the RESTORE (undelete or
+    /// re-create). Everything else keeps the existing push behaviour.
     pub async fn retry_failed_sync(&self, sync_record_id: Uuid) -> ApiResult<SplitSyncRecord> {
         let record = SplitSyncRecordRepository::find_by_id(&self.pool, sync_record_id)?
             .ok_or_else(|| ApiError::NotFound("Sync record not found".to_string()))?;
@@ -152,6 +448,32 @@ impl SplitSyncService {
         let (transaction, splits_with_configs) = self
             .fetch_transaction_and_splits(split.transaction_id)
             .await?;
+
+        if transaction.is_deleted {
+            self.on_transaction_soft_deleted(transaction.id).await?;
+            return SplitSyncRecordRepository::find_by_id(&self.pool, sync_record_id)?
+                .ok_or_else(|| ApiError::NotFound("Sync record not found".to_string()));
+        }
+
+        if let Some(expense_id) = record.external_expense_id.clone() {
+            let (provider, credentials) = self.provider_and_credentials(provider_id)?;
+            if let Ok(None) = provider.get_expense_by_id(&credentials, &expense_id).await {
+                let record_ids: Vec<Uuid> =
+                    SplitSyncRecordRepository::find_by_transaction_id(&self.pool, transaction.id)?
+                        .into_iter()
+                        .filter(|r| {
+                            r.split_provider_id == provider_id
+                                && r.external_expense_id.as_deref() == Some(expense_id.as_str())
+                        })
+                        .map(|r| r.id)
+                        .collect();
+                self.restore_remote_expense(transaction.id, provider_id, &expense_id, &record_ids)
+                    .await
+                    .map_err(ApiError::External)?;
+                return SplitSyncRecordRepository::find_by_id(&self.pool, sync_record_id)?
+                    .ok_or_else(|| ApiError::NotFound("Sync record not found".to_string()));
+            }
+        }
 
         // Group by provider and retry
         let grouped = self.group_splits_by_provider(splits_with_configs);
@@ -3025,6 +3347,28 @@ impl SplitSyncService {
             None
         }
     }
+}
+
+/// Group a transaction's sync records by the remote expense they point at, keeping
+/// only those `keep` accepts. Records with no `external_expense_id` point at nothing
+/// remote and are skipped. Keyed `(provider, expense)` in a `BTreeMap`, so each
+/// remote expense is acted on exactly once and in a stable order, however many split
+/// records share it.
+fn records_by_expense(
+    records: &[SplitSyncRecord],
+    keep: impl Fn(&SplitSyncRecord) -> bool,
+) -> std::collections::BTreeMap<(Uuid, String), Vec<Uuid>> {
+    let mut grouped: std::collections::BTreeMap<(Uuid, String), Vec<Uuid>> =
+        std::collections::BTreeMap::new();
+    for record in records.iter().filter(|r| keep(r)) {
+        if let Some(expense_id) = &record.external_expense_id {
+            grouped
+                .entry((record.split_provider_id, expense_id.clone()))
+                .or_default()
+                .push(record.id);
+        }
+    }
+    grouped
 }
 
 /// Extract the external user ID from provider credentials.

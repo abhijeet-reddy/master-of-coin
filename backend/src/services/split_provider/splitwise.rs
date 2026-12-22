@@ -334,6 +334,48 @@ impl SplitProvider for SplitwiseProvider {
         Ok(())
     }
 
+    /// `POST /undelete_expense/{id}`. Like delete, a 200 is not success on its own:
+    /// only `success: true` in the body is.
+    async fn undelete_expense(
+        &self,
+        credentials: &Value,
+        external_expense_id: &str,
+    ) -> Result<(), SplitProviderError> {
+        let access_token = Self::get_access_token(credentials)?;
+
+        let response = self
+            .http_client
+            .post(format!(
+                "{}/undelete_expense/{}",
+                self.base_url, external_expense_id
+            ))
+            .bearer_auth(&access_token)
+            .send()
+            .await
+            .map_err(|e| SplitProviderError::NetworkError(e.to_string()))?;
+
+        let status = response.status();
+        let body = response
+            .text()
+            .await
+            .unwrap_or_else(|_| "Failed to read response body".to_string());
+
+        if !status.is_success() {
+            return Err(Self::map_status_error(status, &body));
+        }
+
+        let json_response: SplitwiseDeleteResponse = serde_json::from_str(&body)
+            .map_err(|e| SplitProviderError::InvalidResponse(e.to_string()))?;
+
+        if !json_response.success {
+            return Err(SplitProviderError::ApiError(
+                "Undelete operation failed".to_string(),
+            ));
+        }
+
+        Ok(())
+    }
+
     async fn get_expenses(
         &self,
         credentials: &Value,

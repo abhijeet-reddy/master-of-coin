@@ -22,6 +22,7 @@ use diesel::prelude::*;
 use master_of_coin_backend::DbPool;
 use master_of_coin_backend::models::split_group::{NewSplitGroup, NewSplitGroupMember};
 use master_of_coin_backend::models::split_group_config::NewSplitGroupConfig;
+use master_of_coin_backend::models::split_sync_record::SplitSyncRecord;
 use master_of_coin_backend::models::transaction_split::NewTransactionSplit;
 use master_of_coin_backend::repositories::split_sync_record::SplitSyncRecordRepository;
 use master_of_coin_backend::schema::{
@@ -31,7 +32,7 @@ use master_of_coin_backend::services::split_provider::{
     ExternalGroup, ExternalGroupMember, SplitProvider as SplitProviderImpl, StubSplitProvider,
 };
 use master_of_coin_backend::services::split_sync_service::SplitSyncService;
-use master_of_coin_backend::services::transaction_service::equal_member_shares;
+use master_of_coin_backend::services::transaction_service::{self, equal_member_shares};
 use master_of_coin_backend::types::CurrencyCode;
 use master_of_coin_backend::utils::encryption;
 use master_of_coin_backend::{
@@ -3709,4 +3710,381 @@ async fn test_an_income_amount_only_update_below_the_split_total_is_refused() {
         before,
         "a refused income amount-only edit must leave the rows untouched"
     );
+}
+
+// ============================================================================
+// Soft delete / restore keep the provider expense and the sync records in step
+// (#115, #118)
+// ============================================================================
+//
+// The owner's ruling on #115: a soft delete deletes the expense on the provider, and
+// a restore brings it back: by undelete on Splitwise (same id, history intact), or by
+// creating a new expense and re-pointing MOC's records on SplitPro, which has no
+// undelete. Every assertion is BY VALUE on what the provider was asked to do and on
+// the stored records, because the question is which branch ran.
+
+fn sync_records(fx: &GroupFixture, transaction_id: Uuid) -> Vec<SplitSyncRecord> {
+    SplitSyncRecordRepository::find_by_transaction_id(&fx.pool, transaction_id)
+        .expect("Failed to load sync records")
+}
+
+/// Soft delete and restore exactly the way the handlers do: commit locally first, then
+/// mirror the change on the provider.
+async fn soft_delete(fx: &GroupFixture, transaction_id: Uuid) -> Result<(), String> {
+    transaction_service::delete_transaction(&fx.pool, transaction_id, fx.user_id)
+        .await
+        .expect("Local soft delete must succeed");
+    fx.service
+        .on_transaction_soft_deleted(transaction_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+async fn restore(fx: &GroupFixture, transaction_id: Uuid) -> Result<(), String> {
+    transaction_service::restore_transaction(&fx.pool, transaction_id, fx.user_id)
+        .await
+        .expect("Local restore must succeed");
+    fx.service
+        .on_transaction_restored(transaction_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// #118's probe, kept as written: drive the old per-split path the handler used, on a
+/// soft-deleted transaction. Before the fix this UPDATED the expense (a varying number
+/// of times) and destroyed all four records.
+#[tokio::test]
+async fn test_what_a_soft_delete_actually_does_to_the_provider() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let transaction = fx.add_transaction_with_group(
+        "Soft delete probe",
+        "-100.00",
+        "2026-12-01T12:00:00Z",
+        Some(fx.group_id),
+        &fx.person_ids,
+    );
+    fx.service
+        .sync_transaction(transaction)
+        .await
+        .expect("Initial push must succeed");
+    let expense_id = fx.linked_expense_id(transaction).expect("must be linked");
+    let split_ids = stored_split_ids(&fx.pool, transaction);
+    assert_eq!(sync_records(&fx, transaction).len(), 4);
+
+    // Exactly what delete_transaction does: flags only, split rows untouched.
+    {
+        let mut conn = fx.pool.get().unwrap();
+        diesel::update(transactions::table.find(transaction))
+            .set((
+                transactions::is_deleted.eq(true),
+                transactions::deleted_at.eq(Some(Utc::now())),
+            ))
+            .execute(&mut conn)
+            .unwrap();
+    }
+    for split_id in &split_ids {
+        fx.service
+            .on_split_deleted(transaction, *split_id)
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(
+        fx.stub.deleted_expense_ids(),
+        vec![expense_id.clone()],
+        "A whole-transaction soft delete must DELETE the remote expense, exactly once."
+    );
+    assert!(
+        fx.stub.updated_expense_ids().is_empty(),
+        "A soft delete must not rewrite the expense other people can see."
+    );
+    let records = sync_records(&fx, transaction);
+    assert_eq!(
+        records.len(),
+        4,
+        "The sync records must survive a soft delete."
+    );
+    for record in &records {
+        assert_eq!(record.sync_status, "deleted");
+        assert_eq!(
+            record.external_expense_id.as_deref(),
+            Some(expense_id.as_str())
+        );
+        assert_eq!(record.last_error, None);
+    }
+}
+
+/// Splitwise: delete, then undelete the ORIGINAL expense on restore. No new expense.
+#[tokio::test]
+async fn test_restore_undeletes_the_original_splitwise_expense() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let transaction = fx.add_group_transaction("Dinner", "-42.00", "2026-12-01T12:00:00Z");
+    fx.service.sync_transaction(transaction).await.unwrap();
+    let expense_id = fx.linked_expense_id(transaction).unwrap();
+
+    soft_delete(&fx, transaction)
+        .await
+        .expect("remote delete must succeed");
+    assert_eq!(fx.stub.deleted_expense_ids(), vec![expense_id.clone()]);
+    assert!(
+        !fx.stub.expense_ids().contains(&expense_id),
+        "gone on the provider"
+    );
+
+    restore(&fx, transaction)
+        .await
+        .expect("remote restore must succeed");
+
+    assert_eq!(fx.stub.undeleted_expense_ids(), vec![expense_id.clone()]);
+    assert_eq!(
+        fx.stub.created_count(),
+        1,
+        "restore must not create a second expense"
+    );
+    assert!(
+        fx.stub.expense_ids().contains(&expense_id),
+        "the original is back"
+    );
+    let records = sync_records(&fx, transaction);
+    assert_eq!(records.len(), 4);
+    for record in &records {
+        assert_eq!(record.sync_status, "synced");
+        assert_eq!(
+            record.external_expense_id.as_deref(),
+            Some(expense_id.as_str())
+        );
+    }
+}
+
+fn splitpro_fixture() -> GroupFixture {
+    setup_group_fixture(GroupFixtureOptions {
+        provider_type: SplitProviderType::SplitPro,
+        map_group: false,
+        shape: ProviderGroupShape::NotSupported,
+        ..GroupFixtureOptions::default()
+    })
+}
+
+/// SplitPro has no undelete: restore creates a NEW expense and re-points every record
+/// at it, so no record is left on the deleted one.
+#[tokio::test]
+async fn test_restore_on_splitpro_creates_a_new_expense_and_repoints_the_records() {
+    let fx = splitpro_fixture();
+    let transaction = fx.add_transaction_with_group(
+        "Groceries",
+        "-30.00",
+        "2026-12-01T12:00:00Z",
+        None,
+        &fx.person_ids[..2],
+    );
+    fx.service.sync_transaction(transaction).await.unwrap();
+    let old_id = fx.linked_expense_id(transaction).unwrap();
+
+    soft_delete(&fx, transaction)
+        .await
+        .expect("remote delete must succeed");
+    assert_eq!(fx.stub.deleted_expense_ids(), vec![old_id.clone()]);
+    for record in sync_records(&fx, transaction) {
+        assert_eq!(record.sync_status, "deleted");
+        assert_eq!(record.external_expense_id.as_deref(), Some(old_id.as_str()));
+    }
+
+    restore(&fx, transaction)
+        .await
+        .expect("remote restore must succeed");
+
+    assert!(
+        fx.stub.undeleted_expense_ids().is_empty(),
+        "SplitPro cannot undelete"
+    );
+    assert_eq!(
+        fx.stub.created_count(),
+        2,
+        "restore creates exactly one new expense"
+    );
+    let records = sync_records(&fx, transaction);
+    assert_eq!(records.len(), 2);
+    let new_id = records[0].external_expense_id.clone().expect("re-pointed");
+    assert_ne!(new_id, old_id);
+    assert!(fx.stub.expense_ids().contains(&new_id));
+    for record in &records {
+        assert_eq!(record.sync_status, "synced");
+        assert_eq!(record.external_expense_id.as_deref(), Some(new_id.as_str()));
+    }
+}
+
+/// A failed remote delete is visible (failed record with the reason, id kept), and
+/// retrying it retries the DELETE, never a push that would bring the expense back.
+#[tokio::test]
+async fn test_failed_remote_delete_is_recorded_and_retry_deletes() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let transaction = fx.add_group_transaction("Taxi", "-18.40", "2026-12-01T12:00:00Z");
+    fx.service.sync_transaction(transaction).await.unwrap();
+    let expense_id = fx.linked_expense_id(transaction).unwrap();
+
+    fx.stub.fail_deletes(Some("provider is down"));
+    let error = soft_delete(&fx, transaction)
+        .await
+        .expect_err("must report the failure");
+    assert!(error.contains("provider is down"), "{}", error);
+    let records = sync_records(&fx, transaction);
+    for record in &records {
+        assert_eq!(record.sync_status, "failed");
+        assert_eq!(
+            record.external_expense_id.as_deref(),
+            Some(expense_id.as_str())
+        );
+        assert!(
+            record
+                .last_error
+                .as_deref()
+                .unwrap_or("")
+                .contains("provider is down"),
+            "the reason must be stored: {:?}",
+            record.last_error
+        );
+    }
+
+    fx.stub.fail_deletes(None);
+    let retried = fx.service.retry_failed_sync(records[0].id).await.unwrap();
+
+    assert_eq!(retried.sync_status, "deleted");
+    assert_eq!(
+        fx.stub.deleted_expense_ids(),
+        vec![expense_id.clone(), expense_id.clone()]
+    );
+    assert_eq!(
+        fx.stub.created_count(),
+        1,
+        "retry must not push a new expense"
+    );
+    assert!(fx.stub.updated_expense_ids().is_empty());
+    for record in sync_records(&fx, transaction) {
+        assert_eq!(record.sync_status, "deleted");
+        assert_eq!(record.last_error, None);
+    }
+}
+
+/// A failed Splitwise undelete is visible, and retrying it undeletes the ORIGINAL.
+#[tokio::test]
+async fn test_failed_undelete_is_recorded_and_retry_restores_the_original() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let transaction = fx.add_group_transaction("Cinema", "-27.50", "2026-12-01T12:00:00Z");
+    fx.service.sync_transaction(transaction).await.unwrap();
+    let expense_id = fx.linked_expense_id(transaction).unwrap();
+    soft_delete(&fx, transaction).await.unwrap();
+
+    fx.stub.fail_undeletes(Some("rate limited"));
+    let error = restore(&fx, transaction)
+        .await
+        .expect_err("must report the failure");
+    assert!(error.contains("rate limited"), "{}", error);
+    let records = sync_records(&fx, transaction);
+    for record in &records {
+        assert_eq!(record.sync_status, "failed");
+        assert_eq!(
+            record.external_expense_id.as_deref(),
+            Some(expense_id.as_str())
+        );
+        assert!(
+            record
+                .last_error
+                .as_deref()
+                .unwrap_or("")
+                .contains("rate limited")
+        );
+    }
+
+    fx.stub.fail_undeletes(None);
+    let retried = fx.service.retry_failed_sync(records[0].id).await.unwrap();
+
+    assert_eq!(retried.sync_status, "synced");
+    assert_eq!(
+        fx.stub.undeleted_expense_ids(),
+        vec![expense_id.clone(), expense_id.clone()]
+    );
+    assert_eq!(
+        fx.stub.created_count(),
+        1,
+        "the original came back; nothing new"
+    );
+    for record in sync_records(&fx, transaction) {
+        assert_eq!(record.sync_status, "synced");
+        assert_eq!(
+            record.external_expense_id.as_deref(),
+            Some(expense_id.as_str())
+        );
+        assert_eq!(record.last_error, None);
+    }
+}
+
+/// A failed SplitPro re-create leaves no record pointing at the deleted expense, and a
+/// retry creates the new one.
+#[tokio::test]
+async fn test_failed_splitpro_recreate_clears_the_dead_id_and_retry_creates() {
+    let fx = splitpro_fixture();
+    let transaction = fx.add_transaction_with_group(
+        "Lunch",
+        "-16.20",
+        "2026-12-01T12:00:00Z",
+        None,
+        &fx.person_ids[..1],
+    );
+    fx.service.sync_transaction(transaction).await.unwrap();
+    let old_id = fx.linked_expense_id(transaction).unwrap();
+    soft_delete(&fx, transaction).await.unwrap();
+
+    fx.stub.fail_creates(Some("splitpro unavailable"));
+    let error = restore(&fx, transaction)
+        .await
+        .expect_err("must report the failure");
+    assert!(error.contains("splitpro unavailable"), "{}", error);
+    let records = sync_records(&fx, transaction);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].sync_status, "failed");
+    assert_eq!(
+        records[0].external_expense_id, None,
+        "a record must never be left pointing at a deleted expense"
+    );
+    assert!(
+        records[0]
+            .last_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("splitpro unavailable")
+    );
+
+    fx.stub.fail_creates(None);
+    let retried = fx.service.retry_failed_sync(records[0].id).await.unwrap();
+
+    assert_eq!(retried.sync_status, "synced");
+    let new_id = retried
+        .external_expense_id
+        .expect("linked to the new expense");
+    assert_ne!(new_id, old_id);
+    assert_eq!(fx.stub.created_count(), 2);
+}
+
+/// Deleting an already-trashed transaction again, or restoring twice, does not touch
+/// the provider again.
+#[tokio::test]
+async fn test_repeat_delete_and_restore_are_no_ops_on_the_provider() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let transaction = fx.add_group_transaction("Bowling", "-55.00", "2026-12-01T12:00:00Z");
+    fx.service.sync_transaction(transaction).await.unwrap();
+
+    soft_delete(&fx, transaction).await.unwrap();
+    fx.service
+        .on_transaction_soft_deleted(transaction)
+        .await
+        .unwrap();
+    assert_eq!(fx.stub.deleted_expense_ids().len(), 1);
+
+    restore(&fx, transaction).await.unwrap();
+    fx.service
+        .on_transaction_restored(transaction)
+        .await
+        .unwrap();
+    assert_eq!(fx.stub.undeleted_expense_ids().len(), 1);
+    assert_eq!(fx.stub.created_count(), 1);
 }

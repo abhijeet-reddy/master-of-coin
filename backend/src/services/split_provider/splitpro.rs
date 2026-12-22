@@ -659,6 +659,19 @@ impl SplitProvider for SplitProProvider {
         Ok(())
     }
 
+    /// SplitPro's expense router has `deleteExpense` and no undelete procedure, so a
+    /// restore creates a new expense instead (see `SplitSyncService`). Its own delete
+    /// is a soft delete in its database; reaching into that database is not an option.
+    async fn undelete_expense(
+        &self,
+        _credentials: &Value,
+        _external_expense_id: &str,
+    ) -> Result<(), SplitProviderError> {
+        Err(SplitProviderError::NotSupported(
+            "SplitPro has no undelete; a restore creates a new expense".to_string(),
+        ))
+    }
+
     async fn get_expenses(
         &self,
         credentials: &Value,

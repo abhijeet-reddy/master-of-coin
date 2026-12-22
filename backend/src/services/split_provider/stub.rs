@@ -38,6 +38,15 @@ struct StubState {
     /// `ExternalExpenseDetail`), so this is the only way a test can prove an edit
     /// preserved the group.
     updated_group_ids: Vec<Option<i64>>,
+    /// Expenses removed by `delete_expense`, kept so `undelete_expense` can bring the
+    /// same expense (same id) back, the way Splitwise does.
+    trashed: Vec<ExternalExpenseDetail>,
+    undeleted: Vec<String>,
+    /// When set, `delete_expense` / `undelete_expense` / `create_expense` fail with
+    /// this message, so a test can prove a failed provider call stays visible.
+    fail_deletes: Option<String>,
+    fail_undeletes: Option<String>,
+    fail_creates: Option<String>,
 }
 
 /// Deterministic in-memory split provider for integration tests.
@@ -140,6 +149,26 @@ impl StubSplitProvider {
         self.lock().deleted.clone()
     }
 
+    /// The expense IDs the service asked the stub to undelete, in order.
+    pub fn undeleted_expense_ids(&self) -> Vec<String> {
+        self.lock().undeleted.clone()
+    }
+
+    /// Make every later `delete_expense` fail (`Some(reason)`) or succeed (`None`).
+    pub fn fail_deletes(&self, reason: Option<&str>) {
+        self.lock().fail_deletes = reason.map(str::to_string);
+    }
+
+    /// Make every later `undelete_expense` fail (`Some(reason)`) or succeed (`None`).
+    pub fn fail_undeletes(&self, reason: Option<&str>) {
+        self.lock().fail_undeletes = reason.map(str::to_string);
+    }
+
+    /// Make every later `create_expense` fail (`Some(reason)`) or succeed (`None`).
+    pub fn fail_creates(&self, reason: Option<&str>) {
+        self.lock().fail_creates = reason.map(str::to_string);
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, StubState> {
         self.state.lock().expect("stub provider mutex poisoned")
     }
@@ -157,6 +186,9 @@ impl SplitProvider for StubSplitProvider {
         request: CreateExternalExpense,
     ) -> Result<ExternalExpenseResult, SplitProviderError> {
         let mut state = self.lock();
+        if let Some(reason) = state.fail_creates.clone() {
+            return Err(SplitProviderError::ApiError(reason));
+        }
         state.next_id += 1;
         let external_expense_id = format!("stub-expense-{}", state.next_id);
 
@@ -238,9 +270,49 @@ impl SplitProvider for StubSplitProvider {
     ) -> Result<(), SplitProviderError> {
         let mut state = self.lock();
         state.deleted.push(external_expense_id.to_string());
-        state
+        if let Some(reason) = state.fail_deletes.clone() {
+            return Err(SplitProviderError::ApiError(reason));
+        }
+        if let Some(index) = state
             .expenses
-            .retain(|e| e.external_expense_id != external_expense_id);
+            .iter()
+            .position(|e| e.external_expense_id == external_expense_id)
+        {
+            let expense = state.expenses.remove(index);
+            state.trashed.push(expense);
+        }
+        Ok(())
+    }
+
+    /// Splitwise-shaped stubs undelete (same id comes back); SplitPro-shaped stubs
+    /// answer `NotSupported`, like the real `SplitProProvider`.
+    async fn undelete_expense(
+        &self,
+        _credentials: &Value,
+        external_expense_id: &str,
+    ) -> Result<(), SplitProviderError> {
+        if self.provider_type == SplitProviderType::SplitPro {
+            return Err(SplitProviderError::NotSupported(
+                "stub SplitPro has no undelete".to_string(),
+            ));
+        }
+        let mut state = self.lock();
+        state.undeleted.push(external_expense_id.to_string());
+        if let Some(reason) = state.fail_undeletes.clone() {
+            return Err(SplitProviderError::ApiError(reason));
+        }
+        let Some(index) = state
+            .trashed
+            .iter()
+            .position(|e| e.external_expense_id == external_expense_id)
+        else {
+            return Err(SplitProviderError::NotFound(format!(
+                "no deleted expense {}",
+                external_expense_id
+            )));
+        };
+        let expense = state.trashed.remove(index);
+        state.expenses.push(expense);
         Ok(())
     }
 

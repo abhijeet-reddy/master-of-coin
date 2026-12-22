@@ -116,6 +116,22 @@ pub trait SplitProvider: Send + Sync {
         external_expense_id: &str,
     ) -> Result<(), SplitProviderError>;
 
+    /// Bring back an expense this client deleted earlier, keeping its id and history.
+    ///
+    /// Restoring a soft-deleted transaction calls this first. A provider that has no
+    /// undelete returns `SplitProviderError::NotSupported`, and the caller then creates
+    /// a new expense and re-points its sync records at the new id instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SplitProviderError::NotSupported` when the provider cannot undelete,
+    /// or any other variant when the call itself failed.
+    async fn undelete_expense(
+        &self,
+        credentials: &Value,
+        external_expense_id: &str,
+    ) -> Result<(), SplitProviderError>;
+
     /// Get expenses from the external platform, filtered by date range and friend
     ///
     /// # Arguments

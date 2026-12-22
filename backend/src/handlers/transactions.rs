@@ -151,20 +151,14 @@ pub async fn delete(
     } else {
         tracing::info!("Soft-deleting transaction {} for user {}", id, user_id);
 
-        // Get splits before soft-deletion so we can notify sync service
-        let existing = transaction_service::get_transaction(&state.db, id, user_id).await?;
-        let split_ids: Vec<Uuid> = existing
-            .splits
-            .as_ref()
-            .map(|s| s.iter().map(|split| split.id).collect())
-            .unwrap_or_default();
+        // Same existence/ownership check (and status codes) as before.
+        transaction_service::get_transaction(&state.db, id, user_id).await?;
 
         let response = transaction_service::delete_transaction(&state.db, id, user_id).await?;
 
-        // Trigger split sync deletion for each split (fire-and-forget)
-        for split_id in split_ids {
-            trigger_split_sync_deleted(state.split_sync.clone(), id, split_id).await;
-        }
+        // After the soft delete has committed: delete the remote expense(s) and keep
+        // the sync records (marked deleted) so a restore can bring them back.
+        trigger_split_sync_soft_deleted(state.split_sync.clone(), id).await;
 
         Ok((StatusCode::OK, Json(response)).into_response())
     }
@@ -181,6 +175,10 @@ pub async fn restore(
     tracing::info!("Restoring transaction {} for user {}", id, user_id);
 
     let response = transaction_service::restore_transaction(&state.db, id, user_id).await?;
+
+    // After the restore has committed: bring the remote expense back too (undelete
+    // where the provider can, otherwise a new expense the records re-point at).
+    trigger_split_sync_restored(state.split_sync.clone(), id).await;
 
     Ok((StatusCode::OK, Json(response)))
 }
@@ -312,6 +310,40 @@ async fn trigger_split_sync_deleted(
     }
 }
 
+/// After a soft delete commits: mirror it on the split provider.
+///
+/// A provider failure does not fail the request (the local delete stands); it is
+/// recorded on the sync records as `failed` with the reason, where the user sees it
+/// and can retry.
+async fn trigger_split_sync_soft_deleted(
+    sync_service: Option<SplitSyncService>,
+    transaction_id: Uuid,
+) {
+    if let Some(service) = sync_service
+        && let Err(e) = service.on_transaction_soft_deleted(transaction_id).await
+    {
+        tracing::warn!(
+            "Remote delete failed for soft-deleted transaction {} (recorded as failed): {}",
+            transaction_id,
+            e
+        );
+    }
+}
+
+/// After a restore commits: mirror it on the split provider. Failures are recorded
+/// on the sync records, as for the soft delete.
+async fn trigger_split_sync_restored(sync_service: Option<SplitSyncService>, transaction_id: Uuid) {
+    if let Some(service) = sync_service
+        && let Err(e) = service.on_transaction_restored(transaction_id).await
+    {
+        tracing::warn!(
+            "Remote restore failed for transaction {} (recorded as failed): {}",
+            transaction_id,
+            e
+        );
+    }
+}
+
 /// Soft-delete many transactions at once (max 500, one DB transaction)
 /// POST /transactions/bulk-delete
 pub async fn bulk_delete(
@@ -323,9 +355,13 @@ pub async fn bulk_delete(
     let (response, splits) =
         transaction_service::bulk_delete_transactions(&state.db, user_id, request).await?;
 
-    // Notify external split providers after the commit (fire-and-forget).
-    for (transaction_id, split_id) in splits {
-        trigger_split_sync_deleted(state.split_sync.clone(), transaction_id, split_id).await;
+    // Notify external split providers after the commit, once per transaction (the
+    // remote expense belongs to the transaction, not to each split).
+    let mut transaction_ids: Vec<Uuid> = splits.into_iter().map(|(id, _)| id).collect();
+    transaction_ids.sort();
+    transaction_ids.dedup();
+    for transaction_id in transaction_ids {
+        trigger_split_sync_soft_deleted(state.split_sync.clone(), transaction_id).await;
     }
 
     Ok(Json(response))

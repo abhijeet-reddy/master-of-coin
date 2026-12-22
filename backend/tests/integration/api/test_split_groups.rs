@@ -1199,15 +1199,17 @@ async fn test_group_without_a_provider_mapping_pushes_ungrouped() {
     );
 }
 
-/// A group with NO provider mapping pushes fine even when a member is unmapped.
+/// A group with NO provider mapping behaves exactly like a free-form split, and since
+/// #106 that means an unmapped member's row REFUSES the push rather than pushing an
+/// expense without them.
 ///
-/// Regression: the member-mapping check used to run BEFORE the group-mapping check, so
-/// labelling a transaction with a convenience-only group made it refuse to sync if any
-/// member happened to be unmapped. The same people and the same splits sync fine with
-/// no group label, so adding one must not take sync away. It also disagreed with the
-/// frontend, which shows no warning for an unmapped group.
+/// History: the member-mapping check used to run BEFORE the group-mapping check, so a
+/// convenience-only group refused while the same people with no group label pushed.
+/// That inconsistency was fixed by making the group push like free-form. #106 then made
+/// free-form refuse a silently dropped share, and the group label still must not change
+/// the outcome either way, so this now pins the refusal.
 #[tokio::test]
-async fn test_unmapped_group_with_an_unmapped_member_still_pushes() {
+async fn test_unmapped_group_with_an_unmapped_member_refuses_like_free_form() {
     let fx = setup_group_fixture(GroupFixtureOptions {
         map_group: false,
         unmapped_members: vec![2],
@@ -1216,18 +1218,20 @@ async fn test_unmapped_group_with_an_unmapped_member_still_pushes() {
 
     let transaction =
         fx.add_group_transaction("Convenience group", "-100.00", "2026-12-01T12:00:00Z");
-    let result = fx
+    let error = fx
         .service
         .sync_transaction(transaction)
         .await
-        .expect("A group with no provider mapping must sync like a free-form split");
+        .expect_err("An unmapped member's share must not be dropped from the push");
 
-    assert_eq!(result["status"], "created");
-    assert_eq!(
-        fx.stub.created_group_ids(),
-        vec![None],
-        "With no mapping the expense must be pushed with no group id"
+    assert!(
+        error
+            .to_string()
+            .contains("Group Member 3 has no Splitwise mapping"),
+        "The refusal must name the unmapped member, got: {}",
+        error
     );
+    assert_eq!(fx.stub.created_count(), 0, "Nothing may be pushed");
 }
 
 /// Clearing the split group moves the expense OUT of the provider group (#111).
@@ -1427,7 +1431,7 @@ async fn test_validation_follows_the_pushed_rows_not_group_membership() {
         message
     );
     assert!(
-        message.contains("no split provider mapping"),
+        message.contains("no Splitwise mapping"),
         "and say what is actually wrong, got: {}",
         message
     );

@@ -642,24 +642,16 @@ impl SplitSyncService {
                     .or_insert_with(Vec::new)
                     .push((split, config));
             } else {
-                // A split whose person has no provider mapping is dropped here, and
-                // the money does NOT vanish quietly: `cost` stays the full
-                // transaction amount while the payer's owed share is computed as
-                // `|amount| - sum(surviving splits)`, so this person's share rolls
-                // into the payer's and the push still reports success.
-                //
-                // Changing that for free-form splits is a behaviour change outside
-                // this feature's scope, so the drop stays — but it stops being
-                // invisible.
-                //
-                // NOT fully prevented for group splits either, despite what this
-                // comment used to claim: a group with no provider mapping returns
-                // early from `resolve_group_id_for_push` before the member-mapping
-                // check, by design, so an unmapped member's share still rolls onto the
-                // payer there. The refusal only covers groups that are actually mapped.
+                // A split whose person has no provider mapping cannot be bucketed, so
+                // it is left out here. It must NEVER be left out of a push, though:
+                // `cost` stays the full amount and the payer's owed share is
+                // `|amount| - sum(bucketed splits)`, so pushing without it hands this
+                // person's share to the payer while the sync reports success (#106).
+                // Every path that writes or links an expense calls
+                // `refuse_unmapped_splits` first, which turns this into a named,
+                // recorded refusal.
                 tracing::warn!(
-                    "Split {} for person {} has no split provider mapping; it will be \
-                     omitted from the pushed expense and its share will fall to the payer",
+                    "Split {} for person {} has no split provider mapping",
                     split.id,
                     split.person_id
                 );
@@ -667,6 +659,120 @@ impl SplitSyncService {
         }
 
         grouped
+    }
+
+    /// Refuse to push (or link) a transaction's expense to `provider_id` while any of
+    /// its split rows names a person with no provider mapping at all (#106).
+    ///
+    /// Without this the row is dropped by `group_splits_by_provider`, the payer's owed
+    /// share silently grows by that person's share, and the provider accepts an expense
+    /// that disagrees with MOC. So instead: return a validation error naming who is
+    /// unmapped, and write a `Failed` sync record carrying that reason for every split
+    /// on this transaction, the pushed ones and the unmapped ones, so the refusal shows
+    /// in the sync-status UI and not just in a log line. The record's existing expense
+    /// id and attempt count are kept.
+    ///
+    /// A person mapped to a DIFFERENT provider is not "unmapped" here; that row is in
+    /// another provider's bucket and the split-group validation handles mixing.
+    fn refuse_unmapped_splits(
+        &self,
+        transaction_id: Uuid,
+        provider_id: Uuid,
+        pushed: &[(TransactionSplit, PersonSplitConfig)],
+    ) -> ApiResult<()> {
+        use crate::models::person::Person;
+        use crate::schema::people;
+
+        let mut conn = self.pool.get().map_err(|e| {
+            tracing::error!("Failed to get DB connection: {}", e);
+            ApiError::Internal
+        })?;
+
+        let unmapped: Vec<TransactionSplit> = transaction_splits::table
+            .filter(transaction_splits::transaction_id.eq(transaction_id))
+            .left_join(
+                person_split_configs::table
+                    .on(person_split_configs::person_id.eq(transaction_splits::person_id)),
+            )
+            .filter(person_split_configs::id.nullable().is_null())
+            .order(transaction_splits::created_at.asc())
+            .select(TransactionSplit::as_select())
+            .load(&mut conn)?;
+
+        if unmapped.is_empty() {
+            return Ok(());
+        }
+
+        let person_ids: Vec<Uuid> = unmapped.iter().map(|split| split.person_id).collect();
+        let names: HashMap<Uuid, String> = people::table
+            .filter(people::id.eq_any(&person_ids))
+            .load::<Person>(&mut conn)?
+            .into_iter()
+            .map(|person| (person.id, person.name))
+            .collect();
+
+        let provider_type = split_providers::table
+            .find(provider_id)
+            .select(split_providers::provider_type)
+            .first::<SplitProviderType>(&mut conn)?;
+        drop(conn);
+
+        let provider_name = match provider_type {
+            SplitProviderType::Splitwise => "Splitwise",
+            SplitProviderType::SplitPro => "SplitPro",
+        };
+
+        let mut unmapped_names: Vec<String> = Vec::new();
+        for split in &unmapped {
+            // Never a UUID in a message the owner reads; same wording as the other
+            // sites that name people in sync errors.
+            let name = names
+                .get(&split.person_id)
+                .cloned()
+                .unwrap_or_else(|| "someone no longer in your people list".to_string());
+            if !unmapped_names.contains(&name) {
+                unmapped_names.push(name);
+            }
+        }
+
+        let (who, verb) = match unmapped_names.as_slice() {
+            [one] => (one.clone(), "has"),
+            [rest @ .., last] => (format!("{} and {}", rest.join(", "), last), "have"),
+            [] => unreachable!("unmapped is non-empty"),
+        };
+        let message = format!(
+            "{} {} no {} mapping. Link them on the People page, or remove them from this \
+             split.",
+            who, verb, provider_name
+        );
+
+        let affected = pushed
+            .iter()
+            .map(|(split, _)| split.id)
+            .chain(unmapped.iter().map(|split| split.id));
+        for split_id in affected {
+            let attempts = SplitSyncRecordRepository::find_by_split_and_provider(
+                &self.pool,
+                split_id,
+                provider_id,
+            )
+            .ok()
+            .flatten()
+            .map(|existing| existing.retry_count)
+            .unwrap_or(0);
+            // `None` leaves an existing expense id in place (the update only sets the
+            // fields it is given), so a refused re-push keeps its link to the expense.
+            self.upsert_sync_record(
+                split_id,
+                provider_id,
+                None,
+                SyncStatus::Failed,
+                Some(message.clone()),
+                attempts,
+            );
+        }
+
+        Err(ApiError::Validation(message))
     }
 
     /// Resolve the provider group id to push a transaction's expense into, and refuse
@@ -737,6 +843,10 @@ impl SplitSyncService {
         //    row whose person has no mapping for this provider and rolls their share
         //    onto the payer. So compare the two sets: anything missing from `pushed` is
         //    a share about to vanish.
+        //
+        //    Since #106 a row mapped NOWHERE is already refused, for every push, by
+        //    `refuse_unmapped_splits` before this runs, so in practice only the
+        //    "mapped to another provider" case reaches this check.
         let all_rows =
             repositories::transaction::list_splits_for_transaction(&self.pool, transaction.id)
                 .await?;
@@ -896,6 +1006,9 @@ impl SplitSyncService {
         splits: Vec<(TransactionSplit, PersonSplitConfig)>,
         retry_count: i32,
     ) -> ApiResult<()> {
+        // Never create an expense that leaves out an unmapped person (#106).
+        self.refuse_unmapped_splits(transaction.id, provider_id, &splits)?;
+
         // Fetch provider
         let mut conn = self.pool.get().map_err(|e| {
             tracing::error!("Failed to get DB connection: {}", e);
@@ -1104,6 +1217,9 @@ impl SplitSyncService {
         provider_id: Uuid,
         splits: Vec<(TransactionSplit, PersonSplitConfig)>,
     ) -> ApiResult<()> {
+        // Never rewrite an expense so that it leaves out an unmapped person (#106).
+        self.refuse_unmapped_splits(transaction.id, provider_id, &splits)?;
+
         // Get existing sync record to find external expense ID
         let first_split_id = splits
             .first()
@@ -1749,6 +1865,11 @@ impl SplitSyncService {
             ApiError::BadRequest("No splits have a configured split provider".to_string())
         })?;
 
+        // Refuse before any branch below can create, LINK or mark an expense in sync:
+        // matching an expense against only the mapped splits would also report
+        // "synced" for an expense that has no share for the unmapped person (#106).
+        self.refuse_unmapped_splits(transaction.id, provider_id, &splits_group)?;
+
         // Check if this is a DEBT account transaction (paid by others)
         let mut conn = self.pool.get().map_err(|e| {
             tracing::error!("Failed to get DB connection: {}", e);
@@ -2311,6 +2432,11 @@ impl SplitSyncService {
         let (provider_id, splits_group) = grouped.into_iter().next().ok_or_else(|| {
             ApiError::BadRequest("No splits have a configured split provider".to_string())
         })?;
+
+        // A pull would otherwise mark the expense synced while an unmapped person's
+        // split is still missing from it (#106). A push refuses in
+        // `update_splits_group` too; refusing here covers both actions.
+        self.refuse_unmapped_splits(transaction_id, provider_id, &splits_group)?;
 
         match action {
             "push" => {

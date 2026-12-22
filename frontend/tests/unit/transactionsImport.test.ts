@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ParsedTransaction } from '@/api/types';
+import type { BankSyncReport } from '@/api/types/bankProvider';
+import { bankImportPreload } from '@/features/jobs/lib/bankImport';
 import {
   applyEdits,
   buildBulkRequest,
@@ -107,9 +109,65 @@ describe('buildBulkRequest', () => {
     });
   });
 
-  it('drops the metadata rather than misaligning it when an id is missing', () => {
+  it('refuses a bank import with a row missing its id instead of importing it unlinked (#70)', () => {
     const partial = { bank_provider_id: 'bp', external_transaction_ids: ['ext-a'] };
-    const req = buildBulkRequest('acc', rows, {}, new Set(['a', 'b']), partial);
-    expect(req.bank_sync_metadata).toBeUndefined();
+    expect(() => buildBulkRequest('acc', rows, {}, new Set(['a', 'b']), partial)).toThrow(
+      /"Row b" lost its bank link/
+    );
+  });
+});
+
+// #70: v1 rebuilt the bank links by matching created rows on title + date +
+// amount and silently dropped them all when one row was edited or two rows
+// looked the same, so the next sync re-offered every row.
+describe('bank sync import keeps every external id (#70)', () => {
+  const fetched = (external_id: string, amount: string, description = 'TESCO STORES') => ({
+    external_id,
+    date: '2026-12-01',
+    amount,
+    currency: 'EUR',
+    description,
+    merchant_name: null,
+    already_imported: false,
+  });
+  const report = {
+    job_id: 'j',
+    account_id: 'acc',
+    bank_provider_id: 'bp',
+    transactions: [
+      fetched('tl-1', '-12.50'),
+      fetched('tl-2', '-12.50'),
+      fetched('tl-3', '-3.20', 'CAFE'),
+      { ...fetched('tl-old', '-9.99', 'OLD'), already_imported: true },
+    ],
+  } as unknown as BankSyncReport;
+
+  it('links two identical-looking rows to their own bank transactions', () => {
+    const p = bankImportPreload(report)!;
+    const req = buildBulkRequest(p.accountId, p.rows, {}, defaultSelection(p.rows), p.metadata);
+    expect(req.transactions).toHaveLength(3);
+    expect(req.bank_sync_metadata).toEqual({
+      bank_provider_id: 'bp',
+      external_transaction_ids: ['tl-1', 'tl-2', 'tl-3'],
+    });
+  });
+
+  it('keeps the links when the title, amount and date are edited and a row is skipped', () => {
+    const p = bankImportPreload(report)!;
+    const req = buildBulkRequest(
+      p.accountId,
+      p.rows,
+      {
+        'tl-2': { title: 'Groceries', amount: '-13.00', date: '2026-12-02' },
+        'tl-3': { title: 'Coffee' },
+      },
+      new Set(['tl-3', 'tl-2']),
+      p.metadata
+    );
+    expect(req.transactions.map((t) => [t.title, t.amount, t.date])).toEqual([
+      ['Groceries', -13, '2026-12-02'],
+      ['Coffee', -3.2, '2026-12-01'],
+    ]);
+    expect(req.bank_sync_metadata?.external_transaction_ids).toEqual(['tl-2', 'tl-3']);
   });
 });

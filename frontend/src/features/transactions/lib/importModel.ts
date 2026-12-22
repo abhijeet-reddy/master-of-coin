@@ -92,13 +92,17 @@ export function buildBulkRequest(
     })),
   };
   if (metadata) {
-    const ids = chosen.map((r) => externalByTemp.get(r.temp_id));
-    if (ids.every((x): x is string => !!x)) {
-      request.bank_sync_metadata = {
-        bank_provider_id: metadata.bank_provider_id,
-        external_transaction_ids: ids,
-      };
-    }
+    // A bank row sent without its external id would import unlinked and come
+    // back as new on the next sync (#70), so refuse rather than drop the link.
+    const ids = chosen.map((r) => {
+      const ext = externalByTemp.get(r.temp_id);
+      if (!ext) throw new Error(`"${r.title.trim()}" lost its bank link. Run the sync again.`);
+      return ext;
+    });
+    request.bank_sync_metadata = {
+      bank_provider_id: metadata.bank_provider_id,
+      external_transaction_ids: ids,
+    };
   }
   return request;
 }

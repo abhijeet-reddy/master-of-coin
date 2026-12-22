@@ -5,7 +5,7 @@ use uuid::Uuid;
 use crate::DbPool;
 use crate::errors::{ApiError, ApiResult};
 use crate::models::split_sync_record::{
-    NewSplitSyncRecord, SplitSyncRecord, UpdateSplitSyncRecord,
+    NewSplitSyncRecord, SplitSyncRecord, SyncStatus, UpdateSplitSyncRecord,
 };
 use crate::schema::split_sync_records;
 
@@ -145,6 +145,72 @@ impl SplitSyncRecordRepository {
         diesel::delete(split_sync_records::table.find(id)).execute(&mut conn)?;
 
         Ok(())
+    }
+
+    /// Set the status of several records in ONE statement, so every record that points
+    /// at the same remote expense moves together and none is left behind.
+    ///
+    /// `last_error` is written as given (`None` clears it). On a `failed` status the
+    /// attempt counter goes up by one; otherwise it is left alone.
+    pub fn set_status_for_ids(
+        pool: &DbPool,
+        ids: &[Uuid],
+        status: SyncStatus,
+        last_error: Option<String>,
+    ) -> ApiResult<usize> {
+        let mut conn = pool.get().map_err(|e| {
+            tracing::error!("Failed to get DB connection: {}", e);
+            ApiError::Internal
+        })?;
+
+        let bump = i32::from(status == SyncStatus::Failed);
+        let count =
+            diesel::update(split_sync_records::table.filter(split_sync_records::id.eq_any(ids)))
+                .set((
+                    split_sync_records::sync_status.eq(status.as_str()),
+                    split_sync_records::last_error.eq(last_error),
+                    split_sync_records::last_sync_at.eq(diesel::dsl::now),
+                    split_sync_records::retry_count.eq(split_sync_records::retry_count + bump),
+                    split_sync_records::updated_at.eq(diesel::dsl::now),
+                ))
+                .execute(&mut conn)?;
+
+        Ok(count)
+    }
+
+    /// Re-point several records at a different remote expense (or at none) in ONE
+    /// statement.
+    ///
+    /// Used when a provider cannot undelete and a restore had to create a new expense:
+    /// every record that pointed at the deleted expense moves to the new id together,
+    /// and a failed re-create clears the id so no record is left pointing at an
+    /// expense that no longer exists.
+    pub fn repoint_ids(
+        pool: &DbPool,
+        ids: &[Uuid],
+        external_expense_id: Option<String>,
+        status: SyncStatus,
+        last_error: Option<String>,
+    ) -> ApiResult<usize> {
+        let mut conn = pool.get().map_err(|e| {
+            tracing::error!("Failed to get DB connection: {}", e);
+            ApiError::Internal
+        })?;
+
+        let bump = i32::from(status == SyncStatus::Failed);
+        let count =
+            diesel::update(split_sync_records::table.filter(split_sync_records::id.eq_any(ids)))
+                .set((
+                    split_sync_records::external_expense_id.eq(external_expense_id),
+                    split_sync_records::sync_status.eq(status.as_str()),
+                    split_sync_records::last_error.eq(last_error),
+                    split_sync_records::last_sync_at.eq(diesel::dsl::now),
+                    split_sync_records::retry_count.eq(split_sync_records::retry_count + bump),
+                    split_sync_records::updated_at.eq(diesel::dsl::now),
+                ))
+                .execute(&mut conn)?;
+
+        Ok(count)
     }
 
     /// Find sync records by external expense ID

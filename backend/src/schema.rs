@@ -319,6 +319,16 @@ diesel::table! {
 }
 
 diesel::table! {
+    transaction_idempotency_keys (user_id, idempotency_key) {
+        user_id -> Uuid,
+        #[max_length = 255]
+        idempotency_key -> Varchar,
+        transaction_id -> Uuid,
+        created_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
     transaction_splits (id) {
         id -> Uuid,
         transaction_id -> Uuid,
@@ -418,6 +428,8 @@ diesel::joinable!(split_groups -> users (user_id));
 diesel::joinable!(split_providers -> users (user_id));
 diesel::joinable!(split_sync_records -> split_providers (split_provider_id));
 diesel::joinable!(split_sync_records -> transaction_splits (transaction_split_id));
+diesel::joinable!(transaction_idempotency_keys -> transactions (transaction_id));
+diesel::joinable!(transaction_idempotency_keys -> users (user_id));
 diesel::joinable!(transaction_splits -> people (person_id));
 diesel::joinable!(transaction_splits -> transactions (transaction_id));
 diesel::joinable!(transactions -> accounts (account_id));
@@ -445,6 +457,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     split_groups,
     split_providers,
     split_sync_records,
+    transaction_idempotency_keys,
     transaction_splits,
     transactions,
     transfers,

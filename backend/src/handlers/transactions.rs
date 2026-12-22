@@ -12,10 +12,13 @@ use crate::{
 use axum::{
     Json,
     extract::{Extension, Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, HeaderValue, StatusCode},
     response::IntoResponse,
 };
 use uuid::Uuid;
+
+/// Request header that makes `POST /transactions` safe to resend (#124).
+const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 
 /// List transactions with optional filters
 /// GET /transactions
@@ -50,18 +53,54 @@ pub async fn list(
 
 /// Create a new transaction
 /// POST /transactions
+///
+/// An optional `Idempotency-Key` header makes the create safe to resend (#124): a
+/// second request with the same key returns the transaction the first one created,
+/// with `200 OK` and `Idempotent-Replayed: true`, and writes and pushes nothing.
 pub async fn create(
     State(state): State<AppState>,
     Extension(auth_context): Extension<AuthContext>,
+    headers: HeaderMap,
     Json(request): Json<CreateTransactionRequest>,
-) -> Result<(StatusCode, Json<TransactionResponse>), ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     let user_id = auth_context.user_id();
     tracing::info!("Creating transaction for user {}", user_id);
+
+    let idempotency_key = match headers.get(IDEMPOTENCY_KEY_HEADER) {
+        Some(value) => Some(
+            value
+                .to_str()
+                .map_err(|_| {
+                    ApiError::BadRequest(
+                        "Idempotency-Key must be visible ASCII characters".to_string(),
+                    )
+                })?
+                .to_string(),
+        ),
+        None => None,
+    };
 
     // Read the skip flag before `request` is moved into the service.
     let skip_split_sync = request.skip_split_sync;
 
-    let transaction = transaction_service::create_transaction(&state.db, user_id, request).await?;
+    let created = transaction_service::create_transaction_idempotent(
+        &state.db,
+        user_id,
+        request,
+        idempotency_key,
+    )
+    .await?;
+    let transaction = created.transaction;
+
+    if created.replayed {
+        // The first request already triggered its split sync; pushing again from a
+        // retry is exactly the duplicate this key exists to prevent.
+        let mut response = (StatusCode::OK, Json(transaction)).into_response();
+        response
+            .headers_mut()
+            .insert("Idempotent-Replayed", HeaderValue::from_static("true"));
+        return Ok(response);
+    }
 
     // Trigger split sync if splits were created (fire-and-forget), unless the
     // caller explicitly opted out via skip_split_sync.
@@ -76,7 +115,7 @@ pub async fn create(
         }
     }
 
-    Ok((StatusCode::CREATED, Json(transaction)))
+    Ok((StatusCode::CREATED, Json(transaction)).into_response())
 }
 
 /// Get a single transaction by ID

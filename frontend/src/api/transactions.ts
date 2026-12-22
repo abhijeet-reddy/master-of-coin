@@ -67,10 +67,16 @@ export async function getTransaction(id: string): Promise<Transaction> {
 }
 
 /**
- * Create a new transaction
+ * Create a new transaction. Pass the same `idempotencyKey` when resending the same
+ * create, so a retry after a timeout cannot store it twice (#124).
  */
-export async function createTransaction(data: CreateTransactionRequest): Promise<Transaction> {
-  const response = await apiClient.post<Transaction>('/transactions', data);
+export async function createTransaction(
+  data: CreateTransactionRequest,
+  idempotencyKey?: string
+): Promise<Transaction> {
+  const response = await apiClient.post<Transaction>('/transactions', data, {
+    headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+  });
   return response.data;
 }
 

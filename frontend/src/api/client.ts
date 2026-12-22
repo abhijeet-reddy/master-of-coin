@@ -38,6 +38,15 @@ const DEFAULT_MESSAGES: Record<ApiErrorKind, string> = {
   [ApiErrorKind.Unknown]: 'Something went wrong. Try again.',
 };
 
+/**
+ * A write that timed out may well have been processed, with only the answer lost, so
+ * "Try again" could create a duplicate (#124). Never advise a blind retry for it.
+ */
+export const WRITE_TIMEOUT_MESSAGE =
+  'The server took too long to respond, so this may already be saved. Check before trying again.';
+
+const READ_METHODS = new Set(['get', 'head', 'options']);
+
 function kindForStatus(status: number): ApiErrorKind {
   if (status === 401) return ApiErrorKind.Unauthorized;
   if (status === 403) return ApiErrorKind.Forbidden;
@@ -55,17 +64,36 @@ export class ApiError extends Error {
   readonly status: number | null;
   /** Field-level messages when the server sent them (422). */
   readonly fieldErrors: Record<string, string>;
+  /** The failed request could change data (anything but GET/HEAD/OPTIONS). */
+  readonly wasWrite: boolean;
 
-  constructor(kind: ApiErrorKind, message: string, status: number | null, fieldErrors = {}) {
+  constructor(
+    kind: ApiErrorKind,
+    message: string,
+    status: number | null,
+    fieldErrors = {},
+    wasWrite = false
+  ) {
     super(message);
     this.name = 'ApiError';
     this.kind = kind;
     this.status = status;
     this.fieldErrors = fieldErrors;
+    this.wasWrite = wasWrite;
   }
 
+  /**
+   * The request never got an answer. Network and Timeout are deliberately NOT one
+   * kind: a network failure usually means the request never arrived, while a timeout
+   * means it may have been processed. See `outcomeUnknown`.
+   */
   get isNetwork(): boolean {
-    return this.kind === ApiErrorKind.Network || this.kind === ApiErrorKind.Timeout;
+    return this.kind === ApiErrorKind.Network;
+  }
+
+  /** A write timed out: it may or may not have been saved, so a retry is not known safe. */
+  get outcomeUnknown(): boolean {
+    return this.kind === ApiErrorKind.Timeout && this.wasWrite;
   }
 }
 
@@ -88,7 +116,10 @@ export function toApiError(error: unknown): ApiError {
     const ax = error as AxiosError<ApiErrorBody | string>;
     if (!ax.response) {
       const kind = ax.code === 'ECONNABORTED' ? ApiErrorKind.Timeout : ApiErrorKind.Network;
-      return new ApiError(kind, DEFAULT_MESSAGES[kind], null);
+      const isWrite = !READ_METHODS.has((ax.config?.method ?? 'get').toLowerCase());
+      const message =
+        kind === ApiErrorKind.Timeout && isWrite ? WRITE_TIMEOUT_MESSAGE : DEFAULT_MESSAGES[kind];
+      return new ApiError(kind, message, null, {}, isWrite);
     }
     const { status, data } = ax.response;
     const kind = kindForStatus(status);

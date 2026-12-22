@@ -195,6 +195,78 @@ pub async fn create_transaction(
     user_id: Uuid,
     request: CreateTransactionRequest,
 ) -> Result<TransactionResponse, ApiError> {
+    create_transaction_idempotent(pool, user_id, request, None)
+        .await
+        .map(|created| created.transaction)
+}
+
+/// Longest `Idempotency-Key` accepted; the column is `VARCHAR(255)`.
+const MAX_IDEMPOTENCY_KEY_LEN: usize = 255;
+
+/// Internal marker: the create lost the race for its idempotency key and rolled back.
+const IDEMPOTENCY_KEY_TAKEN: &str = "idempotency key already used";
+
+/// Result of [`create_transaction_idempotent`].
+#[derive(Debug)]
+pub struct CreatedTransaction {
+    pub transaction: TransactionResponse,
+    /// `true` when nothing was written: an earlier request with the same key already
+    /// created `transaction`, so the caller must not push it to a provider again.
+    pub replayed: bool,
+}
+
+fn validate_idempotency_key(key: &str) -> Result<(), ApiError> {
+    let valid = !key.is_empty()
+        && key.len() <= MAX_IDEMPOTENCY_KEY_LEN
+        && key.bytes().all(|b| b.is_ascii_graphic());
+    if valid {
+        Ok(())
+    } else {
+        Err(ApiError::BadRequest(format!(
+            "Idempotency-Key must be 1 to {MAX_IDEMPOTENCY_KEY_LEN} visible ASCII characters"
+        )))
+    }
+}
+
+async fn replay_idempotent_create(
+    pool: &DbPool,
+    user_id: Uuid,
+    transaction_id: Uuid,
+) -> Result<CreatedTransaction, ApiError> {
+    tracing::info!(
+        "Idempotent replay: returning transaction {} for user {} instead of creating another",
+        transaction_id,
+        user_id
+    );
+    Ok(CreatedTransaction {
+        transaction: get_transaction(pool, transaction_id, user_id).await?,
+        replayed: true,
+    })
+}
+
+/// Create a transaction, at most once per `idempotency_key` (#124).
+///
+/// A client whose request timed out cannot know whether the create committed. When it
+/// resends with the same key, this returns the transaction the first request created
+/// (`replayed: true`) instead of writing a duplicate. The key is claimed inside the
+/// same DB transaction as the row, so a retry that arrives while the first request is
+/// still running waits for it and then replays it.
+pub async fn create_transaction_idempotent(
+    pool: &DbPool,
+    user_id: Uuid,
+    request: CreateTransactionRequest,
+    idempotency_key: Option<String>,
+) -> Result<CreatedTransaction, ApiError> {
+    if let Some(key) = &idempotency_key {
+        validate_idempotency_key(key)?;
+        if let Some(existing) =
+            repositories::transaction::find_idempotent_transaction_id(pool, user_id, key.clone())
+                .await?
+        {
+            return replay_idempotent_create(pool, user_id, existing).await;
+        }
+    }
+
     // Validate request
     request.validate().map_err(|e| {
         tracing::warn!("Transaction validation failed: {}", e);
@@ -377,8 +449,9 @@ pub async fn create_transaction(
     };
 
     let skip_split_sync = request.skip_split_sync;
+    let claim_key = idempotency_key.clone();
 
-    let (transaction, splits) = repositories::in_transaction(
+    let written = repositories::in_transaction(
         pool,
         "create_transaction",
         move |conn| -> Result<
@@ -390,6 +463,19 @@ pub async fn create_transaction(
         > {
             let transaction =
                 repositories::transaction::create_transaction_conn(conn, new_transaction)?;
+
+            // Claim the key before anything else is written. Losing it means a request
+            // with the same key committed first: roll this one back and replay that.
+            if let Some(key) = &claim_key
+                && !repositories::transaction::claim_idempotency_key_conn(
+                    conn,
+                    user_id,
+                    key,
+                    transaction.id,
+                )?
+            {
+                return Err(ApiError::Conflict(IDEMPOTENCY_KEY_TAKEN.to_string()));
+            }
 
             let splits = match split_pairs {
                 Some(pairs) => {
@@ -422,7 +508,31 @@ pub async fn create_transaction(
             Ok((transaction, splits))
         },
     )
-    .await?;
+    .await;
+
+    let (transaction, splits) = match written {
+        Ok(written) => written,
+        Err(ApiError::Conflict(marker)) if marker == IDEMPOTENCY_KEY_TAKEN => {
+            // Lost the race to a concurrent request with the same key, which has
+            // committed (the claim waited for it). Answer with what it created.
+            let existing = match idempotency_key {
+                Some(key) => {
+                    repositories::transaction::find_idempotent_transaction_id(pool, user_id, key)
+                        .await?
+                }
+                None => None,
+            };
+            return match existing {
+                Some(id) => replay_idempotent_create(pool, user_id, id).await,
+                None => Err(ApiError::Conflict(
+                    "This request is already being processed. Check your transactions \
+                     before trying again."
+                        .to_string(),
+                )),
+            };
+        }
+        Err(e) => return Err(e),
+    };
 
     tracing::info!(
         "Created transaction {} for user {}",
@@ -434,7 +544,10 @@ pub async fn create_transaction(
     let mut response = TransactionResponse::from(transaction);
     response.splits = splits.map(|s| s.into_iter().map(|split| split.into()).collect());
 
-    Ok(response)
+    Ok(CreatedTransaction {
+        transaction: response,
+        replayed: false,
+    })
 }
 
 /// Get a transaction by ID with splits, debt metadata, and transfer info.

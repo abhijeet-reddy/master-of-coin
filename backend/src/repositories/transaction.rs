@@ -1057,6 +1057,56 @@ pub fn delete_split_by_id_conn(conn: &mut PgConnection, split_id: Uuid) -> Resul
     Ok(())
 }
 
+/// The transaction a user's earlier create with this idempotency key produced (#124).
+pub async fn find_idempotent_transaction_id(
+    pool: &DbPool,
+    user_id: Uuid,
+    key: String,
+) -> Result<Option<Uuid>, ApiError> {
+    use crate::schema::transaction_idempotency_keys as tik;
+    let mut conn = pool.get().map_err(|e| {
+        tracing::error!("Failed to get DB connection: {}", e);
+        ApiError::InternalWithMessage("Failed to get database connection".to_string())
+    })?;
+    tokio::task::spawn_blocking(move || {
+        tik::table
+            .filter(tik::user_id.eq(user_id))
+            .filter(tik::idempotency_key.eq(key))
+            .select(tik::transaction_id)
+            .first::<Uuid>(&mut conn)
+            .optional()
+            .map_err(ApiError::from)
+    })
+    .await
+    .map_err(|e| {
+        tracing::error!("Task join error: {}", e);
+        ApiError::InternalWithMessage("Task execution error".to_string())
+    })?
+}
+
+/// Claim an idempotency key for a transaction inside the create's own DB transaction.
+///
+/// Returns `false` when the key is already taken. `ON CONFLICT DO NOTHING` waits for a
+/// concurrent create holding the same key to commit or roll back, so two in-flight
+/// requests with one key can never both write.
+pub fn claim_idempotency_key_conn(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    key: &str,
+    transaction_id: Uuid,
+) -> Result<bool, ApiError> {
+    use crate::schema::transaction_idempotency_keys as tik;
+    let inserted = diesel::insert_into(tik::table)
+        .values((
+            tik::user_id.eq(user_id),
+            tik::idempotency_key.eq(key),
+            tik::transaction_id.eq(transaction_id),
+        ))
+        .on_conflict_do_nothing()
+        .execute(conn)?;
+    Ok(inserted == 1)
+}
+
 /// Insert a transaction row on an existing connection, for composing with its split
 /// rows inside one transaction.
 pub fn create_transaction_conn(

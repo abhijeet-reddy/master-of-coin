@@ -18,6 +18,9 @@ export type TxFormInput = Omit<TxFormSource, 'baseCurrency' | 'sourceCurrency'>;
 
 const FIELDS = new Set(Object.keys(txFormSchema.shape));
 
+export const CREATE_TIMEOUT_MESSAGE =
+  'The server took too long to respond, so this may already be saved. Saving again without changes won’t add it twice.';
+
 /** Form state, defaults and submit for the create / edit / duplicate dialog. */
 export function useTransactionForm(input: TxFormInput, onSaved: () => void) {
   const { prefs } = usePreferences();
@@ -63,7 +66,10 @@ export function useTransactionForm(input: TxFormInput, onSaved: () => void) {
       for (const [field, message] of Object.entries(e.fieldErrors)) {
         if (FIELDS.has(field)) form.setError(field as keyof TxFormValues, { message });
       }
-      form.setError('root', { message: e.message });
+      // A create that timed out may already be saved. Re-saving the same values
+      // reuses its idempotency key, so say so instead of a bare "Try again" (#124).
+      const message = e.outcomeUnknown && !editing ? CREATE_TIMEOUT_MESSAGE : e.message;
+      form.setError('root', { message });
     }
   });
 

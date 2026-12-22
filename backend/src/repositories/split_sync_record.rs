@@ -263,7 +263,109 @@ impl SplitSyncRecordRepository {
             .select(split_sync_records::external_expense_id)
             .load::<Option<String>>(&mut conn)?;
 
-        Ok(ids.into_iter().flatten().collect())
+        // An expense another transaction RELEASED is waiting to be deleted (#109), so it
+        // must not be offered to this one either: linking it and then having the
+        // release delete it would take this transaction's expense with it.
+        let released = split_sync_records::table
+            .filter(split_sync_records::split_provider_id.eq(split_provider_id))
+            .filter(split_sync_records::external_expense_id.is_not_null())
+            .filter(split_sync_records::released_transaction_id.is_not_null())
+            .filter(split_sync_records::released_transaction_id.ne(transaction_id))
+            .select(split_sync_records::external_expense_id)
+            .load::<Option<String>>(&mut conn)?;
+
+        Ok(ids.into_iter().chain(released).flatten().collect())
+    }
+
+    /// Detach records from their split rows and anchor them on the transaction, in the
+    /// caller's database transaction, so deleting the split rows does not cascade them
+    /// away (#109). Each becomes a pending release: the remote expense it points at is
+    /// deleted after the local edit commits.
+    pub fn release_ids_conn(
+        conn: &mut diesel::PgConnection,
+        ids: &[Uuid],
+        transaction_id: Uuid,
+    ) -> ApiResult<usize> {
+        Ok(
+            diesel::update(split_sync_records::table.filter(split_sync_records::id.eq_any(ids)))
+                .set((
+                    split_sync_records::transaction_split_id.eq(None::<Uuid>),
+                    split_sync_records::released_transaction_id.eq(Some(transaction_id)),
+                    split_sync_records::sync_status.eq(SyncStatus::Pending.as_str()),
+                    split_sync_records::last_error.eq(None::<String>),
+                    split_sync_records::updated_at.eq(diesel::dsl::now),
+                ))
+                .execute(conn)?,
+        )
+    }
+
+    /// Released records for a transaction that still have a remote expense to delete.
+    pub fn find_released_by_transaction_id(
+        pool: &DbPool,
+        transaction_id: Uuid,
+    ) -> ApiResult<Vec<SplitSyncRecord>> {
+        let mut conn = pool.get().map_err(|e| {
+            tracing::error!("Failed to get DB connection: {}", e);
+            ApiError::Internal
+        })?;
+
+        Ok(split_sync_records::table
+            .filter(split_sync_records::released_transaction_id.eq(transaction_id))
+            .filter(split_sync_records::sync_status.ne(SyncStatus::Deleted.as_str()))
+            .load::<SplitSyncRecord>(&mut conn)?)
+    }
+
+    /// Whether any record still ATTACHED to a split row links this expense, i.e. some
+    /// transaction is using it again. A released record must never delete it then.
+    pub fn is_expense_linked_to_a_split(
+        pool: &DbPool,
+        split_provider_id: Uuid,
+        external_expense_id: &str,
+    ) -> ApiResult<bool> {
+        let mut conn = pool.get().map_err(|e| {
+            tracing::error!("Failed to get DB connection: {}", e);
+            ApiError::Internal
+        })?;
+
+        let count: i64 = split_sync_records::table
+            .filter(split_sync_records::split_provider_id.eq(split_provider_id))
+            .filter(split_sync_records::external_expense_id.eq(external_expense_id))
+            .filter(split_sync_records::transaction_split_id.is_not_null())
+            .count()
+            .get_result(&mut conn)?;
+
+        Ok(count > 0)
+    }
+
+    /// Record which provider group the expense now sits in, for several records at
+    /// once (`None` = pushed with no group). Read back by the next push to decide
+    /// whether clearing a split group has to move the expense out (#111).
+    pub fn set_external_group_for_ids(
+        pool: &DbPool,
+        ids: &[Uuid],
+        external_group_id: Option<String>,
+    ) -> ApiResult<usize> {
+        let mut conn = pool.get().map_err(|e| {
+            tracing::error!("Failed to get DB connection: {}", e);
+            ApiError::Internal
+        })?;
+
+        Ok(
+            diesel::update(split_sync_records::table.filter(split_sync_records::id.eq_any(ids)))
+                .set(split_sync_records::external_group_id.eq(external_group_id))
+                .execute(&mut conn)?,
+        )
+    }
+
+    /// Connection-scoped [`Self::set_external_group_for_ids`] for one record.
+    pub fn set_external_group_conn(
+        conn: &mut diesel::PgConnection,
+        id: Uuid,
+        external_group_id: Option<String>,
+    ) -> ApiResult<usize> {
+        Ok(diesel::update(split_sync_records::table.find(id))
+            .set(split_sync_records::external_group_id.eq(external_group_id))
+            .execute(conn)?)
     }
 
     /// Delete all sync records for a transaction split

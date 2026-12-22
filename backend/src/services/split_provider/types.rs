@@ -85,6 +85,15 @@ pub struct UpdateExternalExpense {
     /// hardcoded `groupId: null` moved a grouped expense OUT of its group on every
     /// edit — and the update path re-pushes unconditionally.
     pub group_id: Option<i64>,
+    /// Move the expense OUT of the group it is in (#111). Only set when `group_id` is
+    /// `None` and MOC itself last pushed the expense into a group, so an expense that
+    /// was grouped by hand on the provider is never touched.
+    ///
+    /// Splitwise sends `group_id=0` (its "non-group expenses" bucket). SplitPro needs
+    /// nothing extra: its edit replaces the whole expense and already sends
+    /// `groupId: null` for an ungrouped transaction.
+    #[serde(default)]
+    pub remove_from_group: bool,
     /// Updated users list (if provided, replaces all users)
     pub users: Option<Vec<ExpenseUser>>,
     /// Updated notes

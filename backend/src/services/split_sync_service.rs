@@ -230,6 +230,89 @@ impl SplitSyncService {
         }
     }
 
+    /// Delete the remote expenses a transaction released by being un-split (#109).
+    ///
+    /// Call this AFTER the edit has committed. `update_transaction` detaches one record
+    /// per released expense from its split row (so the split delete could not cascade
+    /// it away) and anchors it on the transaction; this deletes each expense on the
+    /// provider and marks its record `deleted`. A failed delete marks the record
+    /// `failed` with the reason, so the divergence is visible and retryable, and is
+    /// returned as an error. An expense that a split links again is left alone.
+    pub async fn release_expenses(&self, transaction_id: Uuid) -> ApiResult<()> {
+        let records =
+            SplitSyncRecordRepository::find_released_by_transaction_id(&self.pool, transaction_id)?;
+
+        let mut failures = Vec::new();
+        for record in records {
+            if let Err(message) = self.release_expense(&record).await {
+                failures.push(format!(
+                    "expense {}: {}",
+                    record.external_expense_id.as_deref().unwrap_or("?"),
+                    message
+                ));
+            }
+        }
+
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(ApiError::External(failures.join("; ")))
+        }
+    }
+
+    /// Delete one released expense and record the outcome on its record.
+    async fn release_expense(&self, record: &SplitSyncRecord) -> Result<(), String> {
+        let provider_id = record.split_provider_id;
+        let Some(expense_id) = record.external_expense_id.clone() else {
+            return SplitSyncRecordRepository::delete(&self.pool, record.id)
+                .map_err(|e| e.to_string());
+        };
+
+        // Re-splitting the transaction (or a match from another one) may have linked
+        // the same expense again before the delete ran. It is in use: never delete it.
+        if SplitSyncRecordRepository::is_expense_linked_to_a_split(
+            &self.pool,
+            provider_id,
+            &expense_id,
+        )
+        .map_err(|e| e.to_string())?
+        {
+            tracing::info!(
+                "Released expense {} is linked to a split again; not deleting it",
+                expense_id
+            );
+            return SplitSyncRecordRepository::delete(&self.pool, record.id)
+                .map_err(|e| e.to_string());
+        }
+
+        match self.delete_remote_expense(provider_id, &expense_id).await {
+            Ok(()) => {
+                SplitSyncRecordRepository::set_status_for_ids(
+                    &self.pool,
+                    &[record.id],
+                    SyncStatus::Deleted,
+                    None,
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(())
+            }
+            Err(reason) => {
+                let message = format!(
+                    "The split was removed, but deleting the expense on the provider failed: {}",
+                    reason
+                );
+                SplitSyncRecordRepository::set_status_for_ids(
+                    &self.pool,
+                    &[record.id],
+                    SyncStatus::Failed,
+                    Some(message.clone()),
+                )
+                .map_err(|e| e.to_string())?;
+                Err(message)
+            }
+        }
+    }
+
     fn find_transaction(&self, transaction_id: Uuid) -> ApiResult<Transaction> {
         let mut conn = self.pool.get().map_err(|e| {
             tracing::error!("Failed to get DB connection: {}", e);
@@ -434,13 +517,29 @@ impl SplitSyncService {
             ));
         }
 
+        // A released record (#109) has no split: its only job is to delete the expense
+        // the transaction stopped sharing, so retrying it retries that delete.
+        let Some(split_id) = record.transaction_split_id else {
+            self.release_expense(&record)
+                .await
+                .map_err(ApiError::External)?;
+            return SplitSyncRecordRepository::find_by_id(&self.pool, sync_record_id)?.ok_or_else(
+                || {
+                    ApiError::NotFound(
+                        "The expense is linked to a transaction again, so it was not deleted"
+                            .to_string(),
+                    )
+                },
+            );
+        };
+
         // Fetch transaction and split
         let mut conn = self.pool.get().map_err(|e| {
             tracing::error!("Failed to get DB connection: {}", e);
             ApiError::Internal
         })?;
         let split = transaction_splits::table
-            .find(record.transaction_split_id)
+            .find(split_id)
             .first::<TransactionSplit>(&mut conn)?;
 
         let provider_id = record.split_provider_id;
@@ -962,6 +1061,7 @@ impl SplitSyncService {
         match provider.create_expense(&credentials, request).await {
             Ok(result) => {
                 // Upsert sync records for all splits in this group
+                let split_ids: Vec<Uuid> = splits.iter().map(|(split, _)| split.id).collect();
                 for (split, _) in splits {
                     self.upsert_sync_record(
                         split.id,
@@ -972,6 +1072,7 @@ impl SplitSyncService {
                         retry_count,
                     );
                 }
+                self.record_external_group(&split_ids, provider_id, group_id);
 
                 Ok(())
             }
@@ -1167,12 +1268,25 @@ impl SplitSyncService {
             }
         };
 
+        // Clearing the split group moves the expense out of the provider group, but
+        // only out of a group MOC itself put it in (#111). An expense whose records
+        // know of no group was pushed ungrouped (or before this was recorded) and may
+        // have been grouped by hand on the provider, which an edit must not undo.
+        let previous_group = splits.iter().find_map(|(split, _)| {
+            SplitSyncRecordRepository::find_by_split_and_provider(&self.pool, split.id, provider_id)
+                .ok()
+                .flatten()
+                .and_then(|record| record.external_group_id)
+        });
+        let remove_from_group = group_id.is_none() && previous_group.is_some();
+
         // Create update request
         let request = UpdateExternalExpense {
             description: Some(transaction.title.clone()),
             cost: Some(expense_cost),
             date: Some(transaction.date),
             group_id,
+            remove_from_group,
             users: Some(users),
             notes: transaction.notes.clone(),
         };
@@ -1183,6 +1297,9 @@ impl SplitSyncService {
             .await
         {
             Ok(_) => {
+                let split_ids: Vec<Uuid> = splits.iter().map(|(split, _)| split.id).collect();
+                self.record_external_group(&split_ids, provider_id, group_id);
+
                 // Update all sync records for this provider
                 for (split, _) in splits {
                     if let Ok(Some(record)) = SplitSyncRecordRepository::find_by_split_and_provider(
@@ -1290,6 +1407,37 @@ impl SplitSyncService {
             .map_err(|e| ApiError::External(format!("Failed to delete expense: {}", e)))?;
 
         Ok(())
+    }
+
+    /// Remember which provider group the expense now sits in on every record of
+    /// `split_ids` for this provider (`None` = pushed with no group), so a later push
+    /// knows whether clearing the split group must move it out (#111). Best effort,
+    /// like the rest of the record bookkeeping here: a failure is logged.
+    fn record_external_group(&self, split_ids: &[Uuid], provider_id: Uuid, group_id: Option<i64>) {
+        let record_ids: Vec<Uuid> = split_ids
+            .iter()
+            .filter_map(|split_id| {
+                SplitSyncRecordRepository::find_by_split_and_provider(
+                    &self.pool,
+                    *split_id,
+                    provider_id,
+                )
+                .ok()
+                .flatten()
+                .map(|record| record.id)
+            })
+            .collect();
+        if let Err(e) = SplitSyncRecordRepository::set_external_group_for_ids(
+            &self.pool,
+            &record_ids,
+            group_id.map(|id| id.to_string()),
+        ) {
+            tracing::error!(
+                "Failed to record the provider group on sync records {:?}: {}",
+                record_ids,
+                e
+            );
+        }
     }
 
     /// Upsert a sync record: update if exists, create if not
@@ -1950,9 +2098,20 @@ impl SplitSyncService {
 
     /// Sync on transaction update.
     ///
+    /// First deletes any remote expense the edit released by removing its splits
+    /// (#109), then pushes what is left:
     /// If already linked to an external expense -> pushes updated local splits to provider.
     /// If not linked -> runs regular sync logic (search, link, or create).
+    ///
+    /// The push still runs when a release fails; the release error is returned so the
+    /// caller sees it, and the failed record keeps it visible.
     pub async fn sync_on_update(&self, transaction_id: Uuid) -> ApiResult<serde_json::Value> {
+        let released = self.release_expenses(transaction_id).await;
+        let pushed = self.push_on_update(transaction_id).await;
+        released.and(pushed)
+    }
+
+    async fn push_on_update(&self, transaction_id: Uuid) -> ApiResult<serde_json::Value> {
         let (_transaction, splits_with_configs) =
             self.fetch_transaction_and_splits(transaction_id).await?;
 

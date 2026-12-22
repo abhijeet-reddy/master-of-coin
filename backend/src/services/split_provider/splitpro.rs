@@ -604,6 +604,9 @@ impl SplitProvider for SplitProProvider {
         // of its group on every edit. Since the update path re-pushes unconditionally
         // (`handlers/transactions.rs:112`), that was one PUT away from un-grouping
         // every grouped expense. It is now threaded from the request.
+        //
+        // `remove_from_group` (#111) needs nothing here: this mutation replaces the whole
+        // expense, so an ungrouped edit already sends `groupId: null`.
         let expense_data = json!({
             "expenseId": external_expense_id,
             "paidBy": paid_by,

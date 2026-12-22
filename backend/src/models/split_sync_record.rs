@@ -41,7 +41,10 @@ impl SyncStatus {
 #[diesel(check_for_backend(diesel::pg::Pg))]
 pub struct SplitSyncRecord {
     pub id: Uuid,
-    pub transaction_split_id: Uuid,
+    /// The split row this record tracks. `None` only on a RELEASED record: one detached
+    /// from its split when the transaction stopped being split, kept until the remote
+    /// expense is deleted (#109). See `released_transaction_id`.
+    pub transaction_split_id: Option<Uuid>,
     pub split_provider_id: Uuid,
     pub external_expense_id: Option<String>,
     pub sync_status: String,
@@ -50,6 +53,14 @@ pub struct SplitSyncRecord {
     pub retry_count: i32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// Set on a released record: the transaction whose un-split released the remote
+    /// expense this record still points at. The record lives until the provider-side
+    /// delete succeeds, and a failed delete leaves it `failed` with the reason.
+    pub released_transaction_id: Option<Uuid>,
+    /// The provider group the expense was last pushed into. `None` when it was pushed
+    /// with no group, or before this was recorded. Clearing a transaction's split group
+    /// only moves the expense out of a group MOC itself put it in (#111).
+    pub external_group_id: Option<String>,
 }
 
 #[derive(Debug, Insertable)]
@@ -77,7 +88,8 @@ pub struct UpdateSplitSyncRecord {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SplitSyncStatusResponse {
     pub id: Uuid,
-    pub transaction_split_id: Uuid,
+    /// `None` only for a released record (see `SplitSyncRecord::transaction_split_id`).
+    pub transaction_split_id: Option<Uuid>,
     pub split_provider_id: Uuid,
     pub provider_type: crate::types::SplitProviderType, // Included for convenience
     pub external_expense_id: Option<String>,

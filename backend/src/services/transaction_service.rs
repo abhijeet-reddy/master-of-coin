@@ -1131,34 +1131,75 @@ pub async fn update_transaction(
                             last_error: source.last_error.clone(),
                             retry_count: source.retry_count,
                         },
+                    )
+                    .and_then(|carried| {
+                        // The group the expense sits in travels with it, so clearing the
+                        // split group later still knows to move it out (#111).
+                        SplitSyncRecordRepository::set_external_group_conn(
+                            conn,
+                            carried.id,
+                            source.external_group_id.clone(),
+                        )
+                    })?;
+                }
+
+                // ---- Release any expense no surviving row holds any more (#109) ----
+                //
+                // Emptying the splits (or dropping everyone on one provider) means the
+                // shared expense no longer exists in MOC, and PRINCIPLES.md principle 1
+                // says it must not exist upstream either. But the provider call must not
+                // fire from inside this transaction, which may still roll back. So one
+                // record per released expense is DETACHED from its split row here and
+                // anchored on the transaction instead: the split delete below then cannot
+                // cascade away the only pointer to the expense. After the commit,
+                // `SplitSyncService::release_expenses` deletes the expense and drops the
+                // record, or marks it `failed` with the reason.
+                let mut held_after: HashSet<(Uuid, String)> = HashSet::new();
+                for split in &result_splits {
+                    for record in SplitSyncRecordRepository::find_by_split_id_conn(conn, split.id)?
+                    {
+                        if let Some(expense_id) = record.external_expense_id {
+                            held_after.insert((record.split_provider_id, expense_id));
+                        }
+                    }
+                }
+                let mut released: HashSet<(Uuid, String)> = HashSet::new();
+                let mut release_ids = Vec::new();
+                for split in &doomed {
+                    for record in SplitSyncRecordRepository::find_by_split_id_conn(conn, split.id)?
+                    {
+                        // An expense already deleted upstream (the transaction is in the
+                        // trash) has nothing left to release.
+                        if record.status() == crate::models::split_sync_record::SyncStatus::Deleted
+                        {
+                            continue;
+                        }
+                        let Some(expense_id) = record.external_expense_id.clone() else {
+                            continue;
+                        };
+                        let key = (record.split_provider_id, expense_id);
+                        if held_after.contains(&key) || !released.insert(key) {
+                            continue;
+                        }
+                        release_ids.push(record.id);
+                    }
+                }
+                if !release_ids.is_empty() {
+                    tracing::info!(
+                        "Transaction {} releases {} remote expense(s); they are deleted on \
+                         the provider once this edit commits",
+                        transaction_id,
+                        release_ids.len()
+                    );
+                    SplitSyncRecordRepository::release_ids_conn(
+                        conn,
+                        &release_ids,
+                        transaction_id,
                     )?;
                 }
 
                 // Only now are the outgoing rows removed.
-                //
-                // NOTE: there is deliberately NO refusal when this empties the splits
-                // while an expense is linked. Such a refusal was added and removed: it
-                // had no group condition, so it blocked `splits: []` for every synced
-                // transaction in the app — 239 live ones, all free-form — to prevent an
-                // orphan in a feature that is not live. Emptying the splits of a synced
-                // transaction does orphan the remote expense, but that is a PRE-EXISTING
-                // defect this change did not cause and must not smuggle a fix for. It is
-                // tracked separately; `on_split_deleted` is the proposed mechanism.
                 for split in &doomed {
-                    if let Some(record_id) =
-                        SplitSyncRecordRepository::find_by_split_id_conn(conn, split.id)?
-                            .into_iter()
-                            .find_map(|record| record.external_expense_id)
-                    {
-                        tracing::warn!(
-                            "Deleting split {} on transaction {} releases its link to \
-                             expense {}; if no other row holds that expense it is now \
-                             orphaned upstream",
-                            split.id,
-                            transaction_id,
-                            record_id
-                        );
-                    }
                     repositories::transaction::delete_split_by_id_conn(conn, split.id)?;
                 }
 

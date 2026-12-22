@@ -38,6 +38,8 @@ struct StubState {
     /// `ExternalExpenseDetail`), so this is the only way a test can prove an edit
     /// preserved the group.
     updated_group_ids: Vec<Option<i64>>,
+    /// The `remove_from_group` flag carried by each `update_expense` call, in order.
+    updated_removals: Vec<bool>,
     /// Expenses removed by `delete_expense`, kept so `undelete_expense` can bring the
     /// same expense (same id) back, the way Splitwise does.
     trashed: Vec<ExternalExpenseDetail>,
@@ -113,6 +115,11 @@ impl StubSplitProvider {
     /// The `group_id` carried by each `update_expense` call, in order.
     pub fn updated_group_ids(&self) -> Vec<Option<i64>> {
         self.lock().updated_group_ids.clone()
+    }
+
+    /// The `remove_from_group` flag carried by each `update_expense` call, in order.
+    pub fn updated_removals(&self) -> Vec<bool> {
+        self.lock().updated_removals.clone()
     }
 
     /// Every expense the stub currently holds (seeded plus created).
@@ -228,6 +235,7 @@ impl SplitProvider for StubSplitProvider {
         let mut state = self.lock();
         state.updated.push(external_expense_id.to_string());
         state.updated_group_ids.push(request.group_id);
+        state.updated_removals.push(request.remove_from_group);
 
         if let Some(expense) = state
             .expenses

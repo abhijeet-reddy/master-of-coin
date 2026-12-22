@@ -301,7 +301,7 @@ diesel::table! {
 diesel::table! {
     split_sync_records (id) {
         id -> Uuid,
-        transaction_split_id -> Uuid,
+        transaction_split_id -> Nullable<Uuid>,
         split_provider_id -> Uuid,
         #[max_length = 255]
         external_expense_id -> Nullable<Varchar>,
@@ -312,6 +312,9 @@ diesel::table! {
         retry_count -> Int4,
         created_at -> Timestamptz,
         updated_at -> Timestamptz,
+        released_transaction_id -> Nullable<Uuid>,
+        #[max_length = 255]
+        external_group_id -> Nullable<Varchar>,
     }
 }
 

@@ -228,9 +228,11 @@ impl SplitProvider for SplitwiseProvider {
         //
         // Omitting the parameter leaves the expense's existing group untouched, which
         // is the correct behaviour for an ungrouped transaction. Sending it keeps a
-        // grouped expense in its group across edits.
-        if let Some(group_id) = request.group_id {
-            params.push(("group_id".to_string(), group_id.to_string()));
+        // grouped expense in its group across edits. `group_id=0` moves the expense to
+        // Splitwise's "non-group expenses", for a group MOC put it in and the owner has
+        // since cleared (#111).
+        if let Some(group_id) = update_group_param(request.group_id, request.remove_from_group) {
+            params.push(("group_id".to_string(), group_id));
         }
         if let Some(notes) = request.notes {
             params.push(("details".to_string(), notes));
@@ -709,6 +711,40 @@ impl SplitProvider for SplitwiseProvider {
         });
 
         Ok(Some(new_credentials))
+    }
+}
+
+/// The `group_id` form value for `update_expense`, or `None` to omit it.
+///
+/// A target group wins. Otherwise `0` (Splitwise's "non-group expenses") when the
+/// expense must leave the group MOC put it in (#111), and nothing at all when the
+/// provider's own grouping should be left alone.
+fn update_group_param(group_id: Option<i64>, remove_from_group: bool) -> Option<String> {
+    match (group_id, remove_from_group) {
+        (Some(group_id), _) => Some(group_id.to_string()),
+        (None, true) => Some("0".to_string()),
+        (None, false) => None,
+    }
+}
+
+#[cfg(test)]
+mod group_param_tests {
+    use super::update_group_param;
+
+    #[test]
+    fn a_target_group_is_sent_as_is() {
+        assert_eq!(update_group_param(Some(42), false), Some("42".to_string()));
+        assert_eq!(update_group_param(Some(42), true), Some("42".to_string()));
+    }
+
+    #[test]
+    fn leaving_a_group_sends_zero() {
+        assert_eq!(update_group_param(None, true), Some("0".to_string()));
+    }
+
+    #[test]
+    fn an_ungrouped_edit_omits_the_parameter() {
+        assert_eq!(update_group_param(None, false), None);
     }
 }
 

@@ -4692,3 +4692,188 @@ async fn test_a_skip_sync_transaction_synced_by_hand_is_updated_on_edit() {
     assert_eq!(fx.stub.created_count(), 1);
     assert_eq!(fx.stub.updated_expense_ids(), vec![expense_id]);
 }
+
+// ============================================================================
+// #117: the carry-forward anchors an expense on a row of ITS provider
+// ============================================================================
+
+/// Add a person mapped to a second provider (SplitPro) only. Returns the person id.
+fn add_splitpro_person(fx: &GroupFixture, name: &str) -> Uuid {
+    let mut conn = fx.pool.get().unwrap();
+    let encrypted = encryption::encrypt_credentials(&json!({
+        "splitpro_user_id": 900001,
+        "splitpro_user_name": "Group Payer",
+        "api_key": "stub-token",
+    }))
+    .unwrap();
+    let provider = diesel::insert_into(split_providers::table)
+        .values(&NewSplitProvider {
+            user_id: fx.user_id,
+            provider_type: SplitProviderType::SplitPro,
+            credentials: json!({"encrypted": encrypted}),
+            is_active: true,
+        })
+        .get_result::<SplitProvider>(&mut conn)
+        .unwrap();
+    let person = PersonFactory::new(fx.user_id).name(name).build(&mut conn);
+    diesel::insert_into(person_split_configs::table)
+        .values(&NewPersonSplitConfig {
+            person_id: person.id,
+            split_provider_id: provider.id,
+            external_user_id: format!("sp-{}", name.to_lowercase()),
+        })
+        .execute(&mut conn)
+        .unwrap();
+    person.id
+}
+
+/// The split row a person holds on a transaction.
+fn split_id_for(fx: &GroupFixture, transaction_id: Uuid, person_id: Uuid) -> Uuid {
+    let mut conn = fx.pool.get().unwrap();
+    transaction_splits::table
+        .filter(transaction_splits::transaction_id.eq(transaction_id))
+        .filter(transaction_splits::person_id.eq(person_id))
+        .select(transaction_splits::id)
+        .first(&mut conn)
+        .unwrap()
+}
+
+/// The #117 repro. A Splitwise expense names Arpit. The edit drops Arpit and splits with
+/// Nikil (SplitPro only) and Bhavna (Splitwise), Nikil listed FIRST, with no group (an
+/// unmapped group takes the same path: the multi-provider refusal only fires for a
+/// mapped one). The old `result_splits.first()` re-anchored the Splitwise expense on
+/// Nikil's row, which is never in the Splitwise push bucket, so the expense was never
+/// updated again and kept billing Arpit. The anchor must be Bhavna's row.
+#[tokio::test]
+async fn test_carry_forward_anchors_the_expense_on_a_row_of_its_own_provider() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let (arpit, bhavna) = (fx.person_ids[0], fx.person_ids[1]);
+    let nikil = add_splitpro_person(&fx, "Nikil");
+
+    let transaction = fx.add_transaction_with_group(
+        "Arpit dinner",
+        "-600.00",
+        "2026-12-01T12:00:00Z",
+        None,
+        &[arpit],
+    );
+    fx.service.sync_transaction(transaction).await.unwrap();
+    let expense_id = fx.linked_expense_id(transaction).expect("linked");
+
+    put_splits(
+        &fx,
+        transaction,
+        json!([
+            { "person_id": nikil, "amount": "200.00" },
+            { "person_id": bhavna, "amount": "200.00" },
+        ]),
+    )
+    .await
+    .expect("A multi-provider edit with no group must be allowed");
+
+    // The pointer sits on Bhavna's row, the only surviving Splitwise row.
+    let bhavna_record = SplitSyncRecordRepository::find_by_split_and_provider(
+        &fx.pool,
+        split_id_for(&fx, transaction, bhavna),
+        fx.provider_id,
+    )
+    .unwrap()
+    .expect("the Splitwise expense must be carried onto Bhavna's row");
+    assert_eq!(bhavna_record.external_expense_id, Some(expense_id.clone()));
+    assert!(
+        SplitSyncRecordRepository::find_by_split_and_provider(
+            &fx.pool,
+            split_id_for(&fx, transaction, nikil),
+            fx.provider_id,
+        )
+        .unwrap()
+        .is_none(),
+        "Nikil maps to SplitPro only; a Splitwise record on his row is never pushed"
+    );
+    // The row that holds it is in the Splitwise push bucket: its person maps there.
+    let bhavna_provider = {
+        let mut conn = fx.pool.get().unwrap();
+        person_split_configs::table
+            .filter(person_split_configs::person_id.eq(bhavna))
+            .select(person_split_configs::split_provider_id)
+            .first::<Uuid>(&mut conn)
+            .unwrap()
+    };
+    assert_eq!(bhavna_provider, fx.provider_id);
+    assert_eq!(
+        sync_records(&fx, transaction)
+            .iter()
+            .filter(|r| r.external_expense_id.as_deref() == Some(expense_id.as_str()))
+            .count(),
+        1,
+        "exactly one record keeps pointing at the expense"
+    );
+}
+
+/// The second half of #117. The surviving row already holds a Splitwise record with NO
+/// expense id (what a failed push leaves). The carry-forward used a plain INSERT against
+/// `UNIQUE(transaction_split_id, split_provider_id)`, so dropping a person turned into a
+/// 409 and rolled the whole edit back. It must take over that record instead.
+#[tokio::test]
+async fn test_carry_forward_takes_over_a_record_with_no_expense_id() {
+    use master_of_coin_backend::schema::split_sync_records;
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let (arpit, bhavna) = (fx.person_ids[0], fx.person_ids[1]);
+
+    let transaction = fx.add_transaction_with_group(
+        "Shared taxi",
+        "-90.00",
+        "2026-12-01T12:00:00Z",
+        None,
+        &[arpit, bhavna],
+    );
+    fx.service.sync_transaction(transaction).await.unwrap();
+    let expense_id = fx.linked_expense_id(transaction).expect("linked");
+
+    // Bhavna's record loses its expense id, as a failed push would leave it.
+    let bhavna_split = split_id_for(&fx, transaction, bhavna);
+    {
+        let mut conn = fx.pool.get().unwrap();
+        let cleared = diesel::update(
+            split_sync_records::table
+                .filter(split_sync_records::transaction_split_id.eq(bhavna_split))
+                .filter(split_sync_records::split_provider_id.eq(fx.provider_id)),
+        )
+        .set((
+            split_sync_records::external_expense_id.eq(None::<String>),
+            split_sync_records::sync_status.eq("failed"),
+        ))
+        .execute(&mut conn)
+        .unwrap();
+        assert_eq!(
+            cleared, 1,
+            "Bhavna's row must hold a Splitwise record to clear"
+        );
+    }
+
+    put_splits(
+        &fx,
+        transaction,
+        json!([{ "person_id": bhavna, "amount": "45.00" }]),
+    )
+    .await
+    .expect("Dropping Arpit must not conflict with Bhavna's empty record");
+
+    let record = SplitSyncRecordRepository::find_by_split_and_provider(
+        &fx.pool,
+        bhavna_split,
+        fx.provider_id,
+    )
+    .unwrap()
+    .expect("Bhavna's row keeps exactly one Splitwise record");
+    assert_eq!(record.external_expense_id, Some(expense_id.clone()));
+
+    fx.service.sync_on_update(transaction).await.unwrap();
+
+    assert_eq!(fx.stub.created_count(), 1, "no second expense");
+    assert_eq!(fx.stub.updated_expense_ids(), vec![expense_id.clone()]);
+    assert!(fx.stub.deleted_expense_ids().is_empty());
+    let users = expense_user_ids(&fx.stub, &expense_id);
+    assert!(!users.contains(&fx.member_external_ids[0]), "{:?}", users);
+    assert!(users.contains(&fx.member_external_ids[1]), "{:?}", users);
+}

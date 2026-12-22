@@ -36,7 +36,14 @@ pub fn create_cors_layer() -> CorsLayer {
             Method::DELETE,
             Method::OPTIONS,
         ])
-        .allow_headers([AUTHORIZATION, CONTENT_TYPE, ACCEPT])
+        // `Idempotency-Key` makes a resent transaction create safe (#124); without it
+        // here the dev server's preflight would refuse every create.
+        .allow_headers([
+            AUTHORIZATION,
+            CONTENT_TYPE,
+            ACCEPT,
+            HeaderName::from_static("idempotency-key"),
+        ])
         // The v2 client reads list totals from this header (finding 6ecd241a).
         .expose_headers([HeaderName::from_static("x-total-count")])
         .allow_credentials(true)

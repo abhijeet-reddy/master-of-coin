@@ -3,8 +3,9 @@
  * restores through POST /transactions/:id/restore.
  */
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import { toApiError } from '@/api/client';
+import { keyForAttempt, type PendingCreate } from '@/api/idempotency';
 import { keys } from '@/api/keys';
 import { resolveSplitMismatch, syncTransactionSplit } from '@/api/splitSync';
 import {
@@ -107,9 +108,18 @@ export function useBulkDelete() {
 /** Runs a planned create / debt create / update (metadata first, then the core fields). */
 export function useSaveTransaction() {
   const qc = useQueryClient();
+  // The key of the last create that did not succeed. Saving the same body again
+  // reuses it, so a create that timed out but committed is answered, not duplicated.
+  const pendingCreate = useRef<PendingCreate | null>(null);
   return useMutation({
     mutationFn: async (plan: TxSubmitPlan): Promise<Transaction> => {
-      if (plan.kind === 'create') return createTransaction(plan.body);
+      if (plan.kind === 'create') {
+        const attempt = keyForAttempt(pendingCreate.current, plan.body);
+        pendingCreate.current = attempt;
+        const tx = await createTransaction(plan.body, attempt.key);
+        pendingCreate.current = null;
+        return tx;
+      }
       if (plan.kind === 'createDebt') return createDebtTransaction(plan.body);
       if (plan.metadata) await updateDebtExpenseDetails(plan.id, plan.metadata);
       return updateTransaction(plan.id, plan.body);

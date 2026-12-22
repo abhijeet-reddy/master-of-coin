@@ -4401,3 +4401,294 @@ async fn test_a_released_expense_that_is_linked_again_is_never_deleted() {
     );
     assert!(released_records(&fx, transaction).is_empty());
 }
+
+// ============================================================================
+// #91: changing WHO a split is with never leaves the old person's expense live
+// ============================================================================
+
+/// The external user ids an expense on the stub currently names.
+fn expense_user_ids(stub: &StubSplitProvider, expense_id: &str) -> Vec<String> {
+    let mut ids: Vec<String> = stub
+        .expenses()
+        .into_iter()
+        .find(|e| e.external_expense_id == expense_id)
+        .expect("the expense must exist on the stub")
+        .users
+        .into_iter()
+        .map(|u| u.external_user_id)
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// The #91 repro: split with Arpit, then edit the split to Nikil. Both are mapped to the
+/// same provider. The edit must not leave Arpit's expense live next to a new one for
+/// Nikil: the ONE expense is updated to name Nikil instead of Arpit.
+#[tokio::test]
+async fn test_changing_the_person_updates_the_one_expense_instead_of_orphaning_it() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let (arpit, nikil) = (fx.person_ids[0], fx.person_ids[1]);
+    let transaction = fx.add_transaction_with_group(
+        "Arpit dinner",
+        "-500.00",
+        "2026-12-01T12:00:00Z",
+        None,
+        &[arpit],
+    );
+    fx.service.sync_transaction(transaction).await.unwrap();
+    let expense_id = fx.linked_expense_id(transaction).expect("linked");
+    assert!(expense_user_ids(&fx.stub, &expense_id).contains(&fx.member_external_ids[0]));
+
+    put_splits(
+        &fx,
+        transaction,
+        json!([{ "person_id": nikil, "amount": "250.00" }]),
+    )
+    .await
+    .expect("Changing the person must be allowed");
+    fx.service.sync_on_update(transaction).await.unwrap();
+
+    assert_eq!(
+        fx.stub.created_count(),
+        1,
+        "Changing the person must not create a second expense next to the first"
+    );
+    assert_eq!(fx.stub.updated_expense_ids(), vec![expense_id.clone()]);
+    assert!(fx.stub.deleted_expense_ids().is_empty());
+    let users = expense_user_ids(&fx.stub, &expense_id);
+    assert!(
+        !users.contains(&fx.member_external_ids[0]),
+        "Arpit must no longer be billed on the provider: {:?}",
+        users
+    );
+    assert!(users.contains(&fx.member_external_ids[1]), "{:?}", users);
+    assert_eq!(fx.linked_expense_id(transaction), Some(expense_id));
+}
+
+/// The same edit when Arpit and Nikil are mapped to DIFFERENT providers. Nobody left on
+/// the transaction shares Arpit's expense, so it is deleted on its provider after the
+/// edit commits, and Nikil gets his own expense on his provider. This used to refuse
+/// the edit outright (422), so the person could not be changed at all.
+#[tokio::test]
+async fn test_changing_the_person_across_providers_deletes_the_old_expense() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let arpit = fx.person_ids[0];
+
+    // Nikil, mapped to a second provider (SplitPro) only.
+    let (splitpro_id, nikil) = {
+        let mut conn = fx.pool.get().unwrap();
+        let encrypted = encryption::encrypt_credentials(&json!({
+            "splitpro_user_id": 900001,
+            "splitpro_user_name": "Group Payer",
+            "api_key": "stub-token",
+        }))
+        .unwrap();
+        let provider = diesel::insert_into(split_providers::table)
+            .values(&NewSplitProvider {
+                user_id: fx.user_id,
+                provider_type: SplitProviderType::SplitPro,
+                credentials: json!({"encrypted": encrypted}),
+                is_active: true,
+            })
+            .get_result::<SplitProvider>(&mut conn)
+            .unwrap();
+        let nikil = PersonFactory::new(fx.user_id)
+            .name("Nikil")
+            .build(&mut conn);
+        diesel::insert_into(person_split_configs::table)
+            .values(&NewPersonSplitConfig {
+                person_id: nikil.id,
+                split_provider_id: provider.id,
+                external_user_id: "sp-nikil".to_string(),
+            })
+            .execute(&mut conn)
+            .unwrap();
+        (provider.id, nikil.id)
+    };
+    let splitpro = Arc::new(StubSplitProvider::new(SplitProviderType::SplitPro));
+    let mut providers: HashMap<SplitProviderType, Arc<dyn SplitProviderImpl>> = HashMap::new();
+    providers.insert(SplitProviderType::Splitwise, fx.stub.clone());
+    providers.insert(SplitProviderType::SplitPro, splitpro.clone());
+    let service = SplitSyncService::with_providers(fx.pool.clone(), providers);
+
+    let transaction = fx.add_transaction_with_group(
+        "Arpit lunch",
+        "-500.00",
+        "2026-12-01T12:00:00Z",
+        None,
+        &[arpit],
+    );
+    service.sync_transaction(transaction).await.unwrap();
+    let expense_id = fx.linked_expense_id(transaction).expect("linked");
+
+    put_splits(
+        &fx,
+        transaction,
+        json!([{ "person_id": nikil, "amount": "250.00" }]),
+    )
+    .await
+    .expect("Changing the person to someone on another provider must be allowed");
+    assert!(
+        fx.stub.deleted_expense_ids().is_empty(),
+        "The provider must not be called from inside the edit"
+    );
+    service.sync_on_update(transaction).await.unwrap();
+
+    assert_eq!(
+        fx.stub.deleted_expense_ids(),
+        vec![expense_id],
+        "Arpit's expense must be deleted, exactly once"
+    );
+    assert_eq!(fx.stub.created_count(), 1);
+    assert_eq!(splitpro.created_count(), 1, "Nikil gets his own expense");
+    let records = sync_records(&fx, transaction);
+    assert!(
+        records
+            .iter()
+            .any(|r| r.split_provider_id == splitpro_id && r.sync_status == "synced"),
+        "{:?}",
+        records
+    );
+
+    // A later edit neither deletes again nor creates again.
+    service.sync_on_update(transaction).await.unwrap();
+    assert_eq!(fx.stub.deleted_expense_ids().len(), 1);
+    assert_eq!(splitpro.created_count(), 1);
+}
+
+// ============================================================================
+// #92: an edit never pushes a row whose create deliberately did not
+// ============================================================================
+
+/// The #92 incident: a settlement (POST /people/:id/settle) is not pushed, and a
+/// category-only edit of it then created a phantom expense on the provider.
+#[tokio::test]
+async fn test_editing_a_settlement_does_not_push_it() {
+    use master_of_coin_backend::services::debt_service;
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let person = fx.person_ids[0];
+    // Give the person a debt to settle; written straight to the DB, never pushed.
+    fx.add_transaction_with_group("Owed", "-60.00", "2026-12-01T12:00:00Z", None, &[person]);
+
+    debt_service::settle_debt(&fx.pool, person, fx.user_id, 10.0, fx.account_id)
+        .await
+        .expect("settle");
+    let settlement: Uuid = {
+        let mut conn = fx.pool.get().unwrap();
+        transactions::table
+            .filter(transactions::user_id.eq(fx.user_id))
+            .filter(transactions::title.like("Debt settlement with%"))
+            .select(transactions::id)
+            .first(&mut conn)
+            .unwrap()
+    };
+    let flags: Vec<bool> = {
+        let mut conn = fx.pool.get().unwrap();
+        transaction_splits::table
+            .filter(transaction_splits::transaction_id.eq(settlement))
+            .select(transaction_splits::sync_skipped)
+            .load(&mut conn)
+            .unwrap()
+    };
+    assert_eq!(
+        flags,
+        vec![true],
+        "A settlement split is stored as sync-skipped"
+    );
+
+    // Category-only edit, then what the PUT handler runs after it.
+    let request: master_of_coin_backend::models::UpdateTransactionRequest =
+        serde_json::from_value(json!({ "category_id": fx.category_id })).unwrap();
+    transaction_service::update_transaction(&fx.pool, settlement, fx.user_id, request)
+        .await
+        .unwrap();
+    let result = fx.service.sync_on_update(settlement).await.unwrap();
+
+    assert_eq!(result["status"], "sync_skipped");
+    assert_eq!(
+        fx.stub.created_count(),
+        0,
+        "Editing a settlement must not create an expense"
+    );
+    assert!(fx.stub.updated_expense_ids().is_empty());
+    assert!(sync_records(&fx, settlement).is_empty());
+}
+
+/// A create with `skip_split_sync` stays un-pushed across edits, including an edit that
+/// adds a person: the new row inherits the flag rather than reopening the push.
+#[tokio::test]
+async fn test_a_skip_sync_transaction_stays_unpushed_when_edited() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let request: master_of_coin_backend::models::CreateTransactionRequest =
+        serde_json::from_value(json!({
+            "account_id": fx.account_id,
+            "category_id": fx.category_id,
+            "title": "Settled offline",
+            "amount": -90.00,
+            "date": "2026-12-01T12:00:00Z",
+            "skip_split_sync": true,
+            "splits": [{ "person_id": fx.person_ids[0], "amount": 30.00 }],
+        }))
+        .unwrap();
+    let created = transaction_service::create_transaction(&fx.pool, fx.user_id, request)
+        .await
+        .unwrap();
+
+    put_splits(
+        &fx,
+        created.id,
+        json!([
+            { "person_id": fx.person_ids[0], "amount": "30.00" },
+            { "person_id": fx.person_ids[1], "amount": "30.00" },
+        ]),
+    )
+    .await
+    .unwrap();
+    fx.service.sync_on_update(created.id).await.unwrap();
+
+    assert_eq!(fx.stub.created_count(), 0, "No edit may push it");
+    let flags: Vec<bool> = {
+        let mut conn = fx.pool.get().unwrap();
+        transaction_splits::table
+            .filter(transaction_splits::transaction_id.eq(created.id))
+            .select(transaction_splits::sync_skipped)
+            .load(&mut conn)
+            .unwrap()
+    };
+    assert_eq!(flags, vec![true, true]);
+}
+
+/// Once the owner has synced a skip-sync transaction by hand, edits keep that expense
+/// up to date like any other linked transaction.
+#[tokio::test]
+async fn test_a_skip_sync_transaction_synced_by_hand_is_updated_on_edit() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let request: master_of_coin_backend::models::CreateTransactionRequest =
+        serde_json::from_value(json!({
+            "account_id": fx.account_id,
+            "category_id": fx.category_id,
+            "title": "Synced later",
+            "amount": -80.00,
+            "date": "2026-12-01T12:00:00Z",
+            "skip_split_sync": true,
+            "splits": [{ "person_id": fx.person_ids[0], "amount": 40.00 }],
+        }))
+        .unwrap();
+    let created = transaction_service::create_transaction(&fx.pool, fx.user_id, request)
+        .await
+        .unwrap();
+    fx.service.sync_transaction(created.id).await.unwrap();
+    let expense_id = fx.linked_expense_id(created.id).expect("linked by hand");
+
+    put_splits(
+        &fx,
+        created.id,
+        json!([{ "person_id": fx.person_ids[0], "amount": "20.00" }]),
+    )
+    .await
+    .unwrap();
+    fx.service.sync_on_update(created.id).await.unwrap();
+
+    assert_eq!(fx.stub.created_count(), 1);
+    assert_eq!(fx.stub.updated_expense_ids(), vec![expense_id]);
+}

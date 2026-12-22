@@ -174,7 +174,10 @@ pub async fn settle_debt(
         transaction_id: transaction.id,
         person_id,
         amount: split_amount,
-        sync_skipped: false,
+        // A settlement records money that changed hands outside the split provider, so
+        // it is never pushed. Persisting that intent is what stops a later edit of the
+        // row from creating an expense the settle deliberately did not (#92).
+        sync_skipped: true,
     };
 
     repositories::transaction::create_split(pool, transaction.id, new_split).await?;

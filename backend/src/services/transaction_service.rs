@@ -735,6 +735,25 @@ async fn verify_filter_ownership(
     Ok(())
 }
 
+/// The refusal for split rows naming people outside the transaction's group. When the
+/// PUT is what points the transaction at the group (#120), the rows may be ones the owner
+/// did not send, so the advice is about the group assignment, not about splitting.
+fn stranger_message(names: &[String], group_changes: bool) -> String {
+    if group_changes {
+        format!(
+            "These people are not members of the split group: {}. Add them to the group, \
+             or remove their shares, before filing this transaction under it.",
+            names.join(", ")
+        )
+    } else {
+        format!(
+            "These people are not members of the split group: {}. Add them to the group, \
+             or clear the group, before splitting with them.",
+            names.join(", ")
+        )
+    }
+}
+
 /// Update a transaction
 pub async fn update_transaction(
     pool: &DbPool,
@@ -812,15 +831,38 @@ pub async fn update_transaction(
     // preserved rows on every edit, so changing just the title returned 422 and named
     // a person the owner had not mentioned. That is two of this feature's own rules
     // colliding, and the newly-added person is the only one worth policing.
-    if let (Some(members), Some(split_inputs)) = (&effective_members, &request.splits) {
+    //
+    // ⛔ BUT NOT WHEN THE GROUP ITSELF CHANGES (#120). Grandfathering exists for membership
+    // that drifted AFTER the transaction was filed under its group. Newly pointing a
+    // transaction at a group is the owner asserting that the split belongs to that group,
+    // so every row it will end up with -- the request's, or the stored ones when the PUT
+    // sends no `splits` -- must be a member. Exempting the stored rows here would exempt
+    // exactly the rows being checked (the refusal could never fire), and gating the whole
+    // check on `splits` being sent let `PUT {"split_group_id": A}` relabel a split for a
+    // non-member with a 200. Re-sending the SAME group is not a change, so the title-only
+    // edit the UI does after a membership change stays grandfathered.
+    let group_changes =
+        effective_group.is_some() && effective_group != result.transaction.split_group_id;
+    if let Some(members) = &effective_members {
         let member_set: HashSet<Uuid> = members.iter().copied().collect();
-        let grandfathered: HashSet<Uuid> = existing_split_rows
-            .iter()
-            .map(|row| row.person_id)
-            .collect();
-        let strangers: Vec<Uuid> = split_inputs
-            .iter()
-            .map(|input| input.person_id)
+        let grandfathered: HashSet<Uuid> = if group_changes {
+            HashSet::new()
+        } else {
+            existing_split_rows
+                .iter()
+                .map(|row| row.person_id)
+                .collect()
+        };
+        let effective_person_ids: Vec<Uuid> = match &request.splits {
+            Some(split_inputs) => split_inputs.iter().map(|input| input.person_id).collect(),
+            None if group_changes => existing_split_rows
+                .iter()
+                .map(|row| row.person_id)
+                .collect(),
+            None => Vec::new(),
+        };
+        let strangers: Vec<Uuid> = effective_person_ids
+            .into_iter()
             .filter(|person_id| {
                 !member_set.contains(person_id) && !grandfathered.contains(person_id)
             })
@@ -842,10 +884,9 @@ pub async fn update_transaction(
                     });
                 names.push(name);
             }
-            return Err(ApiError::Validation(format!(
-                "These people are not members of the split group: {}. Add them to the \
-                 group, or clear the group, before splitting with them.",
-                names.join(", ")
+            return Err(ApiError::Validation(stranger_message(
+                &names,
+                group_changes,
             )));
         }
     }
@@ -1005,15 +1046,28 @@ pub async fn update_transaction(
             // a split it does not match. People who ALREADY have a row are
             // grandfathered: membership is edited independently of history, so their
             // rows legitimately outlive their membership, and refusing them made every
-            // past transaction un-editable after a single membership change.
-            if let (Some(members), Some(pairs)) = (&members_for_closure, &split_pairs) {
+            // past transaction un-editable after a single membership change. Not when the
+            // group itself changes, though (#120): see the pre-check above.
+            if let Some(members) = &members_for_closure {
                 let member_set: HashSet<Uuid> = members.iter().copied().collect();
-                let grandfathered: HashSet<Uuid> = existing_split_rows
-                    .iter()
-                    .map(|row| row.person_id)
-                    .collect();
+                let grandfathered: HashSet<Uuid> = if group_changes {
+                    HashSet::new()
+                } else {
+                    existing_split_rows
+                        .iter()
+                        .map(|row| row.person_id)
+                        .collect()
+                };
+                let effective_person_ids: Vec<Uuid> = match &split_pairs {
+                    Some(pairs) => pairs.iter().map(|(person_id, _)| *person_id).collect(),
+                    None if group_changes => existing_split_rows
+                        .iter()
+                        .map(|row| row.person_id)
+                        .collect(),
+                    None => Vec::new(),
+                };
                 let mut strangers = Vec::new();
-                for (person_id, _) in pairs {
+                for person_id in &effective_person_ids {
                     if !member_set.contains(person_id) && !grandfathered.contains(person_id) {
                         let name = repositories::person::find_by_id_conn(conn, *person_id)
                             .map(|person| person.name)
@@ -1030,10 +1084,9 @@ pub async fn update_transaction(
                     }
                 }
                 if !strangers.is_empty() {
-                    return Err(ApiError::Validation(format!(
-                        "These people are not members of the split group: {}. Add them to \
-                         the group, or clear the group, before splitting with them.",
-                        strangers.join(", ")
+                    return Err(ApiError::Validation(stranger_message(
+                        &strangers,
+                        group_changes,
                     )));
                 }
             }

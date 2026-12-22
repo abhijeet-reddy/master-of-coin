@@ -4877,3 +4877,207 @@ async fn test_carry_forward_takes_over_a_record_with_no_expense_id() {
     assert!(!users.contains(&fx.member_external_ids[0]), "{:?}", users);
     assert!(users.contains(&fx.member_external_ids[1]), "{:?}", users);
 }
+
+// ============================================================================
+// #120: assigning a group checks the rows the transaction will end up with
+// ============================================================================
+
+/// Create a free-form split (no group) for `person_ids`, 10.00 each, synced off.
+async fn create_free_form_split(ctx: &ApiGroupCtx, title: &str, person_ids: &[Uuid]) -> Uuid {
+    let splits: Vec<serde_json::Value> = person_ids
+        .iter()
+        .map(|id| json!({"person_id": id, "amount": 10.00}))
+        .collect();
+    let created: serde_json::Value = extract_json(
+        post_authenticated(
+            &ctx.server,
+            "/api/v1/transactions",
+            &ctx.token,
+            &json!({
+                "account_id": ctx.account_id,
+                "category_id": ctx.category_id,
+                "title": title,
+                "amount": -60.00,
+                "date": "2026-12-01T12:00:00Z",
+                "splits": splits,
+                "skip_split_sync": true,
+            }),
+        )
+        .await,
+    );
+    Uuid::parse_str(created["id"].as_str().unwrap()).unwrap()
+}
+
+/// The issue's reproduction: a free-form split for a non-member, then
+/// `PUT {"split_group_id": A}` with no `splits`. That returned 200 and left the
+/// transaction labelled A while holding a row for someone outside A.
+#[tokio::test]
+async fn test_assigning_a_group_refuses_stored_rows_for_non_members() {
+    let ctx = setup_api_group_ctx("assign_stored").await;
+    // person_ids[3] is in group B only.
+    let transaction_id = create_free_form_split(&ctx, "Free-form", &[ctx.person_ids[3]]).await;
+    let rows_before = stored_splits(&ctx.pool, transaction_id);
+
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({"split_group_id": ctx.group_a}),
+    )
+    .await;
+
+    assert_eq!(
+        response.status_code().as_u16(),
+        422,
+        "Labelling a split with a group that does not cover its rows must be refused, body: {:?}",
+        response.text()
+    );
+    assert!(response.text().contains("Member 4"), "{}", response.text());
+    assert_eq!(stored_split_group_id(&ctx.pool, transaction_id), None);
+    assert_eq!(stored_splits(&ctx.pool, transaction_id), rows_before);
+}
+
+/// Same, but the PUT re-sends the existing rows alongside the new group, the way the UI
+/// would. The stored rows must not grandfather themselves into a group they never had.
+#[tokio::test]
+async fn test_assigning_a_group_refuses_resent_rows_for_non_members() {
+    let ctx = setup_api_group_ctx("assign_resent").await;
+    let transaction_id =
+        create_free_form_split(&ctx, "Free-form", &[ctx.person_ids[0], ctx.person_ids[3]]).await;
+
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({
+            "split_group_id": ctx.group_a,
+            "splits": [
+                {"person_id": ctx.person_ids[0], "amount": 10.00},
+                {"person_id": ctx.person_ids[3], "amount": 10.00},
+            ],
+        }),
+    )
+    .await;
+
+    assert_eq!(response.status_code().as_u16(), 422, "{}", response.text());
+    let body = response.text();
+    assert!(body.contains("Member 4"), "{}", body);
+    assert!(
+        !body.contains("Member 1"),
+        "Only the non-member is named: {}",
+        body
+    );
+    assert_eq!(stored_split_group_id(&ctx.pool, transaction_id), None);
+}
+
+/// Switching from one group to another re-checks the stored rows too: A -> B with no
+/// `splits` while the rows belong to A's members only.
+#[tokio::test]
+async fn test_switching_groups_without_splits_refuses_rows_outside_the_new_group() {
+    let ctx = setup_api_group_ctx("switch_stored").await;
+    let transaction_id = create_free_form_split(&ctx, "In A", &[ctx.person_ids[0]]).await;
+    let set_a = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({"split_group_id": ctx.group_a}),
+    )
+    .await;
+    assert_eq!(set_a.status_code().as_u16(), 200, "{}", set_a.text());
+
+    let to_b = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({"split_group_id": ctx.group_b}),
+    )
+    .await;
+
+    assert_eq!(to_b.status_code().as_u16(), 422, "{}", to_b.text());
+    assert!(to_b.text().contains("Member 1"), "{}", to_b.text());
+    assert_eq!(
+        stored_split_group_id(&ctx.pool, transaction_id),
+        Some(ctx.group_a)
+    );
+}
+
+/// A group whose members cover every row is assigned as before.
+#[tokio::test]
+async fn test_assigning_a_group_that_covers_the_rows_is_accepted() {
+    let ctx = setup_api_group_ctx("assign_ok").await;
+    let transaction_id =
+        create_free_form_split(&ctx, "Covered", &[ctx.person_ids[0], ctx.person_ids[2]]).await;
+
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({"split_group_id": ctx.group_a}),
+    )
+    .await;
+
+    assert_eq!(response.status_code().as_u16(), 200, "{}", response.text());
+    assert_eq!(
+        stored_split_group_id(&ctx.pool, transaction_id),
+        Some(ctx.group_a)
+    );
+}
+
+/// The hazard #120 had to avoid: after a member leaves the group, the UI's title-only
+/// edit re-sends the SAME group and the preserved rows. That is not a group change, so
+/// the departed member's row stays grandfathered and the edit saves.
+#[tokio::test]
+async fn test_resending_the_same_group_keeps_departed_members_grandfathered() {
+    let ctx = setup_api_group_ctx("same_group").await;
+    let transaction_id = create_free_form_split(
+        &ctx,
+        "Before the change",
+        &[ctx.person_ids[0], ctx.person_ids[1]],
+    )
+    .await;
+    let set_a = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({"split_group_id": ctx.group_a}),
+    )
+    .await;
+    assert_eq!(set_a.status_code().as_u16(), 200, "{}", set_a.text());
+
+    // Member 2 leaves group A.
+    let membership = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/split-groups/{}/members", ctx.group_a),
+        &ctx.token,
+        &json!({"person_ids": [ctx.person_ids[0], ctx.person_ids[2]]}),
+    )
+    .await;
+    assert!(
+        membership.status_code().is_success(),
+        "{}",
+        membership.text()
+    );
+
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/transactions/{}", transaction_id),
+        &ctx.token,
+        &json!({
+            "title": "Renamed",
+            "split_group_id": ctx.group_a,
+            "splits": [
+                {"person_id": ctx.person_ids[0], "amount": 10.00},
+                {"person_id": ctx.person_ids[1], "amount": 10.00},
+            ],
+        }),
+    )
+    .await;
+
+    assert_eq!(
+        response.status_code().as_u16(),
+        200,
+        "A title-only edit after a membership change must still save, body: {:?}",
+        response.text()
+    );
+    assert_eq!(stored_splits(&ctx.pool, transaction_id).len(), 2);
+}

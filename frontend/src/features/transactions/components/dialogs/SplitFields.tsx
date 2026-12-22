@@ -208,19 +208,18 @@ export function SplitFields({ currency }: { currency: string }) {
       {/* ⛔ Says why picking this group changed no shares. Without it, the picker appears to
           have done nothing at all, which reads as a broken dialog.
 
-          ⛔ AND THE PROMISE IS SCOPED TO "A NEW SPLIT" BECAUSE IT IS FALSE ON AN EDIT. The
-          copy said "saving with this group will be refused until the people in the split are
-          members of it". True on create -- the stranger check there grandfathers nothing, and
-          says so in its own comment. **False on update**, where `grandfathered` is the set of
-          person_ids that already hold a row (`transaction_service.rs`, the update stranger
-          check), so opening a saved split, picking a memberless group and saving returns 200.
-          ⇒ A dialog that overstates a guarantee is the same defect as a comment that does, and
-          this PR has spent the night deleting the comment version. */}
+          ⛔ The promise is about FILING a split under the group (create, or an edit that changes
+          the group), not about every save. It was once scoped to "a NEW split" because the
+          update stranger check grandfathered every person who already held a row, so an edit
+          that moved a saved split into a memberless group saved with a 200. Since #120 the
+          update check grandfathers nobody when the group CHANGES, so that save is refused too.
+          Re-saving under the SAME group still grandfathers departed members, which is why the
+          copy does not say "saving will be refused". */}
       {pickedGroup && (pickedGroup.members?.length ?? 0) === 0 ? (
         <FormAlert>
           {pickedGroup.name} has no members yet, so there is nobody to split with. The shares below
-          were left as they were. A NEW split with this group will be refused until the people in it
-          are members. Add people to the group, or pick a different one.
+          were left as they were. Filing a split under this group will be refused until the people
+          in it are members. Add people to the group, or pick a different one.
         </FormAlert>
       ) : null}
       {pickedGroup && wouldBlockSync(pickedGroup) ? (

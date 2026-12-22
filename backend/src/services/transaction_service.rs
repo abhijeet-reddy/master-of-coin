@@ -931,6 +931,10 @@ pub async fn update_transaction(
                         .iter()
                         .map(|s| (s.person_id, s.clone()))
                         .collect();
+                // A transaction that was deliberately kept off the provider (created with
+                // `skip_split_sync`, or a settlement) stays off it across edits: people
+                // added later inherit the flag (#92).
+                let inherit_sync_skipped = existing_split_rows.iter().any(|s| s.sync_skipped);
                 let incoming_person_ids: HashSet<Uuid> = split_pairs
                     .iter()
                     .map(|(person_id, _)| *person_id)
@@ -964,7 +968,7 @@ pub async fn update_transaction(
                                 transaction_id,
                                 person_id,
                                 amount: signed_split_amount,
-                                sync_skipped: false,
+                                sync_skipped: inherit_sync_skipped,
                             },
                         )?);
                     }
@@ -1093,17 +1097,22 @@ pub async fn update_transaction(
                         continue;
                     }
 
-                    // Refuse rather than guess. Carrying the expense onto a row that does
-                    // not belong to its provider is worse than declining the edit, because
-                    // the failure is silent and only visible on the other members' balances.
+                    // No surviving row maps to this provider: nobody left on the
+                    // transaction shares this expense, so it is RELEASED below and deleted
+                    // on the provider once the edit commits, exactly like an un-split
+                    // (#91). Carrying it onto a row of another provider would park it where
+                    // no push ever reads it (#117), and refusing would make an ordinary
+                    // "split with Nikil instead of Arpit" impossible whenever the two are
+                    // mapped to different providers.
                     let Some(anchor) = anchor else {
-                        return Err(ApiError::Validation(format!(
-                            "This transaction is linked to an expense on a provider that \
-                             none of the remaining people are mapped to, so the link would \
-                             be lost. Send `splits` explicitly, or unlink the expense \
-                             first. (provider {})",
-                            provider_id
-                        )));
+                        tracing::info!(
+                            "No remaining person on transaction {} maps to provider {}; its \
+                             expense {:?} is released instead of carried forward",
+                            transaction_id,
+                            provider_id,
+                            outgoing_id
+                        );
+                        continue;
                     };
                     let Some(source) = template.get(&provider_id) else {
                         continue;

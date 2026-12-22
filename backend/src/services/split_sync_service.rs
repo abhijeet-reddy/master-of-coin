@@ -2243,6 +2243,26 @@ impl SplitSyncService {
             }));
         }
 
+        // A transaction whose create deliberately did not push (a settlement, or a
+        // create with `skip_split_sync`) is never pushed by an edit either: the edit
+        // would create an expense nobody asked for (#92). Once it IS linked (the owner
+        // synced it by hand), edits keep that expense up to date as usual.
+        if splits_with_configs
+            .iter()
+            .any(|(split, _)| split.sync_skipped)
+            && !self.any_split_linked(&splits_with_configs)
+        {
+            tracing::info!(
+                "Not pushing transaction {} on update: its splits are marked sync-skipped \
+                 and it has no linked expense",
+                transaction_id
+            );
+            return Ok(serde_json::json!({
+                "status": "sync_skipped",
+                "message": "Transaction was recorded without syncing; edits do not push it",
+            }));
+        }
+
         let grouped = self.group_splits_by_provider(splits_with_configs.clone());
 
         let (_provider_id, splits_group) = match grouped.into_iter().next() {
@@ -2265,6 +2285,20 @@ impl SplitSyncService {
 
         // Not linked -> run regular sync logic
         self.sync_transaction(transaction_id).await
+    }
+
+    /// Whether any split of the transaction points at a live remote expense, on any
+    /// provider. Errors reading the records count as linked, so a read failure never
+    /// silently stops an expense that does exist from being updated.
+    fn any_split_linked(&self, splits: &[(TransactionSplit, Option<PersonSplitConfig>)]) -> bool {
+        splits.iter().any(|(split, _)| {
+            match SplitSyncRecordRepository::find_by_split_id(&self.pool, split.id) {
+                Ok(records) => records.iter().any(|record| {
+                    record.external_expense_id.is_some() && record.status() != SyncStatus::Deleted
+                }),
+                Err(_) => true,
+            }
+        })
     }
 
     /// Get the linked external expense ID from existing sync records, if any.

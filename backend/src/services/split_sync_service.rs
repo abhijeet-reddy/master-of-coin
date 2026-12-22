@@ -2484,6 +2484,23 @@ impl SplitSyncService {
                 }))
             }
             "pull" => {
+                // A pull links this transaction's splits to `external_expense_id`, which
+                // the caller names. One expense belongs to at most one transaction
+                // (#126), so refuse before overwriting any local amounts rather than
+                // pull another transaction's numbers in and then fail to link.
+                let claimed_by_others =
+                    SplitSyncRecordRepository::find_expense_ids_linked_to_other_transactions(
+                        &self.pool,
+                        transaction_id,
+                        provider_id,
+                    )?;
+                if claimed_by_others.contains(external_expense_id) {
+                    return Err(ApiError::Conflict(format!(
+                        "Expense {} is already linked to another transaction",
+                        external_expense_id
+                    )));
+                }
+
                 // Fetch the external expense to get its split data
                 let mut conn = self.pool.get().map_err(|e| {
                     tracing::error!("Failed to get DB connection: {}", e);

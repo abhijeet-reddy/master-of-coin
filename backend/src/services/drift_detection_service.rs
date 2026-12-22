@@ -148,7 +148,7 @@ fn fetch_local_split_transactions(
         )
         .left_join(
             split_sync_records::table
-                .on(split_sync_records::transaction_split_id.eq(transaction_splits::id)),
+                .on(split_sync_records::transaction_split_id.eq(transaction_splits::id.nullable())),
         )
         .filter(transactions::user_id.eq(user_id))
         .filter(transactions::is_deleted.eq(false))

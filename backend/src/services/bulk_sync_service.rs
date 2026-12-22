@@ -216,9 +216,19 @@ async fn execute_pull(
             .map_err(|e| format!("Failed to look up sync records: {}", e))?;
 
     if !existing_records.is_empty() {
-        // Already linked — get the transaction_id via the transaction_split
-        let record = &existing_records[0];
-        let split_id = record.transaction_split_id;
+        // Already linked — get the transaction_id via the transaction_split. A record
+        // with no split is a RELEASED one (#109): the transaction stopped sharing the
+        // expense and it is waiting to be deleted, so there is nothing to pull into.
+        let Some(split_id) = existing_records
+            .iter()
+            .find_map(|record| record.transaction_split_id)
+        else {
+            return Err(format!(
+                "Expense {} was removed from its transaction in Master of Coin and is \
+                 waiting to be deleted on the provider",
+                external_expense_id
+            ));
+        };
 
         let transaction_id = {
             let mut conn = pool

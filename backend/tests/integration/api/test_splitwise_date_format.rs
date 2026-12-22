@@ -127,6 +127,7 @@ async fn test_update_expense_sends_utc_date() {
                 cost: None,
                 date: Some(early_morning_utc()),
                 group_id: None,
+                remove_from_group: false,
                 users: None,
                 notes: None,
             },
@@ -139,4 +140,60 @@ async fn test_update_expense_sends_utc_date() {
     let (path, form) = &requests[0];
     assert_eq!(path, "/update_expense/4790879355");
     assert_utc_date(&form["date"], early_morning_utc());
+}
+
+fn update_request(group_id: Option<i64>, remove_from_group: bool) -> UpdateExternalExpense {
+    UpdateExternalExpense {
+        description: None,
+        cost: None,
+        date: None,
+        group_id,
+        remove_from_group,
+        users: None,
+        notes: None,
+    }
+}
+
+/// Leaving a group MOC put the expense in sends `group_id=0`, Splitwise's
+/// "non-group expenses" (#111).
+#[tokio::test]
+async fn test_update_expense_leaving_a_group_sends_group_id_zero() {
+    let (base_url, captured) = start_fake_splitwise().await;
+    let provider = SplitwiseProvider::with_base_url(base_url);
+
+    provider
+        .update_expense(&credentials(), "4790879355", update_request(None, true))
+        .await
+        .expect("update_expense against fake splitwise");
+
+    let requests = captured.lock().unwrap().clone();
+    assert_eq!(requests[0].1.get("group_id").map(String::as_str), Some("0"));
+}
+
+/// An ungrouped edit omits `group_id`, leaving any hand-made grouping alone, and a
+/// grouped edit sends its group.
+#[tokio::test]
+async fn test_update_expense_group_id_is_omitted_or_kept() {
+    let (base_url, captured) = start_fake_splitwise().await;
+    let provider = SplitwiseProvider::with_base_url(base_url);
+
+    provider
+        .update_expense(&credentials(), "4790879355", update_request(None, false))
+        .await
+        .expect("ungrouped update");
+    provider
+        .update_expense(
+            &credentials(),
+            "4790879355",
+            update_request(Some(42), false),
+        )
+        .await
+        .expect("grouped update");
+
+    let requests = captured.lock().unwrap().clone();
+    assert_eq!(requests[0].1.get("group_id"), None);
+    assert_eq!(
+        requests[1].1.get("group_id").map(String::as_str),
+        Some("42")
+    );
 }

@@ -1230,18 +1230,14 @@ async fn test_unmapped_group_with_an_unmapped_member_still_pushes() {
     );
 }
 
-/// Clearing the split group does NOT pull the expense out of its provider group.
+/// Clearing the split group moves the expense OUT of the provider group (#111).
 ///
-/// Deliberate and worth stating, because it is the less obvious choice. MOC does not
-/// own the remote grouping: an expense may have been put in a Splitwise group by hand,
-/// and a transaction that carries no MOC group is not a statement that the expense
-/// belongs nowhere. Splitwise treats an omitted `group_id` as "leave it alone" and
-/// `group_id=0` as "move it to non-group expenses"; MOC only ever omits it.
-///
-/// ⚠️ The cost is that clearing a group in MOC has no remote effect, which may surprise.
-/// Flagged for a product decision rather than decided here.
+/// The owner ruled on 2026-12-09 (PRINCIPLES.md principle 1): "Moving a transaction out
+/// of a group moves the expense out of that group." This used to pin the opposite, as a
+/// flagged decision. The clear goes through the real `update_transaction` and the
+/// re-push through `sync_on_update`, exactly as the PUT handler runs them.
 #[tokio::test]
-async fn test_clearing_the_group_does_not_ungroup_the_remote_expense() {
+async fn test_clearing_the_group_moves_the_expense_out_of_the_provider_group() {
     let fx = setup_group_fixture(GroupFixtureOptions::default());
 
     let transaction = fx.add_group_transaction("Thai massage", "-100.00", "2026-12-01T12:00:00Z");
@@ -1250,31 +1246,100 @@ async fn test_clearing_the_group_does_not_ungroup_the_remote_expense() {
         .await
         .expect("Initial sync should succeed");
     assert_eq!(fx.stub.created_group_ids(), vec![Some(103_140_176_i64)]);
-
-    // Clear the label, then re-push the way the update handler does.
-    {
-        let mut conn = fx.pool.get().expect("Failed to get DB connection");
-        diesel::update(transactions::table.find(transaction))
-            .set(transactions::split_group_id.eq(None::<Uuid>))
-            .execute(&mut conn)
-            .expect("Failed to clear the group");
+    for record in sync_records(&fx, transaction) {
+        assert_eq!(
+            record.external_group_id.as_deref(),
+            Some(EXTERNAL_GROUP_ID),
+            "The push must remember which provider group it filed the expense in"
+        );
     }
+
+    let request: master_of_coin_backend::models::UpdateTransactionRequest =
+        serde_json::from_value(json!({ "split_group_id": null })).expect("request");
+    transaction_service::update_transaction(&fx.pool, transaction, fx.user_id, request)
+        .await
+        .expect("Clearing the group must succeed");
+    assert_eq!(stored_split_group_id(&fx.pool, transaction), None);
     fx.service
         .sync_on_update(transaction)
         .await
         .expect("Re-push should succeed");
 
+    assert_eq!(fx.stub.updated_group_ids(), vec![None]);
     assert_eq!(
-        fx.stub.updated_group_ids(),
-        vec![None],
-        "The update carries no group id, which Splitwise reads as 'leave the group \
-         alone' rather than 'remove it'"
+        fx.stub.updated_removals(),
+        vec![true],
+        "The update must move the expense out of the group (Splitwise: group_id=0)"
     );
     assert_eq!(
         fx.stub.created_count(),
         1,
         "And clearing a label must not create a second expense"
     );
+    for record in sync_records(&fx, transaction) {
+        assert_eq!(
+            record.external_group_id, None,
+            "Once out of the group, the records must say so"
+        );
+    }
+
+    // A second edit has nothing left to move: the expense is already ungrouped.
+    fx.service.sync_on_update(transaction).await.unwrap();
+    assert_eq!(fx.stub.updated_removals(), vec![true, false]);
+}
+
+/// An expense MOC never put in a group is never pulled out of one.
+///
+/// It may have been grouped by hand on Splitwise; an ungrouped transaction is not a
+/// statement that the expense belongs nowhere. So an edit omits `group_id` entirely.
+#[tokio::test]
+async fn test_an_expense_moc_never_grouped_is_left_in_its_provider_group() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+
+    let transaction = fx.add_transaction_with_group(
+        "Never grouped",
+        "-30.00",
+        "2026-12-01T12:00:00Z",
+        None,
+        &fx.person_ids[..1],
+    );
+    fx.service.sync_transaction(transaction).await.unwrap();
+    assert_eq!(fx.stub.created_group_ids(), vec![None]);
+
+    fx.service.sync_on_update(transaction).await.unwrap();
+    assert_eq!(fx.stub.updated_group_ids(), vec![None]);
+    assert_eq!(
+        fx.stub.updated_removals(),
+        vec![false],
+        "An expense pushed with no group must never be moved out of one"
+    );
+}
+
+/// Records written before the provider group was remembered (NULL) behave as before:
+/// a grouped transaction re-pushes INTO its group, and that push is what records it.
+#[tokio::test]
+async fn test_a_record_from_before_the_group_was_remembered_learns_it_on_the_next_push() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+
+    let transaction = fx.add_group_transaction("Legacy", "-80.00", "2026-12-01T12:00:00Z");
+    fx.service.sync_transaction(transaction).await.unwrap();
+    {
+        // What every row in production looks like before this change.
+        use master_of_coin_backend::schema::split_sync_records;
+        let mut conn = fx.pool.get().unwrap();
+        diesel::update(split_sync_records::table)
+            .filter(split_sync_records::split_provider_id.eq(fx.provider_id))
+            .set(split_sync_records::external_group_id.eq(None::<String>))
+            .execute(&mut conn)
+            .unwrap();
+    }
+
+    fx.service.sync_on_update(transaction).await.unwrap();
+    assert_eq!(fx.stub.updated_group_ids(), vec![Some(103_140_176_i64)]);
+    assert_eq!(fx.stub.updated_removals(), vec![false]);
+    for record in sync_records(&fx, transaction) {
+        assert_eq!(record.external_group_id.as_deref(), Some(EXTERNAL_GROUP_ID));
+    }
 }
 
 /// Validation keys off the rows BEING PUSHED, not the group's current membership.
@@ -1783,9 +1848,9 @@ async fn test_two_expenses_on_one_provider_refuses_rather_than_orphaning_one() {
 /// its error message advised "clear the split group first", which does nothing, because
 /// the check never looked at the group: the only escape was deleting the transaction.
 ///
-/// Emptying the splits DOES orphan the remote expense. That is a pre-existing defect
-/// this change did not cause, is tracked separately, and must not be smuggled into a
-/// feature branch as a block on a legitimate action.
+/// Emptying the splits DOES release the remote expense, and that is now handled: the
+/// expense is deleted on the provider after the edit commits (#109, see
+/// `test_emptying_splits_deletes_the_remote_expense_once_after_the_commit`).
 #[tokio::test]
 async fn test_emptying_splits_on_a_synced_transaction_is_allowed() {
     let fx = setup_group_fixture(GroupFixtureOptions::default());
@@ -4087,4 +4152,248 @@ async fn test_repeat_delete_and_restore_are_no_ops_on_the_provider() {
         .unwrap();
     assert_eq!(fx.stub.undeleted_expense_ids().len(), 1);
     assert_eq!(fx.stub.created_count(), 1);
+}
+
+// ============================================================================
+// #109: un-splitting deletes the shared expense, after the edit commits
+// ============================================================================
+//
+// The owner's ruling (PRINCIPLES.md principle 1): "Removing the split deletes it", and
+// the provider-side delete fires only after the local change has committed, with a
+// failure left visible as a failed sync record. Emptying the splits used to cascade the
+// sync records away and leave the expense billing people upstream with no pointer to it.
+
+/// Every record anchored on the transaction by an un-split, whatever its status.
+fn released_records(fx: &GroupFixture, transaction_id: Uuid) -> Vec<SplitSyncRecord> {
+    use master_of_coin_backend::schema::split_sync_records;
+    let mut conn = fx.pool.get().unwrap();
+    split_sync_records::table
+        .filter(split_sync_records::released_transaction_id.eq(transaction_id))
+        .load::<SplitSyncRecord>(&mut conn)
+        .unwrap()
+}
+
+/// PUT the splits exactly the way the handler does: commit locally, THEN sync.
+async fn put_splits(
+    fx: &GroupFixture,
+    transaction_id: Uuid,
+    splits: serde_json::Value,
+) -> Result<(), String> {
+    let request: master_of_coin_backend::models::UpdateTransactionRequest =
+        serde_json::from_value(json!({ "splits": splits })).expect("request");
+    transaction_service::update_transaction(&fx.pool, transaction_id, fx.user_id, request)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[tokio::test]
+async fn test_emptying_splits_deletes_the_remote_expense_once_after_the_commit() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let transaction = fx.add_group_transaction("Shared dinner", "-100.00", "2026-12-01T12:00:00Z");
+    fx.service.sync_transaction(transaction).await.unwrap();
+    let expense_id = fx.linked_expense_id(transaction).expect("linked");
+    assert_eq!(sync_records(&fx, transaction).len(), 4);
+
+    put_splits(&fx, transaction, json!([]))
+        .await
+        .expect("Un-splitting must be allowed");
+
+    // Committed locally; nothing has been sent yet.
+    assert!(stored_splits(&fx.pool, transaction).is_empty());
+    assert!(
+        fx.stub.deleted_expense_ids().is_empty(),
+        "The provider must not be called from inside the edit"
+    );
+    let released = released_records(&fx, transaction);
+    assert_eq!(
+        released.len(),
+        1,
+        "One record per released expense must survive the split delete, not one per split"
+    );
+    assert_eq!(released[0].transaction_split_id, None);
+    assert_eq!(released[0].sync_status, "pending");
+    assert_eq!(
+        released[0].external_expense_id.as_deref(),
+        Some(expense_id.as_str())
+    );
+
+    // What the PUT handler runs after the commit.
+    fx.service
+        .sync_on_update(transaction)
+        .await
+        .expect("The release must succeed");
+
+    assert_eq!(
+        fx.stub.deleted_expense_ids(),
+        vec![expense_id.clone()],
+        "Un-splitting must delete the shared expense, exactly once"
+    );
+    assert!(fx.stub.updated_expense_ids().is_empty());
+    assert_eq!(fx.stub.created_count(), 1);
+    let released = released_records(&fx, transaction);
+    assert_eq!(released.len(), 1);
+    assert_eq!(released[0].sync_status, "deleted");
+    assert_eq!(released[0].last_error, None);
+
+    // Nothing is left to release: a later edit never deletes it twice.
+    fx.service.sync_on_update(transaction).await.unwrap();
+    assert_eq!(fx.stub.deleted_expense_ids().len(), 1);
+}
+
+/// Dropping some people (not all) updates the same expense and releases nothing.
+#[tokio::test]
+async fn test_dropping_some_people_updates_the_expense_and_deletes_nothing() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let transaction = fx.add_transaction_with_group(
+        "Fewer people",
+        "-90.00",
+        "2026-12-01T12:00:00Z",
+        None,
+        &fx.person_ids[..3],
+    );
+    fx.service.sync_transaction(transaction).await.unwrap();
+    let expense_id = fx.linked_expense_id(transaction).expect("linked");
+
+    put_splits(
+        &fx,
+        transaction,
+        json!([{ "person_id": fx.person_ids[0], "amount": "45.00" }]),
+    )
+    .await
+    .unwrap();
+    fx.service.sync_on_update(transaction).await.unwrap();
+
+    assert!(fx.stub.deleted_expense_ids().is_empty());
+    assert_eq!(fx.stub.updated_expense_ids(), vec![expense_id.clone()]);
+    assert!(released_records(&fx, transaction).is_empty());
+    assert_eq!(fx.linked_expense_id(transaction), Some(expense_id));
+}
+
+/// A failed delete leaves MOC correct (splits gone) and the divergence visible: a
+/// failed record with the reason, which a retry turns into the DELETE again.
+#[tokio::test]
+async fn test_failed_unsplit_delete_is_recorded_and_retry_deletes() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let transaction = fx.add_group_transaction("Groceries", "-64.20", "2026-12-01T12:00:00Z");
+    fx.service.sync_transaction(transaction).await.unwrap();
+    let expense_id = fx.linked_expense_id(transaction).expect("linked");
+
+    fx.stub.fail_deletes(Some("provider is down"));
+    put_splits(&fx, transaction, json!([])).await.unwrap();
+    let error = fx
+        .service
+        .sync_on_update(transaction)
+        .await
+        .expect_err("A failed release must be reported")
+        .to_string();
+    assert!(error.contains("provider is down"), "{}", error);
+
+    assert!(
+        stored_splits(&fx.pool, transaction).is_empty(),
+        "MOC stays correct"
+    );
+    let released = released_records(&fx, transaction);
+    assert_eq!(released.len(), 1);
+    assert_eq!(released[0].sync_status, "failed");
+    assert_eq!(
+        released[0].external_expense_id.as_deref(),
+        Some(expense_id.as_str())
+    );
+    assert!(
+        released[0]
+            .last_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("provider is down"),
+        "the reason must be stored: {:?}",
+        released[0].last_error
+    );
+
+    fx.stub.fail_deletes(None);
+    let retried = fx
+        .service
+        .retry_failed_sync(released[0].id)
+        .await
+        .expect("retry must delete the expense");
+    assert_eq!(retried.sync_status, "deleted");
+    assert_eq!(retried.last_error, None);
+    assert_eq!(
+        fx.stub.deleted_expense_ids().last(),
+        Some(&expense_id),
+        "the retry must be the DELETE"
+    );
+    assert!(fx.stub.updated_expense_ids().is_empty());
+    assert_eq!(fx.stub.created_count(), 1, "and never a push");
+}
+
+/// A refused edit rolls the release back with everything else and never reaches the
+/// provider.
+#[tokio::test]
+async fn test_a_refused_unsplit_never_reaches_the_provider() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let transaction = fx.add_transaction_with_group(
+        "Two expenses",
+        "-50.00",
+        "2026-12-01T12:00:00Z",
+        None,
+        &fx.person_ids[..2],
+    );
+    // Two rows pointing at two different expenses on one provider: emptying the splits
+    // is refused inside the edit, because it cannot say which expense survives.
+    fx.link_split_to_expense(fx.person_ids[0], transaction, "7000001");
+    fx.link_split_to_expense(fx.person_ids[1], transaction, "7000002");
+
+    let error = put_splits(&fx, transaction, json!([]))
+        .await
+        .expect_err("must be refused");
+    assert!(error.contains("more than one expense"), "{}", error);
+
+    assert_eq!(stored_splits(&fx.pool, transaction).len(), 2);
+    assert_eq!(sync_records(&fx, transaction).len(), 2);
+    assert!(released_records(&fx, transaction).is_empty());
+    fx.service.release_expenses(transaction).await.unwrap();
+    assert!(fx.stub.deleted_expense_ids().is_empty());
+}
+
+/// An expense linked to a split again before its delete is retried is in use, so the
+/// retry must not delete it.
+#[tokio::test]
+async fn test_a_released_expense_that_is_linked_again_is_never_deleted() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let transaction = fx.add_transaction_with_group(
+        "Relinked",
+        "-20.00",
+        "2026-12-01T12:00:00Z",
+        None,
+        &fx.person_ids[..1],
+    );
+    fx.service.sync_transaction(transaction).await.unwrap();
+    let expense_id = fx.linked_expense_id(transaction).expect("linked");
+
+    fx.stub.fail_deletes(Some("provider is down"));
+    put_splits(&fx, transaction, json!([])).await.unwrap();
+    let _ = fx.service.sync_on_update(transaction).await;
+    let released = released_records(&fx, transaction);
+    assert_eq!(released[0].sync_status, "failed");
+    let attempts = fx.stub.deleted_expense_ids().len();
+
+    // Split again and linked to the same expense.
+    put_splits(
+        &fx,
+        transaction,
+        json!([{ "person_id": fx.person_ids[0], "amount": "10.00" }]),
+    )
+    .await
+    .unwrap();
+    fx.link_split_to_expense(fx.person_ids[0], transaction, &expense_id);
+
+    fx.stub.fail_deletes(None);
+    let _ = fx.service.retry_failed_sync(released[0].id).await;
+    assert_eq!(
+        fx.stub.deleted_expense_ids().len(),
+        attempts,
+        "an expense a split links again must never be deleted"
+    );
+    assert!(released_records(&fx, transaction).is_empty());
 }

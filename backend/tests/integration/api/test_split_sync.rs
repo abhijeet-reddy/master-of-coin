@@ -218,7 +218,7 @@ async fn test_get_sync_status_with_synced_record() {
 
     let statuses: Vec<SplitSyncStatusResponse> = extract_json(resp);
     assert_eq!(statuses.len(), 1);
-    assert_eq!(statuses[0].transaction_split_id, split_id);
+    assert_eq!(statuses[0].transaction_split_id, Some(split_id));
     assert_eq!(statuses[0].split_provider_id, provider.id);
     assert_eq!(
         statuses[0].sync_status,

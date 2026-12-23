@@ -4,7 +4,7 @@ import { Badge, ControlSize, IconButton, Menu, MenuItem, MenuSeparator, Tone } f
 import { providerLabel } from '@/features/people/lib/splitLink';
 import { useSplitGroupDialogs } from '../hooks/splitGroupDialogs';
 import { useUnmapSplitGroup } from '../hooks/useSplitGroupMutations';
-import { memberSummary, unmappedMembers } from '../lib/splitGroupModel';
+import { memberSummary, unmappedMembers, waysLabel } from '../lib/splitGroupModel';
 import styles from './SplitGroups.module.css';
 
 /** One group: who is in it, how many ways it splits, and where it files. */
@@ -20,7 +20,7 @@ export function SplitGroupRow({ group }: { group: SplitGroup }) {
           {group.name}
         </span>
         <span className={styles.meta}>
-          {memberSummary(group)} &middot; splits {group.split_ways} ways
+          {memberSummary(group)} &middot; splits {waysLabel(group.split_ways)}
           {group.transaction_count > 0
             ? ` · ${group.transaction_count} transaction${group.transaction_count === 1 ? '' : 's'}`
             : ''}

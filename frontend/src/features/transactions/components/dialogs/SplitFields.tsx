@@ -243,12 +243,21 @@ export function SplitFields({ currency }: { currency: string }) {
 
           ⇒ `mine` is `total - others`, computed from the rows themselves, which is also
           exactly what the backend computes at push time (`payer_owed = abs_amount -
-          total_split`). So this now agrees with the totals row AND with the provider. */}
+          total_split`). So this now agrees with the totals row AND with the provider.
+
+          ⛔ THIS LINE DESCRIBES THE ROWS, NOT THE GROUP (#123). With a memberless group it
+          read "Split 3 ways with Empty group" directly under "Empty group has no members
+          yet, so there is nobody to split with": the rows were left as they were, so they
+          are not a split WITH that group. ⇒ For a memberless group it counts the rows and
+          leaves the "no members" fact to the warning above. */}
       {splitGroupId && fields.length > 0 ? (
         <p className={styles.hint}>
-          Split {ways(fields.length + 1)} with {pickedGroup?.name ?? 'the group'}. Your share is{' '}
-          <Money amount={mine} currency={currency} sign={SignDisplay.Never} />. Edit any row to
-          change it.
+          Split {ways(fields.length + 1)}
+          {pickedGroup && (pickedGroup.members?.length ?? 0) === 0
+            ? ', including you'
+            : ` with ${pickedGroup?.name ?? 'the group'}`}
+          . Your share is <Money amount={mine} currency={currency} sign={SignDisplay.Never} />. Edit
+          any row to change it.
         </p>
       ) : (
         <p className={styles.hint}>

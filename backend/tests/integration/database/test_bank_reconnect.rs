@@ -12,6 +12,8 @@
 //!   and keep the original link
 //! - re-importing a soft-deleted transaction moves the link
 //! - a failing sync-record write rolls back its transaction (both import paths)
+//! - restoring from trash after a re-import (#58): refused while the newer copy
+//!   is live, takes the link back once that copy is deleted too
 //!
 //! The bank is a mock `BankProvider`; some mocks reconnect or disconnect the
 //! connection from inside a provider call to reproduce a race with the user.

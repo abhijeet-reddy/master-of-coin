@@ -19,20 +19,28 @@ pub async fn create_person(
         ApiError::Internal
     })?;
 
-    tokio::task::spawn_blocking(move || {
-        diesel::insert_into(people::table)
-            .values(&new_person)
-            .get_result(&mut conn)
-            .map_err(|e| {
-                tracing::error!("Failed to create person for user {}: {}", user_id, e);
-                ApiError::from(e)
-            })
-    })
-    .await
-    .map_err(|e| {
-        tracing::error!("Task join error: {}", e);
-        ApiError::Internal
-    })?
+    tokio::task::spawn_blocking(move || create_person_conn(&mut conn, user_id, new_person))
+        .await
+        .map_err(|e| {
+            tracing::error!("Task join error: {}", e);
+            ApiError::Internal
+        })?
+}
+
+/// [`create_person`] on an existing connection, for use inside
+/// `repositories::in_transaction`.
+pub fn create_person_conn(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    new_person: NewPerson,
+) -> Result<Person, ApiError> {
+    diesel::insert_into(people::table)
+        .values(&new_person)
+        .get_result(conn)
+        .map_err(|e| {
+            tracing::error!("Failed to create person for user {}: {}", user_id, e);
+            ApiError::from(e)
+        })
 }
 
 /// Find person by ID

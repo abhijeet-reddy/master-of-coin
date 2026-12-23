@@ -29,7 +29,8 @@ use master_of_coin_backend::schema::{
     split_group_configs, split_group_members, split_groups, transaction_splits, transactions,
 };
 use master_of_coin_backend::services::split_provider::{
-    ExternalGroup, ExternalGroupMember, SplitProvider as SplitProviderImpl, StubSplitProvider,
+    ExternalExpenseDetail, ExternalGroup, ExternalGroupMember, SplitProvider as SplitProviderImpl,
+    StubSplitProvider,
 };
 use master_of_coin_backend::services::split_sync_service::SplitSyncService;
 use master_of_coin_backend::services::transaction_service::{self, equal_member_shares};
@@ -5431,4 +5432,129 @@ async fn test_list_split_groups_query_count_is_constant() {
         "expected a handful of batched queries, got {}",
         small_queries
     );
+}
+
+// ============================================================================
+// Importing a provider expense is all-or-nothing (#116)
+// ============================================================================
+
+fn external_expense(id: &str, users: serde_json::Value) -> ExternalExpenseDetail {
+    serde_json::from_value(json!({
+        "external_expense_id": id,
+        "description": "Imported dinner",
+        "cost": "30.00",
+        "currency_code": "EUR",
+        "date": "2026-12-01T12:00:00Z",
+        "users": users,
+    }))
+    .unwrap()
+}
+
+/// Transactions an import of `expense_id` created (their notes name the expense).
+fn imported_transactions(fx: &GroupFixture, expense_id: &str) -> i64 {
+    let mut conn = fx.pool.get().unwrap();
+    transactions::table
+        .filter(transactions::user_id.eq(fx.user_id))
+        .filter(transactions::notes.like(format!("%{}%", expense_id)))
+        .count()
+        .get_result(&mut conn)
+        .unwrap()
+}
+
+fn people_named(fx: &GroupFixture, name: &str) -> i64 {
+    let mut conn = fx.pool.get().unwrap();
+    master_of_coin_backend::schema::people::table
+        .filter(master_of_coin_backend::schema::people::user_id.eq(fx.user_id))
+        .filter(master_of_coin_backend::schema::people::name.eq(name))
+        .count()
+        .get_result(&mut conn)
+        .unwrap()
+}
+
+/// Make the sync-record write for `expense_id` fail, the last write of an import.
+fn fail_link_of(fx: &GroupFixture, expense_id: &str) -> InjectedWriteFailure {
+    InjectedWriteFailure::new(
+        &fx.pool,
+        "INSERT",
+        "split_sync_records",
+        &format!("NEW.external_expense_id = '{}'", expense_id),
+    )
+}
+
+async fn assert_import_is_all_or_nothing(
+    fx: &GroupFixture,
+    expense: &ExternalExpenseDetail,
+    new_person: &str,
+) {
+    let expense_id = expense.external_expense_id.clone();
+    let result = {
+        let _fail = fail_link_of(fx, &expense_id);
+        fx.service
+            .sync_external_expense(fx.user_id, expense, fx.provider_id)
+            .await
+    };
+    assert!(
+        result.is_err(),
+        "a failed link must fail the import, not be logged and dropped: {:?}",
+        result
+    );
+    assert_eq!(
+        imported_transactions(fx, &expense_id),
+        0,
+        "no unlinked transaction may be left behind (the next import would duplicate it)"
+    );
+    assert_eq!(
+        people_named(fx, new_person),
+        0,
+        "the auto-created person rolls back with the import"
+    );
+
+    // Nothing half-done blocks the retry, and the retry links, so a third import
+    // is recognised as already linked instead of creating a duplicate.
+    let first = fx
+        .service
+        .sync_external_expense(fx.user_id, expense, fx.provider_id)
+        .await
+        .expect("the retried import succeeds");
+    assert_eq!(first["status"], "imported", "{}", first);
+    let again = fx
+        .service
+        .sync_external_expense(fx.user_id, expense, fx.provider_id)
+        .await
+        .unwrap();
+    assert_eq!(again["status"], "already_linked", "{}", again);
+    assert_eq!(imported_transactions(fx, &expense_id), 1);
+    assert_eq!(people_named(fx, new_person), 1);
+}
+
+#[tokio::test]
+async fn test_import_paid_by_someone_else_is_all_or_nothing() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let expense_id = format!("imp116d{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let expense = external_expense(
+        &expense_id,
+        json!([
+            {"external_user_id": "900001", "first_name": "Group", "last_name": "Payer",
+             "paid_share": "0.00", "owed_share": "15.00"},
+            {"external_user_id": "990116", "first_name": "Newly", "last_name": "Paying",
+             "paid_share": "30.00", "owed_share": "15.00"},
+        ]),
+    );
+    assert_import_is_all_or_nothing(&fx, &expense, "Newly Paying").await;
+}
+
+#[tokio::test]
+async fn test_import_paid_by_me_is_all_or_nothing() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let expense_id = format!("imp116m{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let expense = external_expense(
+        &expense_id,
+        json!([
+            {"external_user_id": "900001", "first_name": "Group", "last_name": "Payer",
+             "paid_share": "30.00", "owed_share": "10.00"},
+            {"external_user_id": "990117", "first_name": "Newly", "last_name": "Owing",
+             "paid_share": "0.00", "owed_share": "20.00"},
+        ]),
+    );
+    assert_import_is_all_or_nothing(&fx, &expense, "Newly Owing").await;
 }

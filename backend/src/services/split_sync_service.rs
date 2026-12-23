@@ -2793,15 +2793,8 @@ impl SplitSyncService {
                     .unwrap_or("Unknown");
                 let payer_last_name = payer_user.map(|u| u.last_name.as_str()).unwrap_or("");
 
-                let payer_person_id = self
-                    .find_or_create_person_by_external_id(
-                        user_id,
-                        &payer_ext_id,
-                        payer_first_name,
-                        payer_last_name,
-                        provider_id,
-                    )
-                    .await?;
+                let payer_first_name = payer_first_name.to_string();
+                let payer_last_name = payer_last_name.to_string();
 
                 // Find the current user's owed share from the expense
                 let user_owed_share = external_expense
@@ -2811,24 +2804,45 @@ impl SplitSyncService {
                     .and_then(|u| u.owed_share.parse::<BigDecimal>().ok())
                     .unwrap_or_else(|| BigDecimal::from(0));
 
-                if user_owed_share == BigDecimal::from(0) {
+                // The payer's person, the debt transaction, its metadata, split and
+                // sync record are written in ONE DB transaction (#116). A failed
+                // sync-record write used to be logged and dropped, leaving an unlinked
+                // transaction that the next import duplicated.
+                let expense = external_expense.clone();
+                let payer = payer_ext_id.clone();
+                let owed = user_owed_share.clone();
+                let imported =
+                    repositories::in_transaction(&self.pool, "import_external_debt", move |conn| {
+                        let payer_person_id = Self::find_or_create_person_by_external_id(
+                            conn,
+                            user_id,
+                            &payer,
+                            &payer_first_name,
+                            &payer_last_name,
+                            provider_id,
+                        )?;
+                        if owed == BigDecimal::from(0) {
+                            return Ok(None);
+                        }
+                        Self::create_debt_from_external_expense(
+                            conn,
+                            user_id,
+                            &expense,
+                            &payer,
+                            payer_person_id,
+                            &owed,
+                            provider_id,
+                        )
+                        .map(Some)
+                    })
+                    .await?;
+
+                let Some(transaction_id) = imported else {
                     return Ok(serde_json::json!({
                         "status": "not_applicable",
                         "message": "Current user has no share in this expense",
                     }));
-                }
-
-                // Create the debt transaction
-                let transaction_id = self
-                    .create_debt_from_external_expense(
-                        user_id,
-                        external_expense,
-                        &payer_ext_id,
-                        payer_person_id,
-                        &user_owed_share,
-                        provider_id,
-                    )
-                    .await?;
+                };
 
                 Ok(serde_json::json!({
                     "status": "imported",
@@ -2923,9 +2937,11 @@ impl SplitSyncService {
     ///
     /// # Returns
     ///
-    /// The person_id (existing or newly created).
-    async fn find_or_create_person_by_external_id(
-        &self,
+    /// The person_id (existing or newly created). Runs on the caller's connection so
+    /// the person and its mapping are created together with the import that needs
+    /// them, all or nothing (#116).
+    fn find_or_create_person_by_external_id(
+        conn: &mut diesel::PgConnection,
         user_id: Uuid,
         external_user_id: &str,
         first_name: &str,
@@ -2933,11 +2949,12 @@ impl SplitSyncService {
         provider_id: Uuid,
     ) -> ApiResult<Uuid> {
         // Try to find an existing person mapped to this external user
-        if let Some(person_id) = self
-            .find_person_by_external_id(external_user_id, provider_id)
-            .await?
-        {
-            return Ok(person_id);
+        if let Some(config) = repositories::person_split_config::find_by_external_user_id_conn(
+            conn,
+            external_user_id,
+            provider_id,
+        )? {
+            return Ok(config.person_id);
         }
 
         // Not found — auto-create a Person and PersonSplitConfig
@@ -2966,7 +2983,7 @@ impl SplitSyncService {
             )),
         };
 
-        let person = repositories::person::create_person(&self.pool, user_id, new_person).await?;
+        let person = repositories::person::create_person_conn(conn, user_id, new_person)?;
 
         // Link the new person to the external user via PersonSplitConfig
         let new_config = NewPersonSplitConfig {
@@ -2975,7 +2992,7 @@ impl SplitSyncService {
             external_user_id: external_user_id.to_string(),
         };
 
-        repositories::person_split_config::upsert_config(&self.pool, new_config).await?;
+        repositories::person_split_config::upsert_config_conn(conn, new_config)?;
 
         tracing::info!(
             "Created person {} with split config for external user {}",
@@ -2997,9 +3014,10 @@ impl SplitSyncService {
     ///
     /// # Returns
     ///
-    /// The ID of the created transaction.
-    async fn create_debt_from_external_expense(
-        &self,
+    /// The ID of the created transaction. Runs on the caller's connection: every row,
+    /// the sync record included, is written in the caller's DB transaction (#116).
+    fn create_debt_from_external_expense(
+        conn: &mut diesel::PgConnection,
         user_id: Uuid,
         expense: &ExternalExpenseDetail,
         payer_external_id: &str,
@@ -3017,8 +3035,7 @@ impl SplitSyncService {
 
         // Get or create DEBT account for this currency
         let debt_account =
-            repositories::account::get_or_create_debt_account(&self.pool, user_id, currency)
-                .await?;
+            repositories::account::get_or_create_debt_account_conn(conn, user_id, currency)?;
 
         // Parse the expense date
         let expense_date = chrono::DateTime::parse_from_rfc3339(&expense.date)
@@ -3049,8 +3066,7 @@ impl SplitSyncService {
         };
 
         let transaction =
-            repositories::transaction::create_transaction(&self.pool, user_id, new_transaction)
-                .await?;
+            repositories::transaction::create_transaction_conn(conn, new_transaction)?;
 
         tracing::info!(
             "Created debt transaction {} from Splitwise expense {} for user {} (payer: {})",
@@ -3087,7 +3103,7 @@ impl SplitSyncService {
             total_cost,
             expense_participants: Some(serde_json::Value::Array(participants_json)),
         };
-        repositories::debt_transaction_metadata::create_metadata(&self.pool, new_metadata).await?;
+        repositories::debt_transaction_metadata::create_metadata_conn(conn, new_metadata)?;
 
         // Create split for debt tracking (negative = I owe them)
         let new_split = NewTransactionSplit {
@@ -3096,18 +3112,11 @@ impl SplitSyncService {
             amount: amount.clone(),
             sync_skipped: false,
         };
-        let split =
-            repositories::transaction::create_split(&self.pool, transaction.id, new_split).await?;
+        let split = repositories::transaction::create_split_conn(conn, new_split)?;
 
-        // Create sync record linking the split to the external expense
-        self.upsert_sync_record(
-            split.id,
-            provider_id,
-            Some(expense.external_expense_id.clone()),
-            SyncStatus::Synced,
-            None,
-            0,
-        );
+        // Create sync record linking the split to the external expense. A failure
+        // rolls the whole import back instead of leaving an unlinked transaction.
+        Self::link_imported_split(conn, split.id, provider_id, &expense.external_expense_id)?;
 
         Ok(transaction.id)
     }
@@ -3184,72 +3193,101 @@ impl SplitSyncService {
             split_group_id: None,
         };
 
-        let transaction =
-            repositories::transaction::create_transaction(&self.pool, user_id, new_transaction)
-                .await?;
+        // The transaction, any auto-created people, the splits and their sync records
+        // are written in ONE DB transaction (#116). A failed sync-record write used to
+        // be logged and dropped, leaving an unlinked transaction (and people) behind.
+        let expense = expense.clone();
+        let current_user_external_id = current_user_external_id.to_string();
+        repositories::in_transaction(
+            &self.pool,
+            "import_external_expense",
+            move |conn| -> ApiResult<Uuid> {
+                let transaction =
+                    repositories::transaction::create_transaction_conn(conn, new_transaction)?;
 
-        tracing::info!(
-            "Created regular transaction {} from Splitwise expense {} for user {} (paid by user)",
-            transaction.id,
-            expense.external_expense_id,
-            user_id,
-        );
-
-        // Create splits for each participant (excluding the current user)
-        // and link each split via a sync record
-        for user in &expense.users {
-            // Skip the current user (the payer) — they don't get a split
-            if user.external_user_id == *current_user_external_id {
-                continue;
-            }
-
-            let owed_share = user
-                .owed_share
-                .parse::<BigDecimal>()
-                .unwrap_or_else(|_| BigDecimal::from(0));
-
-            // Skip participants with zero owed share
-            if owed_share == BigDecimal::from(0) {
-                continue;
-            }
-
-            // Find or auto-create the local person mapped to this external user
-            let person_id = self
-                .find_or_create_person_by_external_id(
+                tracing::info!(
+                    "Created regular transaction {} from Splitwise expense {} for user {} (paid by user)",
+                    transaction.id,
+                    expense.external_expense_id,
                     user_id,
-                    &user.external_user_id,
-                    &user.first_name,
-                    &user.last_name,
-                    provider_id,
-                )
-                .await?;
+                );
 
-            // Split amount is negative (matches the expense sign convention)
-            let split_amount = -owed_share.abs();
+                // Create splits for each participant (excluding the current user)
+                // and link each split via a sync record
+                for user in &expense.users {
+                    // Skip the current user (the payer) — they don't get a split
+                    if user.external_user_id == current_user_external_id {
+                        continue;
+                    }
 
-            let new_split = NewTransactionSplit {
-                transaction_id: transaction.id,
-                person_id,
-                amount: split_amount,
-                sync_skipped: false,
-            };
+                    let owed_share = user
+                        .owed_share
+                        .parse::<BigDecimal>()
+                        .unwrap_or_else(|_| BigDecimal::from(0));
 
-            let split =
-                repositories::transaction::create_split(&self.pool, transaction.id, new_split)
-                    .await?;
+                    // Skip participants with zero owed share
+                    if owed_share == BigDecimal::from(0) {
+                        continue;
+                    }
 
-            // Create sync record linking this split to the external expense
-            self.upsert_sync_record(
-                split.id,
-                provider_id,
-                Some(expense.external_expense_id.clone()),
-                SyncStatus::Synced,
-                None,
-                0,
-            );
-        }
+                    // Find or auto-create the local person mapped to this external user
+                    let person_id = Self::find_or_create_person_by_external_id(
+                        conn,
+                        user_id,
+                        &user.external_user_id,
+                        &user.first_name,
+                        &user.last_name,
+                        provider_id,
+                    )?;
 
-        Ok(transaction.id)
+                    // Split amount is negative (matches the expense sign convention)
+                    let split_amount = -owed_share.abs();
+
+                    let new_split = NewTransactionSplit {
+                        transaction_id: transaction.id,
+                        person_id,
+                        amount: split_amount,
+                        sync_skipped: false,
+                    };
+
+                    let split = repositories::transaction::create_split_conn(conn, new_split)?;
+
+                    // Create sync record linking this split to the external expense
+                    Self::link_imported_split(
+                        conn,
+                        split.id,
+                        provider_id,
+                        &expense.external_expense_id,
+                    )?;
+                }
+
+                Ok(transaction.id)
+            },
+        )
+        .await
+    }
+
+    /// Record that an imported split IS the external expense (status synced), on the
+    /// import's own connection, so a failure rolls the import back (#116).
+    fn link_imported_split(
+        conn: &mut diesel::PgConnection,
+        split_id: Uuid,
+        provider_id: Uuid,
+        external_expense_id: &str,
+    ) -> ApiResult<()> {
+        SplitSyncRecordRepository::upsert_for_split_and_provider_conn(
+            conn,
+            NewSplitSyncRecord {
+                transaction_split_id: split_id,
+                split_provider_id: provider_id,
+                external_expense_id: Some(external_expense_id.to_string()),
+                sync_status: SyncStatus::Synced.as_str().to_string(),
+                last_sync_at: Some(Utc::now()),
+                last_error: None,
+                retry_count: 0,
+            },
+        )?;
+        Ok(())
     }
 
     /// Check if an external expense was paid by someone other than the current user.

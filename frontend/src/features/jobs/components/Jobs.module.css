@@ -327,6 +327,11 @@
   margin-top: 1px;
   color: var(--crit);
 }
+.errorAction {
+  display: flex;
+  justify-content: flex-start;
+  padding: 10px 14px 12px 40px;
+}
 .raw summary {
   cursor: pointer;
   padding: 10px 14px;

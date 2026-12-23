@@ -213,6 +213,22 @@ export const RECONNECT_STATUS: Record<ReconnectReason, string> = {
   [ReconnectReason.Expired]: 'Connection expired',
 };
 
+/**
+ * Accounts whose bank asked the user to confirm access again (consent expired,
+ * not a disconnect the user chose). Syncing, scheduled syncs included, is
+ * paused for them until they reconnect. Archived accounts never sync, so they
+ * are left out.
+ */
+export function accountsNeedingReauth<A extends Pick<Account, 'id' | 'archived_at'>>(
+  banks: readonly Pick<BankProvider, 'account_id' | 'is_active' | 'disconnected_at'>[],
+  accounts: readonly A[]
+): A[] {
+  const expired = new Set(
+    banks.filter((b) => !b.is_active && !b.disconnected_at).map((b) => b.account_id)
+  );
+  return accounts.filter((a) => expired.has(a.id) && !isArchived(a));
+}
+
 export const PROVIDER_NAMES = { bank: 'TrueLayer', investment: 'Trading 212' } as const;
 
 /**

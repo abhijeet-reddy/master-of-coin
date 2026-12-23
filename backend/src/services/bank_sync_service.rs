@@ -34,25 +34,67 @@ const MAX_RETRIES: u32 = 3;
 /// Default lookback period for transaction fetching (days)
 const DEFAULT_LOOKBACK_DAYS: i64 = 30;
 
+/// Overlap (days) before the last sync when catching up after a reconnect, so
+/// transactions the bank booked late are fetched too. Rows already imported
+/// are flagged as such in the report.
+const BACKFILL_OVERLAP_DAYS: i64 = 3;
+
 // ─── OAuth & Connection ──────────────────────────────────────────────
 
 /// Generate a TrueLayer OAuth authorization URL.
 ///
 /// Creates the provider, generates a signed state embedding user_id + account_id,
-/// and returns the auth URL + state.
-pub fn generate_auth_url(user_id: Uuid, account_id: Uuid) -> ApiResult<(String, String)> {
+/// and returns the auth URL + state. See [`auth_url_for`].
+pub async fn generate_auth_url(
+    pool: &DbPool,
+    user_id: Uuid,
+    account_id: Uuid,
+) -> ApiResult<(String, String)> {
     let provider = TrueLayerProvider::from_env()
         .map_err(|e| ApiError::Configuration(format!("TrueLayer not configured: {}", e)))?;
-
-    let state_str = crate::utils::create_bank_oauth_state(user_id, account_id).map_err(|e| {
-        ApiError::InternalWithMessage(format!("Failed to create OAuth state: {}", e))
-    })?;
 
     let redirect_uri = std::env::var("TRUELAYER_REDIRECT_URI")
         .map_err(|_| ApiError::Configuration("TRUELAYER_REDIRECT_URI not set".to_string()))?;
 
+    auth_url_for(pool, &provider, user_id, account_id, &redirect_uri).await
+}
+
+/// Build the link the user follows to connect (or reconnect) an account's bank.
+///
+/// When the account's connection has expired and still holds a refresh token,
+/// the provider's reauth link is tried first: it goes straight to the bank and
+/// keeps the connection's bank accounts. If the provider refuses (non-UK bank,
+/// or past the reauth window) this falls back to the first-time connect flow.
+pub async fn auth_url_for(
+    pool: &DbPool,
+    provider: &dyn BankProvider,
+    user_id: Uuid,
+    account_id: Uuid,
+    redirect_uri: &str,
+) -> ApiResult<(String, String)> {
+    let state_str = crate::utils::create_bank_oauth_state(user_id, account_id).map_err(|e| {
+        ApiError::InternalWithMessage(format!("Failed to create OAuth state: {}", e))
+    })?;
+
+    let expired = repositories::bank_provider::find_by_account_id(pool, account_id)
+        .await?
+        .filter(|r| r.user_id == user_id && needs_reauth(r));
+    if let Some(refresh_token) = expired.as_ref().and_then(decrypt_refresh_token) {
+        match provider
+            .generate_reauth_url(&refresh_token, &state_str, redirect_uri)
+            .await
+        {
+            Ok(url) => return Ok((url, state_str)),
+            Err(e) => tracing::info!(
+                "Reauth link not available for account {}, using the connect flow: {}",
+                account_id,
+                e
+            ),
+        }
+    }
+
     let auth_url = provider
-        .generate_auth_url(&state_str, &redirect_uri)
+        .generate_auth_url(&state_str, redirect_uri)
         .map_err(|e| {
             ApiError::InternalWithMessage(format!("Failed to generate auth URL: {}", e))
         })?;
@@ -60,25 +102,54 @@ pub fn generate_auth_url(user_id: Uuid, account_id: Uuid) -> ApiResult<(String, 
     Ok((auth_url, state_str))
 }
 
+/// A connection whose consent expired (as opposed to one the user disconnected).
+pub fn needs_reauth(record: &BankProviderRecord) -> bool {
+    !record.is_active && record.disconnected_at.is_none()
+}
+
 /// Handle the OAuth callback: exchange code for tokens, encrypt, and store provider.
 ///
 /// If the account already has a connection (disconnected, expired or still
 /// active), it is reconnected in place so its id and import history are kept.
+/// Returns the catch-up sync job queued after reconnecting an expired
+/// connection, if any (see [`complete_oauth_callback`]).
 pub async fn handle_oauth_callback(
     pool: &DbPool,
     user_id: Uuid,
     account_id: Uuid,
     code: &str,
-) -> ApiResult<()> {
-    // Create TrueLayer provider and exchange code for tokens
+) -> ApiResult<Option<Uuid>> {
     let provider = TrueLayerProvider::from_env()
         .map_err(|e| ApiError::Configuration(format!("TrueLayer not configured: {}", e)))?;
 
     let redirect_uri = std::env::var("TRUELAYER_REDIRECT_URI")
         .map_err(|_| ApiError::Configuration("TRUELAYER_REDIRECT_URI not set".to_string()))?;
 
+    complete_oauth_callback(pool, &provider, user_id, account_id, code, &redirect_uri).await
+}
+
+/// Exchange the callback's code and store the connection.
+///
+/// When this reconnects an expired connection, the previously linked bank
+/// account is linked again if the bank still returns it (a reauth keeps the
+/// same account ids), and a catch-up sync from shortly before the last sync is
+/// queued. Its job id is returned. Otherwise (first connect, reconnect after a
+/// disconnect, or the account is gone) the user picks the bank account as
+/// before, and `None` is returned.
+pub async fn complete_oauth_callback(
+    pool: &DbPool,
+    provider: &dyn BankProvider,
+    user_id: Uuid,
+    account_id: Uuid,
+    code: &str,
+    redirect_uri: &str,
+) -> ApiResult<Option<Uuid>> {
+    let previous = repositories::bank_provider::find_by_account_id(pool, account_id)
+        .await?
+        .filter(|r| r.user_id == user_id);
+
     let tokens = provider
-        .exchange_code(code, &redirect_uri)
+        .exchange_code(code, redirect_uri)
         .await
         .map_err(|e| {
             tracing::error!("TrueLayer token exchange failed: {}", e);
@@ -97,14 +168,68 @@ pub async fn handle_oauth_callback(
         ApiError::InternalWithMessage("Failed to encrypt credentials".to_string())
     })?;
 
-    store_connection(
+    let record = store_connection(
         pool,
         user_id,
         account_id,
         serde_json::Value::String(encrypted),
     )
     .await?;
-    Ok(())
+
+    let Some(previous) = previous.filter(needs_reauth) else {
+        return Ok(None);
+    };
+    let Some(external_id) = previous.external_account_id.clone() else {
+        return Ok(None);
+    };
+    match provider.fetch_accounts(&tokens.access_token).await {
+        Ok(accounts) if accounts.iter().any(|a| a.account_id == external_id) => {}
+        Ok(_) => {
+            tracing::info!(
+                "Bank account {} is not in the reconnected bank's list; the user picks it again",
+                external_id
+            );
+            return Ok(None);
+        }
+        Err(e) => {
+            tracing::warn!(
+                "Could not list bank accounts after reconnecting {}: {}. The user picks it again.",
+                record.id,
+                e
+            );
+            return Ok(None);
+        }
+    }
+    repositories::bank_provider::update_external_account_id(pool, record.id, &external_id).await?;
+
+    let account = repositories::account::find_by_id(pool, account_id).await?;
+    if crate::services::account_service::ensure_not_archived(&account).is_err() {
+        return Ok(None);
+    }
+
+    let input = serde_json::json!({
+        "bank_provider_id": record.id.to_string(),
+        "from_date": previous
+            .last_sync_at
+            .map(|t| (t - Duration::days(BACKFILL_OVERLAP_DAYS)).to_rfc3339()),
+        "to_date": serde_json::Value::Null,
+    });
+    let job = repositories::background_job::BackgroundJobRepository::create_job(
+        pool,
+        crate::models::background_job::NewBackgroundJob {
+            user_id,
+            job_type: crate::types::JobType::BankSync,
+            status: crate::types::JobStatus::Pending,
+            previous_job_id: None,
+            input: Some(input),
+        },
+    )?;
+    tracing::info!(
+        "Bank provider {} reauthorised; catch-up sync job {} queued",
+        record.id,
+        job.id
+    );
+    Ok(Some(job.id))
 }
 
 /// Store new OAuth credentials for an account's bank connection.
@@ -173,12 +298,21 @@ pub async fn fetch_balance(
     let provider = TrueLayerProvider::from_env()
         .map_err(|e| ApiError::Configuration(format!("TrueLayer not configured: {}", e)))?;
 
-    let (access_token, _) = get_valid_access_token(pool, record, &provider).await?;
+    let (access_token, current) = get_valid_access_token(pool, record, &provider).await?;
 
-    let balance = provider
+    let balance = match provider
         .fetch_balance(&access_token, external_account_id)
         .await
-        .map_err(|e| ApiError::InternalWithMessage(format!("Failed to fetch balance: {}", e)))?;
+    {
+        Ok(b) => b,
+        Err(e) if e.is_reauth_required() => return Err(mark_reauth_required(pool, &current).await),
+        Err(e) => {
+            return Err(ApiError::InternalWithMessage(format!(
+                "Failed to fetch balance: {}",
+                e
+            )));
+        }
+    };
 
     Ok(Json(BankBalanceResponse {
         current: format!("{:.2}", balance.current),
@@ -335,13 +469,19 @@ pub async fn sync_bank_transactions(
         external_account_id
     );
 
-    let bank_transactions = retry_with_backoff(|| async {
+    let bank_transactions = match retry_with_backoff(|| async {
         provider
             .fetch_transactions(&access_token, external_account_id, from, to)
             .await
     })
     .await
-    .map_err(fetch_transactions_error)?;
+    {
+        Ok(txns) => txns,
+        Err(e) if e.is_reauth_required() => {
+            return Err(mark_reauth_required(pool, &current_record).await);
+        }
+        Err(e) => return Err(fetch_transactions_error(e)),
+    };
 
     tracing::info!("Fetched {} transactions", bank_transactions.len());
 
@@ -596,6 +736,20 @@ fn decrypt_access_token(record: &BankProviderRecord) -> ApiResult<String> {
         })
 }
 
+/// The refresh token stored on a connection, if any (expired connections keep
+/// theirs; disconnected ones have their credentials wiped).
+fn decrypt_refresh_token(record: &BankProviderRecord) -> Option<String> {
+    let encrypted = record.credentials.as_str()?;
+    let creds = encryption::decrypt_credentials(encrypted)
+        .map_err(|e| tracing::warn!("Failed to decrypt bank provider credentials: {}", e))
+        .ok()?;
+    creds
+        .get("refresh_token")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+}
+
 /// Get a valid access token, refreshing if expired.
 async fn get_valid_access_token(
     pool: &DbPool,
@@ -666,20 +820,13 @@ async fn get_valid_access_token(
 
                     return Ok((new_tokens.access_token, updated));
                 }
-                Err(BankProviderError::TokenExpired) => {
+                Err(BankProviderError::TokenExpired | BankProviderError::ReauthRequired) => {
                     tracing::warn!("Refresh token expired, deactivating bank provider");
-                    if !repositories::bank_provider::deactivate(
-                        pool,
-                        record.id,
-                        record.credentials_version,
-                    )
-                    .await?
-                    {
-                        return Err(connection_changed_error());
-                    }
-                    return Err(ApiError::BadRequest(
-                        "Bank consent has expired. Please reconnect your bank account.".to_string(),
-                    ));
+                    return Err(mark_reauth_required(pool, record).await);
+                }
+                Err(e @ BankProviderError::ProviderUnavailable) => {
+                    tracing::warn!("Failed to refresh token: {}", e);
+                    return Err(ApiError::BadRequest(e.to_string()));
                 }
                 Err(e) => {
                     tracing::error!("Failed to refresh token: {}", e);
@@ -691,27 +838,45 @@ async fn get_valid_access_token(
             }
         } else {
             tracing::warn!("Token expired but no refresh token available");
-            if !repositories::bank_provider::deactivate(pool, record.id, record.credentials_version)
-                .await?
-            {
-                return Err(connection_changed_error());
-            }
-            return Err(ApiError::BadRequest(
-                "Bank consent has expired. Please reconnect your bank account.".to_string(),
-            ));
+            return Err(mark_reauth_required(pool, record).await);
         }
     }
 
     Ok((access_token, record.clone()))
 }
 
+/// The bank refused the connection's consent: mark it expired
+/// (`is_active = false`, `disconnected_at` stays NULL) so the app offers a
+/// reconnect and scheduled syncs pause, and return the plain job error.
+///
+/// Only writes if the connection is unchanged since `record` was read; a
+/// reconnect during the sync keeps its new tokens (connection-changed error).
+async fn mark_reauth_required(pool: &DbPool, record: &BankProviderRecord) -> ApiError {
+    match repositories::bank_provider::deactivate(pool, record.id, record.credentials_version).await
+    {
+        Ok(true) => reauth_required_error(),
+        Ok(false) => connection_changed_error(),
+        Err(e) => e,
+    }
+}
+
+/// The error shown when the user has to reconnect the bank.
+fn reauth_required_error() -> ApiError {
+    ApiError::BadRequest(BankProviderError::ReauthRequired.to_string())
+}
+
 /// Map a failed transaction fetch to an `ApiError`.
 ///
-/// Date-range errors (the bank refusing how far back we asked) keep their
-/// readable message so the job shows the reason; the sync fails outright and
-/// nothing is imported. The range is never shortened silently.
+/// Errors the user can read and act on (the bank refusing how far back we
+/// asked, the bank asking for access again, the bank being down for a while)
+/// keep their plain message so the job shows the reason; the sync fails
+/// outright and nothing is imported. The range is never shortened silently.
+/// Raw provider bodies are only logged on the server.
 pub fn fetch_transactions_error(e: BankProviderError) -> ApiError {
-    if e.is_date_range_error() {
+    if e.is_date_range_error()
+        || e.is_reauth_required()
+        || matches!(e, BankProviderError::ProviderUnavailable)
+    {
         ApiError::BadRequest(e.to_string())
     } else {
         ApiError::InternalWithMessage(format!("Failed to fetch transactions: {}", e))

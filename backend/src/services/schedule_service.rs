@@ -93,6 +93,33 @@ pub fn new_job_for(schedule: &Schedule, now: DateTime<Utc>) -> NewBackgroundJob 
     }
 }
 
+/// Whether a due run of this schedule should be skipped instead of queued.
+///
+/// A `BANK_SYNC` schedule is skipped while its bank connection is not active
+/// (consent expired, or disconnected): the bank would only refuse again, and
+/// only the user can fix it by reconnecting. Runs resume on their own once the
+/// connection is active again. A connection that no longer exists is not
+/// skipped here, so the job still fails visibly.
+pub async fn should_skip_run(pool: &DbPool, schedule: &Schedule) -> Result<bool, ApiError> {
+    if schedule.job_type != JobType::BankSync {
+        return Ok(false);
+    }
+    let Some(provider_id) = schedule
+        .parameters
+        .as_ref()
+        .and_then(|p| p.get("bank_provider_id"))
+        .and_then(|v| v.as_str())
+        .and_then(|s| Uuid::parse_str(s).ok())
+    else {
+        return Ok(false);
+    };
+    Ok(
+        crate::repositories::bank_provider::find_by_id(pool, provider_id)
+            .await?
+            .is_some_and(|p| p.user_id == schedule.user_id && !p.is_active),
+    )
+}
+
 /// Queue a job for the schedule now, without moving its `next_run_at`.
 /// Works for paused schedules too. 404 when missing or not the user's.
 pub fn run_now(pool: &DbPool, user_id: Uuid, schedule_id: Uuid) -> Result<BackgroundJob, ApiError> {

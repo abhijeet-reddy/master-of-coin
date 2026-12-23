@@ -198,30 +198,71 @@ impl TrueLayerProvider {
 
 /// Map a failed Data API response to a [`BankProviderError`].
 ///
-/// Date-range errors get their own variants so the user sees a readable reason
-/// instead of a raw HTTP body (see docs.truelayer.com/docs/data-api-errors):
+/// Matches on TrueLayer's `error` code, never on message text
+/// (see docs.truelayer.com/docs/data-api-errors):
 /// - `403 sca_exceeded`: history older than 90 days is only reachable for a few
 ///   minutes after the user grants consent.
 /// - `400 invalid_date_range`: the bank rejected the `from`/`to` range.
+/// - `403 access_denied`: the consent expired or was revoked (the bank's own
+///   code, e.g. `U028` "SCA Active check failed", sits inside it). Not
+///   retryable; the user has to reconnect.
+/// - `5xx` (e.g. `503 provider_error`) and `429`: transient, retried later.
+///
+/// The raw body is logged here, on the server only; the returned variants that
+/// reach the user carry readable text instead.
 pub fn classify_data_api_error(status: u16, body: &str) -> BankProviderError {
     let code = serde_json::from_str::<TrueLayerErrorResponse>(body)
         .ok()
         .and_then(|e| e.error);
 
-    match (status, code.as_deref()) {
+    let error = match (status, code.as_deref()) {
         (403, Some("sca_exceeded")) => BankProviderError::HistoryNotAvailable,
+        (403, Some("access_denied")) => BankProviderError::ReauthRequired,
         (400, Some("invalid_date_range")) => BankProviderError::InvalidDateRange,
         (401, Some(e)) if e.contains("expired") || e.contains("invalid_token") => {
             BankProviderError::TokenExpired
         }
         (401, _) => BankProviderError::AuthenticationFailed(format!("HTTP 401: {}", body)),
         (429, _) => BankProviderError::RateLimited(None),
+        (500..=599, _) => BankProviderError::ProviderUnavailable,
         _ => BankProviderError::ApiError(format!(
             "HTTP {}: {}",
             reqwest::StatusCode::from_u16(status)
                 .map(|s| s.to_string())
                 .unwrap_or_else(|_| status.to_string()),
             body
+        )),
+    };
+    if matches!(
+        error,
+        BankProviderError::ReauthRequired | BankProviderError::ProviderUnavailable
+    ) {
+        tracing::warn!("TrueLayer Data API refused: HTTP {}: {}", status, body);
+    }
+    error
+}
+
+/// Map a failed `/connect/token` refresh to a [`BankProviderError`].
+///
+/// `400 invalid_grant` means the consent behind the refresh token has lapsed
+/// (usually the 90-day limit), so the user has to reconnect. Any other
+/// 400/401 is treated as an expired token too (the connection is deactivated
+/// either way); 5xx is transient.
+pub fn classify_token_refresh_error(status: u16, body: &str) -> BankProviderError {
+    let code = serde_json::from_str::<TrueLayerErrorResponse>(body)
+        .ok()
+        .and_then(|e| e.error);
+
+    match (status, code.as_deref()) {
+        (400, Some("invalid_grant")) => {
+            tracing::warn!("TrueLayer token refresh refused: HTTP {}: {}", status, body);
+            BankProviderError::ReauthRequired
+        }
+        (400 | 401, _) => BankProviderError::TokenExpired,
+        (500..=599, _) => BankProviderError::ProviderUnavailable,
+        _ => BankProviderError::AuthenticationFailed(format!(
+            "Token refresh failed: HTTP {}: {}",
+            status, body
         )),
     }
 }
@@ -359,14 +400,7 @@ impl BankProvider for TrueLayerProvider {
             .unwrap_or_else(|_| "Failed to read response body".to_string());
 
         if !status.is_success() {
-            // If refresh fails with 400/401, the consent has likely expired
-            if status.as_u16() == 400 || status.as_u16() == 401 {
-                return Err(BankProviderError::TokenExpired);
-            }
-            return Err(BankProviderError::AuthenticationFailed(format!(
-                "Token refresh failed: HTTP {}: {}",
-                status, body
-            )));
+            return Err(classify_token_refresh_error(status.as_u16(), &body));
         }
 
         let token_resp: TrueLayerTokenResponse = serde_json::from_str(&body)
@@ -381,6 +415,58 @@ impl BankProvider for TrueLayerProvider {
             refresh_token: token_resp.refresh_token,
             expires_at,
         })
+    }
+
+    async fn generate_reauth_url(
+        &self,
+        refresh_token: &str,
+        state: &str,
+        redirect_uri: &str,
+    ) -> Result<String, BankProviderError> {
+        // POST /v1/reauthuri (UK banks only): a direct link to the bank that
+        // keeps the connection's accounts. It works before expiry and for
+        // about 90 days after; outside that TrueLayer refuses and the caller
+        // falls back to the first-time flow.
+        let url = format!("{}/v1/reauthuri", self.environment.auth_url());
+        let body = serde_json::json!({
+            "response_type": "code",
+            "refresh_token": refresh_token,
+            "redirect_uri": redirect_uri,
+            "state": state,
+        });
+
+        let response = self
+            .http_client
+            .post(&url)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| BankProviderError::NetworkError(e.to_string()))?;
+
+        let status = response.status();
+        let text = response
+            .text()
+            .await
+            .unwrap_or_else(|_| "Failed to read response body".to_string());
+
+        if !status.is_success() {
+            return Err(BankProviderError::ApiError(format!(
+                "Reauth link refused: HTTP {}: {}",
+                status, text
+            )));
+        }
+
+        #[derive(Deserialize)]
+        struct ReauthUriResponse {
+            result: Option<String>,
+        }
+        serde_json::from_str::<ReauthUriResponse>(&text)
+            .ok()
+            .and_then(|r| r.result)
+            .filter(|u| !u.is_empty())
+            .ok_or_else(|| {
+                BankProviderError::InvalidResponse(format!("No reauth link (body: {})", text))
+            })
     }
 
     async fn fetch_accounts(

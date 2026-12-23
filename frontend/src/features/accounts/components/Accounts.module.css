@@ -481,6 +481,57 @@
   color: var(--accent);
 }
 
+/* Bank asks to confirm access again: a page-level banner, warn not error
+   (nothing broke on our side, the user just has to act). */
+.reauth {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 4px 12px;
+  align-items: center;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--warn);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--warn) 7%, var(--panel));
+}
+.reauthIcon {
+  width: 16px;
+  height: 16px;
+  color: var(--warn);
+  align-self: start;
+  margin-top: 2px;
+}
+.reauthBody {
+  min-width: 0;
+}
+.reauthTitle {
+  margin: 0;
+  color: var(--ink);
+  font: 600 var(--t-body) / 1.35 var(--sans);
+}
+.reauthText {
+  margin: 2px 0 0;
+  color: var(--ink-2);
+  font: 400 var(--t-small) / 1.45 var(--sans);
+  text-wrap: pretty;
+}
+.reauthActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+@media (max-width: 640px) {
+  .reauth {
+    grid-template-columns: auto 1fr;
+  }
+  .reauthActions {
+    grid-column: 2;
+    justify-content: flex-start;
+    margin-top: 6px;
+  }
+}
+
 /* ---------- motion ---------- */
 .groupHead h2 {
   animation: global(moc-slide-l) var(--d4) var(--ease-flow) backwards;
@@ -511,6 +562,9 @@
 }
 .notice {
   animation: global(moc-drop) var(--d3) var(--ease-out) backwards;
+}
+.reauth {
+  animation: global(moc-drop) var(--d4) var(--ease-out) backwards;
 }
 .slot svg {
   transition: transform var(--d2) var(--ease-out);

@@ -578,6 +578,36 @@ async fn check_and_trigger_schedules(pool: &DbPool) {
             }
         };
 
+        // Bank syncs whose connection needs the user (consent expired or
+        // disconnected) are skipped, not queued: the bank would refuse again.
+        match schedule_service::should_skip_run(pool, &schedule).await {
+            Ok(true) => {
+                match ScheduleRepository::skip_run(pool, schedule.id, next_run_at) {
+                    Ok(_) => tracing::info!(
+                        "Skipped schedule {} ({:?}): its bank connection needs reconnecting",
+                        schedule.id,
+                        schedule.job_type
+                    ),
+                    Err(e) => tracing::error!(
+                        "Failed to skip schedule {} ({:?}): {}",
+                        schedule.id,
+                        schedule.job_type,
+                        e
+                    ),
+                }
+                continue;
+            }
+            Ok(false) => {}
+            Err(e) => {
+                tracing::error!(
+                    "Failed to check schedule {} before triggering: {}",
+                    schedule.id,
+                    e
+                );
+                continue;
+            }
+        }
+
         // Trigger the schedule (transactional: INSERT job + UPDATE schedule)
         match ScheduleRepository::trigger_schedule(pool, schedule.id, new_job, next_run_at) {
             Ok(_job) => {

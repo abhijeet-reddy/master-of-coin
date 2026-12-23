@@ -54,11 +54,6 @@ fn invalid_date_range_maps_to_invalid_date_range() {
 
 #[test]
 fn other_provider_errors_keep_their_mapping() {
-    // A 403 that is not sca_exceeded is not a date-range problem.
-    let denied = classify_data_api_error(403, r#"{"error":"access_denied"}"#);
-    assert!(matches!(denied, BankProviderError::ApiError(ref m) if m.starts_with("HTTP 403")));
-    assert!(!denied.is_date_range_error());
-
     let expired = classify_data_api_error(401, r#"{"error":"invalid_token"}"#);
     assert!(matches!(expired, BankProviderError::TokenExpired));
 
@@ -68,10 +63,13 @@ fn other_provider_errors_keep_their_mapping() {
     let limited = classify_data_api_error(429, r#"{"error":"provider_too_many_requests"}"#);
     assert!(matches!(limited, BankProviderError::RateLimited(None)));
 
-    let other = classify_data_api_error(500, r#"{"error":"internal_server_error"}"#);
+    // A 403 with an unknown code is neither a date-range nor a consent problem.
+    let forbidden = classify_data_api_error(403, r#"{"error":"something_else"}"#);
     assert!(
-        matches!(other, BankProviderError::ApiError(ref m) if m.starts_with("HTTP 500 Internal Server Error"))
+        matches!(forbidden, BankProviderError::ApiError(ref m) if m.starts_with("HTTP 403 Forbidden"))
     );
+    assert!(!forbidden.is_date_range_error());
+    assert!(!forbidden.is_reauth_required());
 }
 
 // ============================================================================
@@ -99,7 +97,7 @@ fn date_range_error_fails_the_sync_with_a_readable_job_error() {
 
 #[test]
 fn other_fetch_errors_stay_internal() {
-    let api = fetch_transactions_error(BankProviderError::ApiError("HTTP 503: down".into()));
+    let api = fetch_transactions_error(BankProviderError::ApiError("HTTP 418: teapot".into()));
     assert!(
         matches!(api, ApiError::InternalWithMessage(ref m) if m.contains("Failed to fetch transactions"))
     );

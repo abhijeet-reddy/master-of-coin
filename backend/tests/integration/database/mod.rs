@@ -15,6 +15,7 @@ mod common;
 mod test_api_key_crud;
 mod test_async_bridge;
 mod test_background_jobs;
+mod test_bank_reauth;
 mod test_bank_reconnect;
 mod test_bank_sync_range;
 mod test_budget_period;

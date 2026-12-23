@@ -25,7 +25,12 @@ export function useBankConnectReturn() {
     if (handled.current === search) return;
     handled.current = search;
     const accountId = takeBankConnect();
-    if (r.kind === BankReturn.Connected) {
+    if (r.kind === BankReturn.Connected && r.syncJobId) {
+      void qc.invalidateQueries({ queryKey: keys.bankProviders });
+      toast.success('Bank reconnected', {
+        description: 'Syncing resumes. Catching up on transactions since your last sync.',
+      });
+    } else if (r.kind === BankReturn.Connected) {
       void qc.invalidateQueries({ queryKey: keys.bankProviders });
       toast.success('Bank connected', { description: 'Pick the bank account to link, then sync.' });
     } else {
@@ -33,6 +38,6 @@ export function useBankConnectReturn() {
         description: r.message ?? 'TrueLayer did not finish the connection.',
       });
     }
-    void navigate(bankReturnPath(accountId), { replace: true });
+    void navigate(bankReturnPath(accountId, r.syncJobId), { replace: true });
   }, [search, navigate, qc]);
 }

@@ -96,6 +96,18 @@ pub enum BankProviderError {
     /// The bank rejected the requested date range (TrueLayer `invalid_date_range`).
     #[error("The bank did not accept this date range. Sync a shorter range and try again.")]
     InvalidDateRange,
+
+    /// The bank no longer accepts this connection's consent (expired or
+    /// revoked): TrueLayer `403 access_denied` on the Data API, or
+    /// `400 invalid_grant` when refreshing. Only the user can fix it, by
+    /// reconnecting; retrying never helps.
+    #[error("Your bank needs you to confirm access again. Reconnect the bank to keep syncing.")]
+    ReauthRequired,
+
+    /// The bank or provider is temporarily unavailable (5xx, e.g. TrueLayer
+    /// `503 provider_error`). Retried with backoff; the user is not asked to act.
+    #[error("The bank is temporarily unavailable. Try the sync again later.")]
+    ProviderUnavailable,
 }
 
 impl BankProviderError {
@@ -108,11 +120,18 @@ impl BankProviderError {
         )
     }
 
+    /// The connection's consent is gone and the user must reconnect the bank.
+    pub fn is_reauth_required(&self) -> bool {
+        matches!(self, BankProviderError::ReauthRequired)
+    }
+
     /// Check if this error is retryable (transient failures)
     pub fn is_retryable(&self) -> bool {
         matches!(
             self,
-            BankProviderError::NetworkError(_) | BankProviderError::RateLimited(_)
+            BankProviderError::NetworkError(_)
+                | BankProviderError::RateLimited(_)
+                | BankProviderError::ProviderUnavailable
         )
     }
 }

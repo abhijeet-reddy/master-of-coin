@@ -55,7 +55,7 @@ pub async fn list_bank_providers(
 ///
 /// GET /api/v1/bank-providers/truelayer/auth-url?account_id=XXX
 pub async fn get_truelayer_auth_url(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Extension(auth_context): Extension<AuthContext>,
     Query(query): Query<AuthUrlQuery>,
 ) -> Result<Json<BankAuthUrlResponse>, ApiError> {
@@ -66,7 +66,8 @@ pub async fn get_truelayer_auth_url(
         query.account_id
     );
 
-    let (auth_url, state_str) = bank_sync_service::generate_auth_url(user_id, query.account_id)?;
+    let (auth_url, state_str) =
+        bank_sync_service::generate_auth_url(&state.db, user_id, query.account_id).await?;
 
     Ok(Json(BankAuthUrlResponse {
         auth_url,
@@ -92,10 +93,17 @@ pub async fn truelayer_oauth_callback(
     tracing::info!("OAuth callback for user {} account {}", user_id, account_id);
 
     // Delegate to service for token exchange and provider creation
-    bank_sync_service::handle_oauth_callback(&state.db, user_id, account_id, &query.code).await?;
+    let catch_up_job =
+        bank_sync_service::handle_oauth_callback(&state.db, user_id, account_id, &query.code)
+            .await?;
 
-    // Redirect to frontend settings page with success
-    Ok(Redirect::temporary("/settings?bank_connected=true").into_response())
+    // Redirect to the frontend with success. After reconnecting an expired
+    // connection the catch-up sync job is named so the app can open it.
+    let target = match catch_up_job {
+        Some(job_id) => format!("/settings?bank_connected=true&bank_sync_job={}", job_id),
+        None => "/settings?bank_connected=true".to_string(),
+    };
+    Ok(Redirect::temporary(&target).into_response())
 }
 
 /// Disconnect a bank provider.

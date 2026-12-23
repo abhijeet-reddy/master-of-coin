@@ -440,7 +440,7 @@ async fn consent_expiry_then_reconnect_keeps_history() {
         .await
         .unwrap_err();
     assert!(
-        bank_sync_service::job_error_message(&err).contains("consent has expired"),
+        bank_sync_service::job_error_message(&err).contains("confirm access again"),
         "{err:?}"
     );
     let expired_row = provider(&f).await;

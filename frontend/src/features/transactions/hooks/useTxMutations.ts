@@ -4,7 +4,7 @@
  */
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useCallback, useRef } from 'react';
-import { toApiError } from '@/api/client';
+import { ApiErrorKind, toApiError } from '@/api/client';
 import { keyForAttempt, type PendingCreate } from '@/api/idempotency';
 import { keys } from '@/api/keys';
 import { resolveSplitMismatch, syncTransactionSplit } from '@/api/splitSync';
@@ -49,10 +49,15 @@ export function useRestore() {
     async (ids: readonly string[]) => {
       const results = await Promise.allSettled(ids.map((id) => restoreTransaction(id)));
       invalidateAfterWrite(qc);
-      const failed = results.filter((r) => r.status === 'rejected').length;
+      const rejected = results.filter((r) => r.status === 'rejected');
+      const failed = rejected.length;
+      // A refusal (e.g. the bank row was imported again) says why; anything else points to Trash.
+      const refusal = rejected
+        .map((r) => toApiError(r.reason))
+        .find((e) => e.kind === ApiErrorKind.Conflict);
       if (failed)
         toast.error(`${plural(failed, 'transaction')} could not be restored`, {
-          description: 'Find them in Trash.',
+          description: refusal?.message ?? 'Find them in Trash.',
         });
       else
         toast.success(

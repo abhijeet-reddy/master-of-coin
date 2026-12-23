@@ -138,3 +138,78 @@ async fn test_disconnect_keeps_the_connection_and_reconnect_needs_a_relink() {
     let resp = post_authenticated(&server, &sync_path, &auth.token, &json!({})).await;
     assert_status(&resp, 202);
 }
+
+fn linked_txn(provider_id: Uuid, external_id: &str) -> Uuid {
+    let mut conn = get_test_db_pool().get().unwrap();
+    bank_sync_records::table
+        .filter(bank_sync_records::bank_provider_id.eq(provider_id))
+        .filter(bank_sync_records::external_transaction_id.eq(external_id))
+        .select(bank_sync_records::transaction_id)
+        .first::<Option<Uuid>>(&mut conn)
+        .unwrap()
+        .expect("linked")
+}
+
+/// #58: restoring a deleted import while its re-import is live is refused (409),
+/// and allowed once the re-import is deleted too.
+#[tokio::test]
+async fn test_restore_after_reimport_is_refused_until_the_copy_is_deleted() {
+    let server = create_test_server().await;
+    let auth = register_unique_test_user(&server, "bank58api").await;
+    let _cleanup = UserCleanup {
+        pool: get_test_db_pool(),
+        user_id: auth.user.id,
+    };
+    let account = create_test_account(&server, &auth.token, "Current").await;
+    let pool = get_test_db_pool();
+    let provider =
+        bank_sync_service::store_connection(&pool, auth.user.id, account.id, creds("token-1"))
+            .await
+            .unwrap();
+
+    let body = json!({
+        "account_id": account.id,
+        "transactions": [
+            { "account_id": account.id, "title": "Coffee", "amount": "-3.20", "date": "2026-12-01T10:00:00Z" }
+        ],
+        "bank_sync_metadata": { "bank_provider_id": provider.id, "external_transaction_ids": ["t-58"] }
+    });
+    let import = || {
+        post_authenticated(
+            &server,
+            "/api/v1/transactions/bulk-create",
+            &auth.token,
+            &body,
+        )
+    };
+    assert_status(&import().await, 200);
+    let original = linked_txn(provider.id, "t-58");
+
+    let txn_path = |id: Uuid| format!("/api/v1/transactions/{id}");
+    assert_status(
+        &delete_authenticated(&server, &txn_path(original), &auth.token).await,
+        200,
+    );
+    let again: serde_json::Value = extract_json(import().await);
+    assert_eq!(
+        again["data"]["created"], 1,
+        "a deleted import can be imported again"
+    );
+    let copy = linked_txn(provider.id, "t-58");
+    assert_ne!(copy, original);
+
+    let restore_path = format!("/api/v1/transactions/{original}/restore");
+    let resp = post_authenticated(&server, &restore_path, &auth.token, &json!({})).await;
+    assert_status(&resp, 409);
+    assert!(resp.text().contains("imported again"), "{}", resp.text());
+    assert_eq!(linked_txn(provider.id, "t-58"), copy);
+
+    // Delete the copy: the original comes back and takes the link with it.
+    assert_status(
+        &delete_authenticated(&server, &txn_path(copy), &auth.token).await,
+        200,
+    );
+    let resp = post_authenticated(&server, &restore_path, &auth.token, &json!({})).await;
+    assert_status(&resp, 200);
+    assert_eq!(linked_txn(provider.id, "t-58"), original);
+}

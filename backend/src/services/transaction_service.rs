@@ -5,6 +5,7 @@ use uuid::Uuid;
 use validator::Validate;
 
 use crate::repositories::split_sync_record::SplitSyncRecordRepository;
+use crate::services::transaction_rules::{self as rules, MembershipCheck};
 use crate::{
     DbPool,
     config::Config,
@@ -30,34 +31,6 @@ fn get_retention_days() -> i64 {
     Config::from_env()
         .map(|c| c.soft_delete_retention_days)
         .unwrap_or(30)
-}
-
-/// Verify a split group belongs to `user_id` and return its member person ids.
-///
-/// Ordered by `created_at` for stability. Note that `set_members` inserts every row in
-/// one statement, so members routinely share a `created_at` and the order within a
-/// group is not actually guaranteed. That is harmless while every derived share is
-/// equal; it would matter the moment shares stop being equal (per-member weights).
-async fn resolve_group_members(
-    pool: &DbPool,
-    user_id: Uuid,
-    group_id: Uuid,
-) -> Result<Vec<Uuid>, ApiError> {
-    let group = repositories::split_group::find_by_id(pool, group_id).await?;
-    if group.user_id != user_id {
-        tracing::warn!(
-            "User {} attempted to use split group {} owned by {}",
-            user_id,
-            group_id,
-            group.user_id
-        );
-        return Err(ApiError::Forbidden(
-            "Split group does not belong to user".to_string(),
-        ));
-    }
-
-    let members = repositories::split_group::list_members(pool, group_id).await?;
-    Ok(members.into_iter().map(|m| m.person_id).collect())
 }
 
 /// Equal shares for the `member_count` other people in a split group.
@@ -311,12 +284,9 @@ pub async fn create_transaction_idempotent(
     // If a split group was given, verify it belongs to the user and read its
     // membership now: a bad group id must fail before anything is written.
     let group_member_ids = match request.split_group_id {
-        Some(group_id) => Some(resolve_group_members(pool, user_id, group_id).await?),
+        Some(group_id) => Some(rules::resolve_group_members(pool, user_id, group_id).await?),
         None => None,
     };
-
-    // Determine if this is an income transaction (for split sign logic later)
-    let is_income = amount > BigDecimal::from(0);
 
     // ---- VALIDATE EVERYTHING BEFORE THE FIRST WRITE, THEN WRITE ATOMICALLY ------
     //
@@ -332,110 +302,27 @@ pub async fn create_transaction_idempotent(
     // every check that can run before a write does, AND the writes are wrapped so a
     // later `Err` rolls back regardless of ordering.
 
-    // Work out the split rows to write, as (person, absolute share) pairs.
+    // Work out the split rows to write, as (person, absolute share) pairs. Explicit
+    // `splits` always win; when they are omitted, nothing is derived from the group
+    // (the 2026-12-12 ruling: the frontend calculates, the backend validates). The group
+    // records WHICH group this was, which the picker and the provider mapping need.
     //
-    // Explicit `splits` always win, which is what keeps a group split EDITABLE: the
-    // group decides who is in and seeds the amounts, it does not override what the
-    // caller asked for.
-    //
-    // ⛔ AND WHEN `splits` IS OMITTED, NOTHING IS DERIVED -- on this path or on update.
-    // This comment used to end "Only when `splits` is omitted does the group derive them",
-    // which stayed true-looking for hours after the arm it described was deleted. The group
-    // records WHICH group was used; it is not an instruction to compute.
-    let split_pairs: Option<Vec<(Uuid, BigDecimal)>> = match (request.splits, &group_member_ids) {
-        (Some(split_inputs), _) => {
-            // The update path rejects duplicates; create did not, so a POST could store
-            // two rows for the same person. That state is then invisible to the update
-            // path forever, because its upsert map is keyed by `person_id` and
-            // `transaction_splits` has no UNIQUE(transaction_id, person_id).
-            let mut seen_persons = HashSet::new();
-            for input in &split_inputs {
-                if !seen_persons.insert(input.person_id) {
-                    return Err(ApiError::Validation(
-                        "Duplicate person_id in splits".to_string(),
-                    ));
-                }
-            }
-
-            let mut pairs = Vec::with_capacity(split_inputs.len());
-            for split_input in split_inputs {
-                // Already a `BigDecimal`; see the note on the amount above.
-                let split_amount = split_input.amount;
-                pairs.push((split_input.person_id, split_amount));
-            }
-            Some(pairs)
-        }
-        // ⛔ THE DERIVATION ARM IS DELETED. The owner ruled on 2026-12-12 that the
-        // FRONTEND calculates splits and the backend takes numbers and validates them.
-        //
-        // There was a `(None, Some(member_ids))` arm here that derived equal shares from
-        // the group's membership. It is gone, and so are two money bugs that lived in the
-        // machinery for deciding WHETHER to derive:
-        //
-        //   - a dirty-map signal that read `[]` as "edited", so picking a group sent
-        //     `splits: []` and the transaction billed nobody;
-        //   - the same signal reading "Adjust shares" as an edit, so a later amount change
-        //     resubmitted stale shares and the payer absorbed the difference.
-        //
-        // Neither was fixed. Both ceased to exist, because there is no longer a question
-        // to answer: the client always sends `splits`.
-        //
-        // `split_group_id` is still stored. It records WHICH GROUP this was, which is what
-        // the picker and the provider mapping need. It is no longer an instruction to
-        // compute anything.
-        (None, _) => None,
-    };
-
-    // Every person named must belong to the caller. Checked up front so a foreign
-    // person id cannot leave a committed transaction behind.
+    // ---- SHARED RULES (`transaction_rules`, #112), in the order create applies them --
+    //   1. group belongs to the caller   (`resolve_group_members`, above)
+    //   2. no person twice               (`split_shares`)
+    //   3. shares fit the amount, 2dp    (`check_split_sum`; the DTO validator refused first)
+    //   4. every person is the caller's, (`check_split_rows`, inside the transaction,
+    //      then group members only          before the first write; nothing grandfathered)
+    //   5. share sign follows direction  (`signed_share`, at write time)
+    let split_pairs = rules::split_shares(request.splits)?;
     if let Some(pairs) = &split_pairs {
-        for (person_id, _) in pairs {
-            let person = repositories::person::find_by_id(pool, *person_id).await?;
-            if person.user_id != user_id {
-                tracing::warn!(
-                    "User {} attempted to split with person {} owned by {}",
-                    user_id,
-                    person_id,
-                    person.user_id
-                );
-                return Err(ApiError::Unauthorized(
-                    "Person does not belong to user".to_string(),
-                ));
-            }
-        }
+        let shares: Vec<BigDecimal> = pairs.iter().map(|(_, share)| share.clone()).collect();
+        rules::check_split_sum(&shares, &amount)?;
     }
-
-    // A split for someone outside the chosen group makes the group label a lie. Create
-    // had no such check, so it could STORE a state every later update then refused
-    // with a 422. There is no history on a create, so nothing is grandfathered.
-    if let (Some(member_ids), Some(pairs)) = (&group_member_ids, &split_pairs) {
-        let member_set: HashSet<Uuid> = member_ids.iter().copied().collect();
-        let mut strangers = Vec::new();
-        for (person_id, _) in pairs {
-            if !member_set.contains(person_id) {
-                let name = repositories::person::find_by_id(pool, *person_id)
-                    .await
-                    .map(|person| person.name)
-                    .unwrap_or_else(|_| {
-                        // ⛔ NEVER PUT THE UUID IN THE MESSAGE. The owner cannot act on
-                        // "a1b2c3d4-...", and it is the kind of detail that ends up pasted
-                        // into a screenshot. The id goes to the log, where it is useful.
-                        tracing::warn!(
-                            "split names person {person_id}, whose record could not be read"
-                        );
-                        "someone no longer in your people list".to_string()
-                    });
-                strangers.push(name);
-            }
-        }
-        if !strangers.is_empty() {
-            return Err(ApiError::Validation(format!(
-                "These people are not members of the split group: {}. Add them to the \
-                 group, or omit the group, before splitting with them.",
-                strangers.join(", ")
-            )));
-        }
-    }
+    let membership = match (&group_member_ids, &split_pairs) {
+        (Some(member_ids), Some(pairs)) => Some(MembershipCheck::for_create(member_ids, pairs)),
+        _ => None,
+    };
 
     let new_transaction = NewTransaction {
         user_id,
@@ -450,6 +337,7 @@ pub async fn create_transaction_idempotent(
 
     let skip_split_sync = request.skip_split_sync;
     let claim_key = idempotency_key.clone();
+    let direction = amount.clone();
 
     let written = repositories::in_transaction(
         pool,
@@ -461,6 +349,9 @@ pub async fn create_transaction_idempotent(
             ),
             ApiError,
         > {
+            // Rule 4, before the first write. A refusal here leaves nothing behind.
+            rules::check_split_rows(conn, user_id, split_pairs.as_deref(), membership.as_ref())?;
+
             let transaction =
                 repositories::transaction::create_transaction_conn(conn, new_transaction)?;
 
@@ -481,14 +372,7 @@ pub async fn create_transaction_idempotent(
                 Some(pairs) => {
                     let mut created = Vec::with_capacity(pairs.len());
                     for (person_id, split_amount) in pairs {
-                        // Sign the split amount based on transaction direction:
-                        // - Expense (amount < 0): positive split, they owe you
-                        // - Income (amount > 0): negative split, you owe them
-                        let signed_split_amount = if is_income {
-                            -split_amount.abs()
-                        } else {
-                            split_amount.abs()
-                        };
+                        let signed_split_amount = rules::signed_share(&direction, &split_amount);
 
                         created.push(repositories::transaction::create_split_conn(
                             conn,
@@ -735,25 +619,6 @@ async fn verify_filter_ownership(
     Ok(())
 }
 
-/// The refusal for split rows naming people outside the transaction's group. When the
-/// PUT is what points the transaction at the group (#120), the rows may be ones the owner
-/// did not send, so the advice is about the group assignment, not about splitting.
-fn stranger_message(names: &[String], group_changes: bool) -> String {
-    if group_changes {
-        format!(
-            "These people are not members of the split group: {}. Add them to the group, \
-             or remove their shares, before filing this transaction under it.",
-            names.join(", ")
-        )
-    } else {
-        format!(
-            "These people are not members of the split group: {}. Add them to the group, \
-             or clear the group, before splitting with them.",
-            names.join(", ")
-        )
-    }
-}
-
 /// Update a transaction
 pub async fn update_transaction(
     pool: &DbPool,
@@ -813,7 +678,7 @@ pub async fn update_transaction(
     // Verify ownership and read membership for whatever group we end up with. A bad
     // or foreign group id must fail before the update, not after.
     let effective_members = match effective_group {
-        Some(group_id) => Some(resolve_group_members(pool, user_id, group_id).await?),
+        Some(group_id) => Some(rules::resolve_group_members(pool, user_id, group_id).await?),
         None => None,
     };
 
@@ -821,73 +686,32 @@ pub async fn update_transaction(
         repositories::transaction::list_splits_for_transaction(pool, transaction_id).await?;
 
     // A split for someone outside the group would make the group label describe a
-    // split it does not match. Refuse, naming the people, rather than storing it.
-    //
-    // People who ALREADY have a split row on this transaction are grandfathered. Group
-    // membership is edited independently of history, and removing someone from a group
-    // deliberately leaves past transactions alone, so their rows legitimately outlive
-    // their membership. Without this exemption, removing one member made every past
-    // transaction that used the group permanently un-editable: the UI resends the
-    // preserved rows on every edit, so changing just the title returned 422 and named
-    // a person the owner had not mentioned. That is two of this feature's own rules
-    // colliding, and the newly-added person is the only one worth policing.
-    //
-    // ⛔ BUT NOT WHEN THE GROUP ITSELF CHANGES (#120). Grandfathering exists for membership
-    // that drifted AFTER the transaction was filed under its group. Newly pointing a
-    // transaction at a group is the owner asserting that the split belongs to that group,
-    // so every row it will end up with -- the request's, or the stored ones when the PUT
-    // sends no `splits` -- must be a member. Exempting the stored rows here would exempt
-    // exactly the rows being checked (the refusal could never fire), and gating the whole
-    // check on `splits` being sent let `PUT {"split_group_id": A}` relabel a split for a
-    // non-member with a 200. Re-sending the SAME group is not a change, so the title-only
-    // edit the UI does after a membership change stays grandfathered.
+    // split it does not match. Refuse, naming the people, rather than storing it. Who is
+    // checked and who is grandfathered (stored rows, unless the group changes: #120) is
+    // `MembershipCheck::for_update`. This is the cheap pre-check; the same check runs
+    // again inside the transaction against the re-read rows.
     let group_changes =
         effective_group.is_some() && effective_group != result.transaction.split_group_id;
     if let Some(members) = &effective_members {
-        let member_set: HashSet<Uuid> = members.iter().copied().collect();
-        let grandfathered: HashSet<Uuid> = if group_changes {
-            HashSet::new()
-        } else {
-            existing_split_rows
-                .iter()
-                .map(|row| row.person_id)
-                .collect()
-        };
-        let effective_person_ids: Vec<Uuid> = match &request.splits {
-            Some(split_inputs) => split_inputs.iter().map(|input| input.person_id).collect(),
-            None if group_changes => existing_split_rows
-                .iter()
-                .map(|row| row.person_id)
-                .collect(),
-            None => Vec::new(),
-        };
-        let strangers: Vec<Uuid> = effective_person_ids
-            .into_iter()
-            .filter(|person_id| {
-                !member_set.contains(person_id) && !grandfathered.contains(person_id)
-            })
-            .collect();
+        let check = MembershipCheck::for_update(
+            members,
+            request
+                .splits
+                .as_ref()
+                .map(|inputs| inputs.iter().map(|input| input.person_id).collect()),
+            &existing_split_rows,
+            group_changes,
+        );
+        let strangers = check.strangers();
         if !strangers.is_empty() {
             let mut names = Vec::with_capacity(strangers.len());
-            for person_id in &strangers {
-                let name = repositories::person::find_by_id(pool, *person_id)
-                    .await
-                    .map(|p| p.name)
-                    .unwrap_or_else(|_| {
-                        // ⛔ NEVER PUT THE UUID IN THE MESSAGE. The owner cannot act on
-                        // "a1b2c3d4-...", and it is the kind of detail that ends up pasted
-                        // into a screenshot. The id goes to the log, where it is useful.
-                        tracing::warn!(
-                            "split names person {person_id}, whose record could not be read"
-                        );
-                        "someone no longer in your people list".to_string()
-                    });
-                names.push(name);
+            for person_id in strangers {
+                names.push(rules::stranger_name(
+                    repositories::person::find_by_id(pool, person_id).await,
+                    person_id,
+                ));
             }
-            return Err(ApiError::Validation(stranger_message(
-                &names,
-                group_changes,
-            )));
+            return Err(check.refusal(&names));
         }
     }
 
@@ -941,17 +765,7 @@ pub async fn update_transaction(
             .map(|row| row.amount.abs())
             .collect(),
     };
-    crate::models::transaction_split::validate_splits_sum(
-        &effective_split_amounts,
-        effective_amount,
-    )
-    .map_err(|e| {
-        ApiError::Validation(
-            e.message
-                .map(|m| m.to_string())
-                .unwrap_or_else(|| "Invalid splits".to_string()),
-        )
-    })?;
+    rules::check_split_sum(&effective_split_amounts, effective_amount)?;
 
     // Convert amount if provided
     // Already an `Option<BigDecimal>`; see the note in `create_transaction`.
@@ -1001,95 +815,33 @@ pub async fn update_transaction(
             let existing_split_rows =
                 repositories::transaction::list_splits_for_transaction_conn(conn, transaction_id)?;
 
-            let split_pairs: Option<Vec<(Uuid, BigDecimal)>> = match request_splits {
-                Some(split_inputs) => {
-                    let mut seen_persons = HashSet::new();
-                    for input in &split_inputs {
-                        if !seen_persons.insert(input.person_id) {
-                            return Err(ApiError::Validation(
-                                "Duplicate person_id in splits".to_string(),
-                            ));
-                        }
-                    }
-                    let mut pairs = Vec::with_capacity(split_inputs.len());
-                    for input in split_inputs {
-                        let split_amount = input.amount;
-                        pairs.push((input.person_id, split_amount));
-                    }
-                    Some(pairs)
-                }
-                // ⛔ THE UPDATE PATH NO LONGER DERIVES EITHER. Omitting `splits` means
-                // "leave the split rows alone", full stop.
-                //
-                // Two arms used to live here and both called `equal_member_shares`: one
-                // re-divided across the new members on a group change, one re-divided across
-                // the current row holders on an amount change. The owner ruled on 2026-12-12
-                // that the FRONTEND calculates and the backend takes numbers, and the create
-                // path was changed to match -- leaving the backend dividing money on update
-                // only. ⛔ That was WORSE than either consistent answer: the UI always sends
-                // `splits`, so the arms were dead for the UI and live for direct API callers,
-                // which is two behaviours chosen by who is calling.
-                //
-                // ⇒ CONSEQUENCE, CHOSEN RATHER THAN DISCOVERED: a PUT that changes the amount
-                // without sending `splits` leaves the old member shares in place, so they stop
-                // being an equal split and the payer absorbs the difference. Any client that
-                // changes an amount on a split transaction must send the new splits. That is
-                // the same bargain as "a client that computes an amount must round before
-                // sending it" -- the arithmetic belongs to whoever knows the intent.
-                //
-                // Validation still bounds the damage: sum <= total and the 2dp scale check
-                // apply to whatever is sent, and the payer's share stays the remainder.
-                None => None,
-            };
+            // ---- SHARED RULES (`transaction_rules`, #112), in the order update applies them
+            //   1. group belongs to the caller   (`resolve_group_members`, before the transaction)
+            //   2. group members only, pre-check (`MembershipCheck::for_update`, before it)
+            //   3. shares fit the amount, 2dp    (`check_split_sum`, effective values, before it)
+            //   4. no person twice               (`split_shares`, here)
+            //   5. every person is the caller's, (`check_split_rows`, here, on the re-read rows,
+            //      then group members only          before the first split write)
+            //   6. share sign follows direction  (`signed_share`, against the edited amount)
+            //
+            // Omitting `splits` means "leave the split rows alone": nothing is re-derived
+            // from the group or the new amount (the 2026-12-12 ruling: the frontend
+            // calculates, the backend validates). A client that changes the amount of a
+            // split transaction must send the new splits; the sum check above still bounds
+            // what is left in place.
+            let split_pairs = rules::split_shares(request_splits)?;
 
-            // A split for someone outside the group would make the group label describe
-            // a split it does not match. People who ALREADY have a row are
-            // grandfathered: membership is edited independently of history, so their
-            // rows legitimately outlive their membership, and refusing them made every
-            // past transaction un-editable after a single membership change. Not when the
-            // group itself changes, though (#120): see the pre-check above.
-            if let Some(members) = &members_for_closure {
-                let member_set: HashSet<Uuid> = members.iter().copied().collect();
-                let grandfathered: HashSet<Uuid> = if group_changes {
-                    HashSet::new()
-                } else {
-                    existing_split_rows
-                        .iter()
-                        .map(|row| row.person_id)
-                        .collect()
-                };
-                let effective_person_ids: Vec<Uuid> = match &split_pairs {
-                    Some(pairs) => pairs.iter().map(|(person_id, _)| *person_id).collect(),
-                    None if group_changes => existing_split_rows
-                        .iter()
-                        .map(|row| row.person_id)
-                        .collect(),
-                    None => Vec::new(),
-                };
-                let mut strangers = Vec::new();
-                for person_id in &effective_person_ids {
-                    if !member_set.contains(person_id) && !grandfathered.contains(person_id) {
-                        let name = repositories::person::find_by_id_conn(conn, *person_id)
-                            .map(|person| person.name)
-                            .unwrap_or_else(|_| {
-                                // ⛔ NEVER PUT THE UUID IN THE MESSAGE. The owner cannot act on
-                                // "a1b2c3d4-...", and it is the kind of detail that ends up pasted
-                                // into a screenshot. The id goes to the log, where it is useful.
-                                tracing::warn!(
-                                    "split names person {person_id}, whose record could not be read"
-                                );
-                                "someone no longer in your people list".to_string()
-                            });
-                        strangers.push(name);
-                    }
-                }
-                if !strangers.is_empty() {
-                    return Err(ApiError::Validation(stranger_message(
-                        &strangers,
-                        group_changes,
-                    )));
-                }
-            }
+            let membership = members_for_closure.as_ref().map(|members| {
+                MembershipCheck::for_update(
+                    members,
+                    split_pairs
+                        .as_ref()
+                        .map(|pairs| pairs.iter().map(|(person_id, _)| *person_id).collect()),
+                    &existing_split_rows,
+                    group_changes,
+                )
+            });
+            rules::check_split_rows(conn, user_id, split_pairs.as_deref(), membership.as_ref())?;
 
             let splits = if let Some(split_pairs) = split_pairs {
                 let existing_map: HashMap<Uuid, crate::models::TransactionSplit> =
@@ -1108,18 +860,8 @@ pub async fn update_transaction(
 
                 let mut result_splits = Vec::new();
                 for (person_id, split_amount) in split_pairs {
-                    let person = repositories::person::find_by_id_conn(conn, person_id)?;
-                    if person.user_id != user_id {
-                        return Err(ApiError::Unauthorized(
-                            "Person does not belong to user".to_string(),
-                        ));
-                    }
-
-                    let signed_split_amount = if updated.amount > BigDecimal::from(0) {
-                        -split_amount.abs()
-                    } else {
-                        split_amount.abs()
-                    };
+                    // Ownership was checked for every row by `check_split_rows` above.
+                    let signed_split_amount = rules::signed_share(&updated.amount, &split_amount);
 
                     if let Some(existing) = existing_map.get(&person_id) {
                         result_splits.push(repositories::transaction::update_split_amount_conn(

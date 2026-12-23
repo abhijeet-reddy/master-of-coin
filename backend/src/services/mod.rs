@@ -22,5 +22,6 @@ pub mod schedule_service;
 pub mod split_provider;
 pub mod split_sync_service;
 pub mod splitwise_oauth;
+pub mod transaction_rules;
 pub mod transaction_service;
 pub mod transfer_service;

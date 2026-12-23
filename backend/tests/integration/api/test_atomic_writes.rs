@@ -13,7 +13,7 @@ use master_of_coin_backend::{
     DbPool,
     models::{
         CreateAccountRequest, CreateDebtTransactionRequest, NewTransactionSplit,
-        UpdateAccountRequest,
+        UpdateAccountRequest, debt_transaction_metadata::UpdateExpenseDetailsRequest,
     },
     repositories,
     schema::{accounts, debt_transaction_metadata, transaction_splits, transactions},
@@ -275,4 +275,99 @@ async fn update_account_keeps_the_old_name_when_archiving_fails() {
         "the rename must roll back with the archive"
     );
     assert_eq!(archived_at, None);
+}
+
+// ============================================================================
+// debt_transaction_service: create_debt_transaction / update_expense_details
+// ============================================================================
+
+#[tokio::test]
+async fn create_debt_transaction_leaves_nothing_when_the_split_fails() {
+    let f = fixture();
+    let result = {
+        let _fail = InjectedWriteFailure::new(
+            &f.pool,
+            "INSERT",
+            "transaction_splits",
+            &format!("NEW.person_id = '{}'", f.person_id),
+        );
+        debt_transaction_service::create_debt_transaction(
+            &f.pool,
+            f.user_id,
+            debt_request(&f, -45.0),
+        )
+        .await
+    };
+
+    assert!(result.is_err(), "the injected failure must surface");
+    assert_eq!(
+        count_user_transactions(&f.pool, f.user_id),
+        0,
+        "no debt transaction may be left without its split"
+    );
+    let mut conn = f.pool.get().unwrap();
+    let debt_accounts: i64 = accounts::table
+        .filter(accounts::user_id.eq(f.user_id))
+        .filter(accounts::type_.eq(master_of_coin_backend::types::AccountType::Debt))
+        .count()
+        .get_result(&mut conn)
+        .unwrap();
+    assert_eq!(
+        debt_accounts, 0,
+        "the lazily created DEBT account rolls back too"
+    );
+}
+
+#[tokio::test]
+async fn update_expense_details_changes_nothing_when_the_split_update_fails() {
+    let f = fixture();
+    let created = debt_transaction_service::create_debt_transaction(
+        &f.pool,
+        f.user_id,
+        debt_request(&f, -40.0),
+    )
+    .await
+    .unwrap();
+    let request: UpdateExpenseDetailsRequest = serde_json::from_value(serde_json::json!({
+        "total_cost": 90.0,
+        "expense_participants": [
+            {"name": "Me", "external_user_id": null, "paid_share": "0.00", "owed_share": "30.00"},
+            {"name": "Atomic Friend", "external_user_id": "77", "paid_share": "90.00", "owed_share": "60.00"},
+        ],
+    }))
+    .unwrap();
+
+    let result = {
+        let _fail = InjectedWriteFailure::new(
+            &f.pool,
+            "UPDATE",
+            "transaction_splits",
+            &format!("OLD.person_id = '{}'", f.person_id),
+        );
+        debt_transaction_service::update_expense_details(&f.pool, f.user_id, created.id, request)
+            .await
+    };
+
+    assert!(result.is_err(), "the injected failure must surface");
+    let mut conn = f.pool.get().unwrap();
+    let amount: BigDecimal = transactions::table
+        .find(created.id)
+        .select(transactions::amount)
+        .first(&mut conn)
+        .unwrap();
+    assert_eq!(
+        amount,
+        BigDecimal::from_str("-40.00").unwrap(),
+        "the transaction amount must roll back with the split"
+    );
+    let total_cost: BigDecimal = debt_transaction_metadata::table
+        .filter(debt_transaction_metadata::transaction_id.eq(created.id))
+        .select(debt_transaction_metadata::total_cost)
+        .first(&mut conn)
+        .unwrap();
+    assert_eq!(
+        total_cost,
+        BigDecimal::from_str("40.00").unwrap(),
+        "the metadata must roll back with the split"
+    );
 }

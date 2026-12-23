@@ -18,20 +18,27 @@ pub async fn create_metadata(
         ApiError::Internal
     })?;
 
-    tokio::task::spawn_blocking(move || {
-        diesel::insert_into(debt_transaction_metadata::table)
-            .values(&new_metadata)
-            .get_result(&mut conn)
-            .map_err(|e| {
-                tracing::error!("Failed to create debt transaction metadata: {}", e);
-                ApiError::from(e)
-            })
-    })
-    .await
-    .map_err(|e| {
-        tracing::error!("Task join error: {}", e);
-        ApiError::Internal
-    })?
+    tokio::task::spawn_blocking(move || create_metadata_conn(&mut conn, new_metadata))
+        .await
+        .map_err(|e| {
+            tracing::error!("Task join error: {}", e);
+            ApiError::Internal
+        })?
+}
+
+/// [`create_metadata`] on an existing connection, for use inside
+/// `repositories::in_transaction`.
+pub fn create_metadata_conn(
+    conn: &mut PgConnection,
+    new_metadata: NewDebtTransactionMetadata,
+) -> Result<DebtTransactionMetadata, ApiError> {
+    diesel::insert_into(debt_transaction_metadata::table)
+        .values(&new_metadata)
+        .get_result(conn)
+        .map_err(|e| {
+            tracing::error!("Failed to create debt transaction metadata: {}", e);
+            ApiError::from(e)
+        })
 }
 
 /// Find debt transaction metadata by transaction ID
@@ -115,28 +122,39 @@ pub async fn update_expense_details(
     })?;
 
     tokio::task::spawn_blocking(move || {
-        diesel::update(
-            debt_transaction_metadata::table
-                .filter(debt_transaction_metadata::transaction_id.eq(transaction_id)),
-        )
-        .set((
-            debt_transaction_metadata::total_cost.eq(&total_cost),
-            debt_transaction_metadata::expense_participants.eq(&expense_participants),
-        ))
-        .execute(&mut conn)
-        .map_err(|e| {
-            tracing::error!(
-                "Failed to update expense details for transaction {}: {}",
-                transaction_id,
-                e
-            );
-            ApiError::from(e)
-        })
-        .map(|_| ())
+        update_expense_details_conn(&mut conn, transaction_id, total_cost, expense_participants)
     })
     .await
     .map_err(|e| {
         tracing::error!("Task join error: {}", e);
         ApiError::Internal
     })?
+}
+
+/// [`update_expense_details`] on an existing connection, for use inside
+/// `repositories::in_transaction`.
+pub fn update_expense_details_conn(
+    conn: &mut PgConnection,
+    transaction_id: Uuid,
+    total_cost: bigdecimal::BigDecimal,
+    expense_participants: Option<serde_json::Value>,
+) -> Result<(), ApiError> {
+    diesel::update(
+        debt_transaction_metadata::table
+            .filter(debt_transaction_metadata::transaction_id.eq(transaction_id)),
+    )
+    .set((
+        debt_transaction_metadata::total_cost.eq(&total_cost),
+        debt_transaction_metadata::expense_participants.eq(&expense_participants),
+    ))
+    .execute(conn)
+    .map_err(|e| {
+        tracing::error!(
+            "Failed to update expense details for transaction {}: {}",
+            transaction_id,
+            e
+        );
+        ApiError::from(e)
+    })
+    .map(|_| ())
 }

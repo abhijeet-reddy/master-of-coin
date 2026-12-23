@@ -276,6 +276,48 @@ pub async fn set_members(
     })
 }
 
+/// How many live transactions carry each group's label, in one grouped query.
+///
+/// A group with no live transactions is absent from the map; callers read it as 0.
+pub async fn count_transactions_for_groups(
+    pool: &DbPool,
+    group_ids: Vec<Uuid>,
+) -> Result<std::collections::HashMap<Uuid, i64>, ApiError> {
+    use crate::schema::transactions;
+
+    if group_ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+
+    let mut conn = pool.get().map_err(|e| {
+        tracing::error!("Failed to get DB connection: {}", e);
+        ApiError::InternalWithMessage("Failed to get database connection".to_string())
+    })?;
+
+    let rows = tokio::task::spawn_blocking(move || {
+        transactions::table
+            .filter(transactions::split_group_id.eq_any(group_ids))
+            .filter(transactions::is_deleted.eq(false))
+            .group_by(transactions::split_group_id)
+            .select((transactions::split_group_id, diesel::dsl::count_star()))
+            .load::<(Option<Uuid>, i64)>(&mut conn)
+    })
+    .await
+    .map_err(|e| {
+        tracing::error!("Task join error: {}", e);
+        ApiError::InternalWithMessage("Task execution error".to_string())
+    })?
+    .map_err(|e| {
+        tracing::error!("Database error: {}", e);
+        ApiError::from(e)
+    })?;
+
+    Ok(rows
+        .into_iter()
+        .filter_map(|(group_id, count)| group_id.map(|group_id| (group_id, count)))
+        .collect())
+}
+
 /// How many transactions currently carry this group's label.
 pub async fn count_transactions(pool: &DbPool, group_id: Uuid) -> Result<i64, ApiError> {
     use crate::schema::transactions;

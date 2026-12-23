@@ -32,6 +32,33 @@ pub async fn find_by_id(pool: &DbPool, id: Uuid) -> Result<Option<SplitProvider>
     })
 }
 
+/// Several split providers by id in one query, so a list endpoint avoids N+1.
+pub async fn find_by_ids(pool: &DbPool, ids: Vec<Uuid>) -> Result<Vec<SplitProvider>, ApiError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut conn = pool.get().map_err(|e| {
+        tracing::error!("Failed to get DB connection: {}", e);
+        ApiError::InternalWithMessage("Failed to get database connection".to_string())
+    })?;
+
+    tokio::task::spawn_blocking(move || {
+        split_providers::table
+            .filter(split_providers::id.eq_any(ids))
+            .load::<SplitProvider>(&mut conn)
+    })
+    .await
+    .map_err(|e| {
+        tracing::error!("Task join error: {}", e);
+        ApiError::InternalWithMessage("Task execution error".to_string())
+    })?
+    .map_err(|e| {
+        tracing::error!("Database error: {}", e);
+        ApiError::from(e)
+    })
+}
+
 /// Find a split provider by user ID and provider type
 pub async fn find_by_user_and_type(
     pool: &DbPool,

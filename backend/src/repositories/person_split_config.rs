@@ -34,6 +34,38 @@ pub async fn find_by_person_id(
     })
 }
 
+/// Split configs for several people in one query, so a list endpoint avoids N+1.
+///
+/// `person_split_configs` is `UNIQUE(person_id)`, so there is at most one row per person.
+pub async fn find_by_person_ids(
+    pool: &DbPool,
+    person_ids: Vec<Uuid>,
+) -> Result<Vec<PersonSplitConfig>, ApiError> {
+    if person_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut conn = pool.get().map_err(|e| {
+        tracing::error!("Failed to get DB connection: {}", e);
+        ApiError::InternalWithMessage("Failed to get database connection".to_string())
+    })?;
+
+    tokio::task::spawn_blocking(move || {
+        person_split_configs::table
+            .filter(person_split_configs::person_id.eq_any(person_ids))
+            .load::<PersonSplitConfig>(&mut conn)
+    })
+    .await
+    .map_err(|e| {
+        tracing::error!("Task join error: {}", e);
+        ApiError::InternalWithMessage("Task execution error".to_string())
+    })?
+    .map_err(|e| {
+        tracing::error!("Database error: {}", e);
+        ApiError::from(e)
+    })
+}
+
 /// Create or update person split config (upsert)
 pub async fn upsert_config(
     pool: &DbPool,

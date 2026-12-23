@@ -74,6 +74,43 @@ pub async fn list_by_group(
     })
 }
 
+/// Every provider mapping for several groups in one query, so a list endpoint avoids N+1.
+///
+/// Same `(created_at ASC, id ASC)` order as `list_by_group`, so the first row seen for a
+/// group is the same mapping `list_by_group(..).next()` would pick.
+pub async fn list_by_groups(
+    pool: &DbPool,
+    split_group_ids: Vec<Uuid>,
+) -> Result<Vec<SplitGroupConfig>, ApiError> {
+    if split_group_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut conn = pool.get().map_err(|e| {
+        tracing::error!("Failed to get DB connection: {}", e);
+        ApiError::InternalWithMessage("Failed to get database connection".to_string())
+    })?;
+
+    tokio::task::spawn_blocking(move || {
+        split_group_configs::table
+            .filter(split_group_configs::split_group_id.eq_any(split_group_ids))
+            .order((
+                split_group_configs::created_at.asc(),
+                split_group_configs::id.asc(),
+            ))
+            .load::<SplitGroupConfig>(&mut conn)
+    })
+    .await
+    .map_err(|e| {
+        tracing::error!("Task join error: {}", e);
+        ApiError::InternalWithMessage("Task execution error".to_string())
+    })?
+    .map_err(|e| {
+        tracing::error!("Database error: {}", e);
+        ApiError::from(e)
+    })
+}
+
 /// Create or replace the mapping for one (group, provider) pair.
 ///
 /// Conflicts on the composite key, not on `split_group_id` alone, so re-mapping on

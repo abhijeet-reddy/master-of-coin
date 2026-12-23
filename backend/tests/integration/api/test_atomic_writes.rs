@@ -17,7 +17,7 @@ use master_of_coin_backend::{
     },
     repositories,
     schema::{accounts, debt_transaction_metadata, transaction_splits, transactions},
-    services::{account_service, debt_transaction_service, transaction_service},
+    services::{account_service, debt_service, debt_transaction_service, transaction_service},
 };
 use std::str::FromStr;
 use uuid::Uuid;
@@ -370,4 +370,38 @@ async fn update_expense_details_changes_nothing_when_the_split_update_fails() {
         BigDecimal::from_str("40.00").unwrap(),
         "the metadata must roll back with the split"
     );
+}
+
+// ============================================================================
+// debt_service: settle_debt
+// ============================================================================
+
+#[tokio::test]
+async fn settle_debt_leaves_no_settlement_when_the_split_fails() {
+    let f = fixture();
+    debt_transaction_service::create_debt_transaction(&f.pool, f.user_id, debt_request(&f, -20.0))
+        .await
+        .unwrap();
+    let before = count_user_transactions(&f.pool, f.user_id);
+
+    let result = {
+        let _fail = InjectedWriteFailure::new(
+            &f.pool,
+            "INSERT",
+            "transaction_splits",
+            &format!("NEW.person_id = '{}'", f.person_id),
+        );
+        debt_service::settle_debt(&f.pool, f.person_id, f.user_id, 20.0, f.account_id).await
+    };
+
+    assert!(result.is_err(), "the injected failure must surface");
+    assert_eq!(
+        count_user_transactions(&f.pool, f.user_id),
+        before,
+        "no settlement may be left that moved money without reducing the debt"
+    );
+    let debt = debt_service::calculate_debt_for_person(&f.pool, f.person_id, f.user_id)
+        .await
+        .unwrap();
+    assert_eq!(BigDecimal::from_str(&debt).unwrap(), BigDecimal::from(-20));
 }

@@ -114,7 +114,7 @@ fn dec(value: &str) -> BigDecimal {
 
 /// A four-member group splits FIVE ways, because the owner pays a share too.
 ///
-/// This is the brief's "the payer is a member too": "Thai Massaaaaa" has five members
+/// The payer is a member too: "Thai Massaaaaa" has five members
 /// including him, so the split is five ways, not four. MOC stores a row only for the
 /// other party (the payer's share is derived as `|amount| - sum(splits)` at push
 /// time), so four rows of a fifth each IS a five-way split.
@@ -2113,8 +2113,7 @@ async fn setup_api_group_ctx(label: &str) -> ApiGroupCtx {
 /// A PUT that sets, changes, and clears `split_group_id` moves the STORED value each
 /// time.
 ///
-/// This is the test the brief asked for by name, and the one that catches the most
-/// likely way this feature ships broken. `UpdateTransactionRequest` carries no
+/// This catches the most likely way this feature ships broken. `UpdateTransactionRequest` carries no
 /// `#[serde(deny_unknown_fields)]` — deliberately, since the frontend posts
 /// create-shaped bodies to the update endpoint — so if `split_group_id` were missing
 /// from that struct the PUT would return 200 and silently discard it. There are two
@@ -3669,8 +3668,8 @@ async fn test_a_computed_amount_is_refused_with_and_without_splits() {
 ///
 /// ⛔ THE REFUSAL HALF OF B2, WHICH WAS SPECIFIED AND THEN NOT BUILT.
 ///
-/// The brief asked for "the mirror of `..._with_no_amount_sent`: amount sent, splits NOT" --
-/// a refusal. Two acceptance tests were written instead and the refusal was never added, so
+/// The required behaviour is the mirror of `..._with_no_amount_sent` (amount sent, splits
+/// NOT): a refusal. Two acceptance tests were written instead and the refusal was never added, so
 /// every amount-only `PUT` in the whole integration suite asserted 200. ⇒ The one test cited
 /// as covering this arm, `test_splits_above_the_stored_amount_are_refused_with_no_amount_sent`,
 /// sends `splits` and no amount: that is the `Some` arm, which existed before this change.
@@ -5557,4 +5556,214 @@ async fn test_import_paid_by_me_is_all_or_nothing() {
         ]),
     );
     assert_import_is_all_or_nothing(&fx, &expense, "Newly Owing").await;
+}
+
+// ============================================================================
+// #113: deferred review items
+// ============================================================================
+
+/// A bulk sync of N grouped transactions reads the provider's groups ONCE.
+///
+/// Every grouped push validates membership against `get_groups`, which on Splitwise
+/// returns every group with every member. Before the run cache, a three-item bulk sync
+/// made three of those calls, and a 429 on any of them failed that push.
+#[tokio::test]
+async fn test_bulk_sync_reads_provider_groups_once_per_run() {
+    use master_of_coin_backend::models::bulk_sync::{SyncAction, SyncItem};
+    use master_of_coin_backend::services::bulk_sync_service::execute_bulk_sync;
+
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let items: Vec<SyncItem> = ["-101.00", "-102.00", "-103.00"]
+        .iter()
+        .map(|amount| SyncItem {
+            action: SyncAction::Push,
+            transaction_id: Some(fx.add_group_transaction(
+                "Grouped bulk push",
+                amount,
+                "2026-12-01T12:00:00Z",
+            )),
+            external_expense_id: None,
+            provider_type: None,
+        })
+        .collect();
+
+    let report = execute_bulk_sync(&fx.service, &fx.pool, fx.user_id, items).await;
+
+    assert_eq!(report.summary.succeeded, 3, "report: {:?}", report.items);
+    assert_eq!(fx.stub.created_count(), 3);
+    assert_eq!(
+        fx.stub.created_group_ids(),
+        vec![Some(103_140_176_i64); 3],
+        "Every pushed expense must still land in the mapped group"
+    );
+    assert_eq!(
+        fx.stub.get_groups_calls(),
+        1,
+        "One bulk run must read the provider's groups once, not once per item"
+    );
+}
+
+/// Outside a run nothing is cached: two separate pushes read the groups twice, so a
+/// provider-side membership change is seen by the next single push.
+#[tokio::test]
+async fn test_single_pushes_read_provider_groups_fresh() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+
+    for amount in ["-111.00", "-112.00"] {
+        let transaction =
+            fx.add_group_transaction("Grouped single push", amount, "2026-12-02T12:00:00Z");
+        fx.service
+            .sync_transaction(transaction)
+            .await
+            .expect("Sync should succeed");
+    }
+
+    assert_eq!(fx.stub.created_count(), 2);
+    assert_eq!(
+        fx.stub.get_groups_calls(),
+        2,
+        "A push outside a sync run must not reuse an earlier listing"
+    );
+}
+
+/// A failed listing is not cached: the next push in the same run asks again.
+#[tokio::test]
+async fn test_a_failed_group_listing_is_not_cached_for_the_run() {
+    let fx = setup_group_fixture(GroupFixtureOptions {
+        shape: ProviderGroupShape::NotSupported,
+        ..GroupFixtureOptions::default()
+    });
+    let run = fx.service.for_sync_run();
+
+    for amount in ["-121.00", "-122.00"] {
+        let transaction =
+            fx.add_group_transaction("Unlistable group", amount, "2026-12-03T12:00:00Z");
+        assert!(run.sync_transaction(transaction).await.is_err());
+    }
+
+    assert_eq!(fx.stub.created_count(), 0);
+    assert_eq!(fx.stub.get_groups_calls(), 2);
+}
+
+/// Give the API context's user a second provider and map `group_a` on both, the state
+/// the day SplitPro can list its groups. Returns (splitwise_id, splitpro_id).
+fn map_group_on_two_providers(ctx: &ApiGroupCtx) -> (Uuid, Uuid) {
+    let mut conn = ctx.pool.get().expect("Failed to get DB connection");
+    let mut ids = Vec::new();
+    for (provider_type, external_group_id) in [
+        (SplitProviderType::Splitwise, "7771"),
+        (SplitProviderType::SplitPro, "8881"),
+    ] {
+        let provider = diesel::insert_into(split_providers::table)
+            .values(&NewSplitProvider {
+                user_id: ctx._cleanup.user_id,
+                provider_type,
+                credentials: json!({"encrypted": "unused-by-config-endpoints"}),
+                is_active: true,
+            })
+            .get_result::<SplitProvider>(&mut conn)
+            .expect("Failed to create split provider");
+        diesel::insert_into(split_group_configs::table)
+            .values(&NewSplitGroupConfig {
+                split_group_id: ctx.group_a,
+                split_provider_id: provider.id,
+                external_group_id: external_group_id.to_string(),
+            })
+            .execute(&mut conn)
+            .expect("Failed to map group");
+        ids.push(provider.id);
+    }
+    (ids[0], ids[1])
+}
+
+fn stored_config_providers(pool: &DbPool, group_id: Uuid) -> Vec<Uuid> {
+    let mut conn = pool.get().expect("Failed to get DB connection");
+    let mut ids = split_group_configs::table
+        .filter(split_group_configs::split_group_id.eq(group_id))
+        .select(split_group_configs::split_provider_id)
+        .load::<Uuid>(&mut conn)
+        .expect("Failed to load configs");
+    ids.sort();
+    ids
+}
+
+/// With two mappings, `DELETE /config` used to unlink whichever sorted first. It now
+/// refuses until the caller names one, and then removes exactly that one.
+#[tokio::test]
+async fn test_config_endpoints_name_the_mapping_when_a_group_has_two() {
+    let ctx = setup_api_group_ctx("twomaps").await;
+    let (splitwise_id, splitpro_id) = map_group_on_two_providers(&ctx);
+    let base = format!("/api/v1/split-groups/{}/config", ctx.group_a);
+
+    let response = delete_authenticated(&ctx.server, &base, &ctx.token).await;
+    assert_status(&response, 422);
+    assert!(response.text().contains("split_provider_id"));
+    let mut both = vec![splitwise_id, splitpro_id];
+    both.sort();
+    assert_eq!(
+        stored_config_providers(&ctx.pool, ctx.group_a),
+        both,
+        "An unnamed delete must remove nothing"
+    );
+
+    let response = get_authenticated(&ctx.server, &base, &ctx.token).await;
+    assert_status(&response, 422);
+
+    let named = format!("{}?split_provider_id={}", base, splitpro_id);
+    let config: serde_json::Value =
+        extract_json(get_authenticated(&ctx.server, &named, &ctx.token).await);
+    assert_eq!(config["split_provider_id"], splitpro_id.to_string());
+    assert_eq!(config["external_group_id"], "8881");
+
+    let response = delete_authenticated(&ctx.server, &named, &ctx.token).await;
+    assert_status(&response, 204);
+    assert_eq!(
+        stored_config_providers(&ctx.pool, ctx.group_a),
+        vec![splitwise_id],
+        "A named delete must remove that provider's mapping and only that one"
+    );
+
+    // Back to one mapping: the unnamed form works as it always did.
+    let config: serde_json::Value =
+        extract_json(get_authenticated(&ctx.server, &base, &ctx.token).await);
+    assert_eq!(config["split_provider_id"], splitwise_id.to_string());
+
+    // Naming a provider the group is not mapped on is a 404, not a fallback.
+    let response = delete_authenticated(&ctx.server, &named, &ctx.token).await;
+    assert_status(&response, 404);
+    assert_eq!(
+        stored_config_providers(&ctx.pool, ctx.group_a),
+        vec![splitwise_id]
+    );
+}
+
+/// `person_ids` is capped before validation issues one query per id.
+#[tokio::test]
+async fn test_group_member_list_is_capped() {
+    use master_of_coin_backend::handlers::split_groups::MAX_SPLIT_GROUP_MEMBERS;
+
+    let ctx = setup_api_group_ctx("membercap").await;
+    let too_many: Vec<Uuid> = (0..=MAX_SPLIT_GROUP_MEMBERS)
+        .map(|_| Uuid::new_v4())
+        .collect();
+
+    let response = post_authenticated(
+        &ctx.server,
+        "/api/v1/split-groups",
+        &ctx.token,
+        &json!({"name": "Too big", "person_ids": too_many}),
+    )
+    .await;
+    assert_status(&response, 422);
+    assert!(response.text().contains("at most"));
+
+    let response = put_authenticated(
+        &ctx.server,
+        &format!("/api/v1/split-groups/{}/members", ctx.group_a),
+        &ctx.token,
+        &json!({"person_ids": too_many}),
+    )
+    .await;
+    assert_status(&response, 422);
+    assert!(response.text().contains("at most"));
 }

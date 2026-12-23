@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bigdecimal::BigDecimal;
 use chrono::Utc;
@@ -24,8 +24,8 @@ use crate::schema::{
     accounts, person_split_configs, split_providers, transaction_splits, transactions,
 };
 use crate::services::split_provider::{
-    CreateExternalExpense, ExpenseUser, ExternalExpenseDetail, SplitProvider, SplitProviderError,
-    UpdateExternalExpense, all_providers,
+    CreateExternalExpense, ExpenseUser, ExternalExpenseDetail, ExternalGroup, SplitProvider,
+    SplitProviderError, UpdateExternalExpense, all_providers,
 };
 use crate::types::{CurrencyCode, SplitProviderType};
 use crate::utils::encryption;
@@ -33,11 +33,20 @@ use crate::utils::encryption;
 /// Maximum number of retry attempts for failed syncs
 const MAX_RETRY_COUNT: i32 = 5;
 
+/// Provider group listings cached for one sync run, keyed by provider row id.
+type GroupsCache = Arc<Mutex<HashMap<Uuid, Vec<ExternalGroup>>>>;
+
 /// Service for syncing transaction splits to external split providers
 #[derive(Clone)]
 pub struct SplitSyncService {
     pool: DbPool,
     providers: Arc<HashMap<SplitProviderType, Arc<dyn SplitProvider>>>,
+    /// Provider groups already read during this sync run, keyed by provider row id.
+    ///
+    /// `None` outside a run: a single push always reads the groups fresh. A bulk sync
+    /// calls [`Self::for_sync_run`] so N grouped pushes share ONE `get_groups` call
+    /// instead of making N heavy calls against a rate-limited API (#113).
+    groups_cache: Option<GroupsCache>,
 }
 
 impl SplitSyncService {
@@ -46,7 +55,48 @@ impl SplitSyncService {
         Self {
             pool,
             providers: Arc::new(all_providers()),
+            groups_cache: None,
         }
+    }
+
+    /// A copy of this service for one sync run, with its own empty provider-groups cache.
+    ///
+    /// Group listings read during the run are reused for the rest of it, then dropped
+    /// with the copy, so a later run (or a single push) sees provider-side changes.
+    pub fn for_sync_run(&self) -> Self {
+        Self {
+            pool: self.pool.clone(),
+            providers: self.providers.clone(),
+            groups_cache: Some(Arc::new(Mutex::new(HashMap::new()))),
+        }
+    }
+
+    /// The provider's groups: from this run's cache when there is one, else fetched.
+    /// Only successful listings are cached, so a failure is retried by the next push.
+    async fn provider_groups(
+        &self,
+        provider_id: Uuid,
+        provider: &Arc<dyn SplitProvider>,
+        credentials: &serde_json::Value,
+    ) -> Result<Vec<ExternalGroup>, SplitProviderError> {
+        if let Some(cache) = &self.groups_cache {
+            let cached = cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get(&provider_id)
+                .cloned();
+            if let Some(groups) = cached {
+                return Ok(groups);
+            }
+        }
+        let groups = provider.get_groups(credentials).await?;
+        if let Some(cache) = &self.groups_cache {
+            cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(provider_id, groups.clone());
+        }
+        Ok(groups)
     }
 
     /// Create a SplitSyncService with an explicit provider registry.
@@ -62,6 +112,7 @@ impl SplitSyncService {
         Self {
             pool,
             providers: Arc::new(providers),
+            groups_cache: None,
         }
     }
 
@@ -925,7 +976,10 @@ impl SplitSyncService {
         // 4. The group must still exist on the provider and must contain everyone.
         //    Splitwise mis-files or rejects an expense whose users are not in the
         //    group, and that failure surfaces as a successful-looking sync.
-        let provider_groups = match provider.get_groups(credentials).await {
+        let provider_groups = match self
+            .provider_groups(provider_id, provider, credentials)
+            .await
+        {
             Ok(groups) => groups,
             Err(SplitProviderError::NotSupported(_)) => {
                 return Err(ApiError::Validation(

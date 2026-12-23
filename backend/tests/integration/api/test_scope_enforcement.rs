@@ -391,3 +391,67 @@ async fn test_scope_enforcement_all_resources() {
 
     assert_status(&create_response, 422);
 }
+
+/// `GET /integrations/providers/:id/groups` lists every provider group with every
+/// member's name, so it needs the People read scope like the split-group routes it
+/// serves (#113). Before, an API key with any one scope could read it.
+#[tokio::test]
+async fn test_provider_groups_require_people_read_scope() {
+    let server = create_test_server().await;
+    let timestamp = Utc::now().timestamp_nanos_opt().unwrap();
+
+    let auth = register_test_user(
+        &server,
+        &format!("groups_scope_{}", timestamp),
+        &format!("groups_scope_{}@example.com", timestamp),
+        "SecurePass123!",
+        "Groups Scope User",
+    )
+    .await;
+
+    let path = format!(
+        "/api/v1/integrations/providers/{}/groups",
+        uuid::Uuid::new_v4()
+    );
+
+    for (name, people, expected) in [
+        ("Transactions Only", vec![], 403),
+        ("People Read", vec![ScopePermission::Read], 404),
+    ] {
+        let request = CreateApiKeyRequest {
+            name: name.to_string(),
+            scopes: ApiKeyScopes {
+                transactions: vec![ScopePermission::Read],
+                accounts: vec![],
+                budgets: vec![],
+                categories: vec![],
+                people,
+            },
+            expires_in_days: Some(90),
+        };
+        let create_response = server
+            .post("/api/v1/api-keys")
+            .add_header("Authorization", format!("Bearer {}", auth.token))
+            .json(&request)
+            .await;
+        assert_status(&create_response, 201);
+        let api_key = extract_json::<CreateApiKeyResponse>(create_response).key;
+
+        let response = server
+            .get(&path)
+            .add_header("Authorization", format!("Bearer {}", api_key))
+            .await;
+        // 404 = past the scope check, at the handler's "provider not found".
+        assert_status(&response, expected);
+        if expected == 403 {
+            assert!(response.text().contains("People"));
+        }
+    }
+
+    // JWT sessions (the app itself) keep full access.
+    let response = server
+        .get(&path)
+        .add_header("Authorization", format!("Bearer {}", auth.token))
+        .await;
+    assert_status(&response, 404);
+}

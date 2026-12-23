@@ -961,9 +961,16 @@ pub fn create_router_with_static_dir(state: AppState, static_dir: impl Into<Path
             "/integrations/providers/:id/friends",
             get(handlers::split_providers::get_provider_friends),
         )
+        // Lists every group on the provider with every member's name, so it carries the
+        // same People-read scope as the split-group routes it serves (#113). The sibling
+        // routes above keep their existing scope-free behaviour.
         .route(
             "/integrations/providers/:id/groups",
-            get(handlers::split_groups::get_provider_groups),
+            get(handlers::split_groups::get_provider_groups).layer(middleware::from_fn(
+                |auth, req, next| {
+                    require_scope(ResourceType::People, OperationType::Read, auth, req, next)
+                },
+            )),
         )
         // Investment providers - with scope enforcement (uses Accounts scope)
         .route(

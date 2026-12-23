@@ -400,14 +400,23 @@ the people these groups are made of.
 | PUT | `/split-groups/:id` | `update` (rename) |
 | DELETE | `/split-groups/:id` | `delete` |
 | PUT | `/split-groups/:id/members` | `set_members` (whole-set replace) |
-| GET | `/split-groups/:id/config` | `get_config` |
+| GET | `/split-groups/:id/config` | `get_config` (optional `?split_provider_id=`) |
 | PUT | `/split-groups/:id/config` | `set_config` (upsert) |
-| DELETE | `/split-groups/:id/config` | `delete_config` |
-| GET | `/integrations/providers/:id/groups` | `get_provider_groups` (no scope check, matching the sibling `/friends` route) |
+| DELETE | `/split-groups/:id/config` | `delete_config` (optional `?split_provider_id=`) |
+| GET | `/integrations/providers/:id/groups` | `get_provider_groups` (People read scope, #113) |
 
 `set_members` replaces the whole set in one call rather than exposing
 add-one/remove-one endpoints: membership is always edited as a list in the UI, and a
-whole-set PUT cannot leave a half-applied edit.
+whole-set PUT cannot leave a half-applied edit. `person_ids` is capped at 100 on create
+and `set_members` (422 above that), because ownership validation is one query per id.
+
+`get_config` / `delete_config` act on the named provider's mapping when
+`split_provider_id` is given. Without it they act on the group's only mapping, and
+return 422 when the group is mapped on more than one provider, so an unlink is never
+inferred (#113).
+
+Grouped pushes read the provider's groups once per bulk sync run
+(`SplitSyncService::for_sync_run`); single pushes always read them fresh (#113).
 
 ## Layering
 

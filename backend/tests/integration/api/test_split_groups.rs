@@ -5155,7 +5155,7 @@ impl CountedGroupSeed {
             }
         }
 
-        if index % 2 == 0 {
+        if index.is_multiple_of(2) {
             diesel::insert_into(split_group_configs::table)
                 .values(&NewSplitGroupConfig {
                     split_group_id: group.id,
@@ -5216,7 +5216,7 @@ fn assert_counted_group(group: &serde_json::Value, splitwise_id: Uuid) {
         .map(|member| member["has_provider_mapping"].as_bool().unwrap())
         .collect();
 
-    if index % 2 == 0 {
+    if index.is_multiple_of(2) {
         assert_eq!(
             group["config"]["split_provider_id"],
             splitwise_id.to_string()

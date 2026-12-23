@@ -11,10 +11,13 @@ use chrono::Utc;
 use diesel::prelude::*;
 use master_of_coin_backend::{
     DbPool,
-    models::{CreateDebtTransactionRequest, NewTransactionSplit},
+    models::{
+        CreateAccountRequest, CreateDebtTransactionRequest, NewTransactionSplit,
+        UpdateAccountRequest,
+    },
     repositories,
-    schema::{debt_transaction_metadata, transaction_splits, transactions},
-    services::{debt_transaction_service, transaction_service},
+    schema::{accounts, debt_transaction_metadata, transaction_splits, transactions},
+    services::{account_service, debt_transaction_service, transaction_service},
 };
 use std::str::FromStr;
 use uuid::Uuid;
@@ -193,4 +196,83 @@ async fn soft_delete_writes_nothing_when_it_fails() {
         .unwrap();
     assert!(still_live, "a failed soft delete leaves the row live");
     assert_eq!(count_splits(&f.pool, txn.id), 1);
+}
+
+// ============================================================================
+// account_service: create_account / update_account
+// ============================================================================
+
+fn count_user_accounts(pool: &DbPool, user_id: Uuid) -> i64 {
+    let mut conn = pool.get().unwrap();
+    accounts::table
+        .filter(accounts::user_id.eq(user_id))
+        .count()
+        .get_result(&mut conn)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn create_account_leaves_no_account_when_the_opening_balance_fails() {
+    let f = fixture();
+    let accounts_before = count_user_accounts(&f.pool, f.user_id);
+    let request: CreateAccountRequest = serde_json::from_value(serde_json::json!({
+        "name": "Savings with an opening balance",
+        "account_type": "SAVINGS",
+        "initial_balance": 250.0,
+    }))
+    .unwrap();
+
+    let result = {
+        let _fail = InjectedWriteFailure::new(
+            &f.pool,
+            "INSERT",
+            "transactions",
+            &format!("NEW.user_id = '{}'", f.user_id),
+        );
+        account_service::create_account(&f.pool, f.user_id, request).await
+    };
+
+    assert!(result.is_err(), "the injected failure must surface");
+    assert_eq!(
+        count_user_accounts(&f.pool, f.user_id),
+        accounts_before,
+        "no account may be left behind without its opening balance"
+    );
+    assert_eq!(count_user_transactions(&f.pool, f.user_id), 0);
+}
+
+#[tokio::test]
+async fn update_account_keeps_the_old_name_when_archiving_fails() {
+    let f = fixture();
+    let request: UpdateAccountRequest = serde_json::from_value(serde_json::json!({
+        "name": "Renamed and archived",
+        "is_active": false,
+    }))
+    .unwrap();
+
+    let result = {
+        let _fail = InjectedWriteFailure::new(
+            &f.pool,
+            "UPDATE",
+            "accounts",
+            &format!(
+                "OLD.id = '{}' AND NEW.archived_at IS DISTINCT FROM OLD.archived_at",
+                f.account_id
+            ),
+        );
+        account_service::update_account(&f.pool, f.account_id, f.user_id, request).await
+    };
+
+    assert!(result.is_err(), "the injected failure must surface");
+    let mut conn = f.pool.get().unwrap();
+    let (name, archived_at): (String, Option<chrono::DateTime<Utc>>) = accounts::table
+        .find(f.account_id)
+        .select((accounts::name, accounts::archived_at))
+        .first(&mut conn)
+        .unwrap();
+    assert_eq!(
+        name, "Atomic Account",
+        "the rename must roll back with the archive"
+    );
+    assert_eq!(archived_at, None);
 }

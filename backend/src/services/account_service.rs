@@ -46,13 +46,14 @@ pub async fn create_account(
         notes: request.notes.clone(),
     };
 
-    let account = repositories::account::create_account(pool, user_id, new_account).await?;
+    // The account and its opening-balance transaction are written together (#116): a
+    // failed opening balance used to leave the account behind with the wrong balance.
+    let opening_balance = initial_balance.filter(|balance| *balance != BigDecimal::from(0));
+    let account = repositories::in_transaction(pool, "create_account", move |conn| {
+        let account = repositories::account::create_account_conn(conn, user_id, new_account)?;
 
-    tracing::info!("Created account {} for user {}", account.id, user_id);
-
-    // If initial balance provided, create an initial transaction
-    if let Some(balance) = initial_balance {
-        if balance != BigDecimal::from(0) {
+        // If initial balance provided, create an initial transaction
+        if let Some(balance) = opening_balance {
             let initial_transaction = NewTransaction {
                 user_id,
                 account_id: account.id,
@@ -63,16 +64,17 @@ pub async fn create_account(
                 notes: Some("Initial account balance".to_string()), // TODO: Consider making this configurable or translatable
                 split_group_id: None,
             };
-
-            repositories::transaction::create_transaction(pool, user_id, initial_transaction)
-                .await?;
-
+            repositories::transaction::create_transaction_conn(conn, initial_transaction)?;
             tracing::info!(
                 "Created initial balance transaction for account {}",
                 account.id
             );
         }
-    }
+        Ok(account)
+    })
+    .await?;
+
+    tracing::info!("Created account {} for user {}", account.id, user_id);
 
     // Calculate current balance
     let balance = calculate_account_balance(pool, account.id).await?;
@@ -176,20 +178,24 @@ pub async fn update_account(
         notes: request.notes,
     };
 
-    // Update account
-    let mut updated = repositories::account::update_account(pool, account_id, updates).await?;
-
+    // Update account, and archive/unarchive it, in one DB transaction (#116).
     // `is_active` maps onto archived_at (false archives, true unarchives).
-    if let Some(active) = request.is_active
-        && active == updated.archived_at.is_some()
-    {
-        let archived_at = if active {
-            None
-        } else {
-            Some(chrono::Utc::now())
-        };
-        updated = repositories::account::set_archived_at(pool, account_id, archived_at).await?;
-    }
+    let is_active = request.is_active;
+    let updated = repositories::in_transaction(pool, "update_account", move |conn| {
+        let updated = repositories::account::update_account_conn(conn, account_id, updates)?;
+        match is_active {
+            Some(active) if active == updated.archived_at.is_some() => {
+                let archived_at = if active {
+                    None
+                } else {
+                    Some(chrono::Utc::now())
+                };
+                repositories::account::set_archived_at_conn(conn, account_id, archived_at)
+            }
+            _ => Ok(updated),
+        }
+    })
+    .await?;
 
     tracing::info!("Updated account {} for user {}", account_id, user_id);
 

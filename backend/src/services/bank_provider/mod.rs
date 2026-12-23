@@ -68,6 +68,23 @@ pub trait BankProvider: Send + Sync {
     /// New access token and refresh token
     async fn refresh_token(&self, refresh_token: &str) -> Result<BankTokens, BankProviderError>;
 
+    /// Generate a link that takes the user straight to their bank to confirm
+    /// access again for an existing connection, keeping its accounts.
+    ///
+    /// The callback comes back to `redirect_uri` with a `code` and `state`, the
+    /// same as the first-time flow. Providers (or banks) without a reauth flow
+    /// return an error, and the caller falls back to [`Self::generate_auth_url`].
+    async fn generate_reauth_url(
+        &self,
+        _refresh_token: &str,
+        _state: &str,
+        _redirect_uri: &str,
+    ) -> Result<String, BankProviderError> {
+        Err(BankProviderError::ConfigurationError(
+            "Reauthentication is not supported by this provider".to_string(),
+        ))
+    }
+
     /// Fetch all accounts from the connected bank
     ///
     /// # Arguments

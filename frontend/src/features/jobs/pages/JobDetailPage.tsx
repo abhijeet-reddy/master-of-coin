@@ -1,4 +1,4 @@
-import { CircleX, RefreshCw, Split } from 'lucide-react';
+import { CircleX, Link2, RefreshCw, Split } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { PageActions } from '@/app/shell/PageActions';
@@ -43,6 +43,8 @@ import {
   prettyJson,
 } from '../lib/jobModel';
 import { useBankOptions } from '@/features/schedules/hooks/useScheduleQueries';
+import { useConnectBank } from '@/features/accounts/hooks/useAccountMutations';
+import { useBankProviders } from '@/features/accounts/hooks/useAccountQueries';
 import styles from '../components/Jobs.module.css';
 
 const JOBS_CRUMB = [{ label: 'Jobs', to: '/jobs' }];
@@ -125,6 +127,8 @@ function JobBody({ type, job }: { type: JobType; job: BackgroundJobDetail }) {
   const retry = useRetryJob(type);
   const [wizard, setWizard] = useState(0);
   const [wizardOpen, setWizardOpen] = useState(false);
+  const expiredBank = useExpiredBank(type, job);
+  const connect = useConnectBank();
 
   const elapsed = active
     ? durationMs(job.started_at, new Date(now).toISOString())
@@ -152,7 +156,7 @@ function JobBody({ type, job }: { type: JobType; job: BackgroundJobDetail }) {
             Sync with provider
           </Button>
         ) : null}
-        {!active && canRetry(type, job.input) ? (
+        {!active && !expiredBank && canRetry(type, job.input) ? (
           <Button
             icon={<RefreshCw aria-hidden />}
             loading={retry.isPending}
@@ -206,6 +210,19 @@ function JobBody({ type, job }: { type: JobType; job: BackgroundJobDetail }) {
             <CircleX aria-hidden />
             <span>{job.error || 'The job failed without an error message.'}</span>
           </p>
+          {expiredBank ? (
+            <div className={styles.errorAction}>
+              <Button
+                size={ControlSize.Sm}
+                variant={ButtonVariant.Primary}
+                icon={<Link2 aria-hidden />}
+                loading={connect.isPending}
+                onClick={() => connect.mutate(expiredBank.account_id)}
+              >
+                Reconnect bank
+              </Button>
+            </div>
+          ) : null}
         </Panel>
       ) : null}
 
@@ -227,6 +244,20 @@ function JobBody({ type, job }: { type: JobType; job: BackgroundJobDetail }) {
       ) : null}
     </div>
   );
+}
+
+/**
+ * For a failed bank sync: the job's bank connection when the bank now asks the
+ * user to confirm access again (consent expired), so the page offers Reconnect
+ * instead of a sync that would be refused.
+ */
+function useExpiredBank(type: JobType, job: BackgroundJobDetail) {
+  const banks = useBankProviders();
+  const failedBankSync = type === JobType.BANK_SYNC && job.status === JobStatus.FAILED;
+  const id = failedBankSync ? job.input?.bank_provider_id : undefined;
+  if (typeof id !== 'string') return null;
+  const p = banks.data?.find((b) => b.id === id);
+  return p && !p.is_active && !p.disconnected_at ? p : null;
 }
 
 function ReportSection({ type, query }: { type: JobType; query: ReturnType<typeof useJobReport> }) {

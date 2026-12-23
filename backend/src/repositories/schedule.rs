@@ -136,6 +136,27 @@ impl ScheduleRepository {
         })
     }
 
+    /// Move a due schedule to its next run without creating a job (the run is
+    /// skipped). `last_run_at` is left alone because nothing ran.
+    pub fn skip_run(
+        pool: &DbPool,
+        schedule_id: Uuid,
+        next_run_at: DateTime<Utc>,
+    ) -> ApiResult<usize> {
+        let mut conn = pool.get().map_err(|e| {
+            tracing::error!("Failed to get DB connection: {}", e);
+            ApiError::Internal
+        })?;
+
+        let count = diesel::update(schedules::table.find(schedule_id))
+            .set((
+                schedules::next_run_at.eq(next_run_at),
+                schedules::updated_at.eq(diesel::dsl::now),
+            ))
+            .execute(&mut conn)?;
+        Ok(count)
+    }
+
     /// Find recent background jobs associated with a schedule by querying
     /// the `input->>'schedule_id'` JSONB field.
     ///

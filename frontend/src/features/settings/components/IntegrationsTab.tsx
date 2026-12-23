@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { SplitProviderType, type SplitProvider } from '@/api/types';
+import { ReconnectBanner } from '@/features/accounts';
 import {
   Button,
   ButtonVariant,
@@ -30,6 +31,7 @@ export function IntegrationsTab() {
   return (
     <div className={styles.tabBody}>
       <SplitPanel />
+      <ReconnectBanner />
       <LinksPanel />
     </div>
   );

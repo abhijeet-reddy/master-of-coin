@@ -15,6 +15,7 @@ import {
 import { AccountDialogsProvider } from '../components/AccountDialogsProvider';
 import { AccountGroupSection, ArchivedGroup, type CardContext } from '../components/AccountGroups';
 import { ExposurePanel, TotalPanel } from '../components/OverviewPanels';
+import { ReconnectBanner } from '../components/ReconnectBanner';
 import { useAccountDialogs } from '../hooks/accountDialogs';
 import {
   useAllAccounts,
@@ -57,6 +58,7 @@ function AccountsView() {
           Add account
         </Button>
       </PageActions>
+      <ReconnectBanner />
       <PanelState
         query={{
           ...query,

@@ -10,6 +10,7 @@ import {
   BrokerEnv,
 } from '@/features/accounts/forms/accountForm';
 import {
+  accountsNeedingReauth,
   accountsOverview,
   archiveNeedsWarning,
   balanceHistory,
@@ -330,15 +331,39 @@ describe('account form', () => {
 });
 
 describe('bank connect return', () => {
+  it('lists accounts whose bank asks to confirm access again (#140)', () => {
+    const live = { account_id: 'a', is_active: true, disconnected_at: null };
+    const expired = { account_id: 'b', is_active: false, disconnected_at: null };
+    const off = { account_id: 'c', is_active: false, disconnected_at: '2026-12-21T10:00:00Z' };
+    const archivedExpired = { account_id: 'd', is_active: false, disconnected_at: null };
+    const accounts = [
+      acct('a', AccountType.CHECKING, 0),
+      acct('b', AccountType.CHECKING, 0),
+      acct('c', AccountType.CHECKING, 0),
+      acct('d', AccountType.CHECKING, 0, { archived_at: '2026-12-01T00:00:00Z' }),
+    ];
+    expect(
+      accountsNeedingReauth([live, expired, off, archivedExpired], accounts).map((a) => a.id)
+    ).toEqual(['b']);
+    expect(accountsNeedingReauth([live], accounts)).toEqual([]);
+  });
   it('reads the callback outcome', () => {
     expect(readBankReturn('?bank_connected=true').kind).toBe(BankReturn.Connected);
     expect(readBankReturn('?bank_error=denied')).toEqual({
       kind: BankReturn.Failed,
       message: 'denied',
+      syncJobId: null,
     });
     expect(readBankReturn('?tab=x').kind).toBe(BankReturn.None);
     expect(bankReturnPath('a1')).toBe('/accounts/a1');
     expect(bankReturnPath(null)).toBe('/accounts');
+  });
+
+  it('lands on the catch-up sync after reconnecting an expired bank', () => {
+    const r = readBankReturn('?bank_connected=true&bank_sync_job=j9');
+    expect(r).toEqual({ kind: BankReturn.Connected, message: null, syncJobId: 'j9' });
+    expect(bankReturnPath('a1', r.syncJobId)).toBe('/jobs/bank-sync/j9');
+    expect(readBankReturn('?bank_connected=true').syncJobId).toBeNull();
   });
 });
 

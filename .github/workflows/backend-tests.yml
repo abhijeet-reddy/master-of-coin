@@ -80,6 +80,9 @@ jobs:
       - name: Check formatting
         run: cargo fmt --check
 
+      - name: Test the test-manifest check
+        run: bash scripts/test-check-test-manifest.sh
+
       - name: Build the test binaries
         run: cargo test --no-run --tests
 
@@ -117,7 +120,24 @@ jobs:
           exit $missing
 
       - name: Integration tests (database)
-        run: cargo test --test integration_database
+        shell: bash
+        run: |
+          set -eo pipefail
+          cargo test --test integration_database -- --color never \
+            | tee "$RUNNER_TEMP/integration-database.log"
+
+      # Suite-wide version of the step above: every test listed in tests/manifest/ must
+      # pass by name, and every passing test must be listed. A pass-count floor would
+      # miss a deletion made alongside an addition; this names the missing test. To
+      # remove or rename a test on purpose, regenerate the list with --update and commit
+      # it, so the removal is a visible line in the PR diff. (#119)
+      - name: Every listed test passed
+        shell: bash
+        run: |
+          status=0
+          bash scripts/check-test-manifest.sh integration_api "$RUNNER_TEMP/integration-api.log" || status=1
+          bash scripts/check-test-manifest.sh integration_database "$RUNNER_TEMP/integration-database.log" || status=1
+          exit $status
 
       # The tree has a backlog of clippy warnings that predate this workflow, so this
       # reports without gating. Tighten to `-D warnings` once the backlog is cleared.

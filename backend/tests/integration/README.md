@@ -289,6 +289,17 @@ cargo test --test integration
 
 Tests run in parallel by default for faster execution. Each test uses isolated database transactions or unique test data to prevent conflicts.
 
+### The Test Manifest (adding, removing or renaming a test)
+
+A deleted, renamed or `#[ignore]`d test doesn't fail `cargo test`. The suite just reports a smaller green result. So CI checks the names that passed against `tests/manifest/integration_api.txt` and `tests/manifest/integration_database.txt`, and fails on any difference in either direction (#119). After you add, remove or rename a test, run the binary and regenerate its list:
+
+```bash
+cargo test --test integration_api -- --test-threads=4 --color never | tee /tmp/api.log
+scripts/check-test-manifest.sh integration_api /tmp/api.log --update
+```
+
+Commit the manifest diff with the change. A removed test then shows up as a deleted line in review. Run the same script without `--update` to check a run locally.
+
 ### Example Test Execution
 
 ```bash

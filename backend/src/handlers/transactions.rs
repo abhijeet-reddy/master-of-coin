@@ -188,10 +188,14 @@ pub async fn delete(
             let soft = service.on_transaction_soft_deleted(id).await;
             let released = service.release_expenses(id).await;
             if let Err(e) = soft.and(released) {
+                let reason = match e {
+                    ApiError::External(message) => message,
+                    other => other.to_string(),
+                };
                 return Err(ApiError::External(format!(
                     "Not permanently deleted: the expense could not be deleted on the split \
                      provider, so the transaction stays in the trash. {}",
-                    e
+                    reason
                 )));
             }
         }

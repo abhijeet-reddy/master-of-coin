@@ -76,27 +76,34 @@ pub async fn upsert_config(
         ApiError::InternalWithMessage("Failed to get database connection".to_string())
     })?;
 
-    tokio::task::spawn_blocking(move || {
-        diesel::insert_into(person_split_configs::table)
-            .values(&new_config)
-            .on_conflict(person_split_configs::person_id)
-            .do_update()
-            .set((
-                person_split_configs::split_provider_id.eq(&new_config.split_provider_id),
-                person_split_configs::external_user_id.eq(&new_config.external_user_id),
-                person_split_configs::updated_at.eq(diesel::dsl::now),
-            ))
-            .get_result::<PersonSplitConfig>(&mut conn)
-    })
-    .await
-    .map_err(|e| {
-        tracing::error!("Task join error: {}", e);
-        ApiError::InternalWithMessage("Task execution error".to_string())
-    })?
-    .map_err(|e| {
-        tracing::error!("Failed to upsert person split config: {}", e);
-        ApiError::from(e)
-    })
+    tokio::task::spawn_blocking(move || upsert_config_conn(&mut conn, new_config))
+        .await
+        .map_err(|e| {
+            tracing::error!("Task join error: {}", e);
+            ApiError::InternalWithMessage("Task execution error".to_string())
+        })?
+}
+
+/// [`upsert_config`] on an existing connection, for use inside
+/// `repositories::in_transaction`.
+pub fn upsert_config_conn(
+    conn: &mut diesel::PgConnection,
+    new_config: NewPersonSplitConfig,
+) -> Result<PersonSplitConfig, ApiError> {
+    diesel::insert_into(person_split_configs::table)
+        .values(&new_config)
+        .on_conflict(person_split_configs::person_id)
+        .do_update()
+        .set((
+            person_split_configs::split_provider_id.eq(&new_config.split_provider_id),
+            person_split_configs::external_user_id.eq(&new_config.external_user_id),
+            person_split_configs::updated_at.eq(diesel::dsl::now),
+        ))
+        .get_result::<PersonSplitConfig>(conn)
+        .map_err(|e| {
+            tracing::error!("Failed to upsert person split config: {}", e);
+            ApiError::from(e)
+        })
 }
 
 /// Delete person split config
@@ -144,21 +151,30 @@ pub async fn find_by_external_user_id(
 
     let ext_id = external_user_id.to_string();
     tokio::task::spawn_blocking(move || {
-        person_split_configs::table
-            .filter(person_split_configs::external_user_id.eq(ext_id))
-            .filter(person_split_configs::split_provider_id.eq(split_provider_id))
-            .first::<PersonSplitConfig>(&mut conn)
-            .optional()
+        find_by_external_user_id_conn(&mut conn, &ext_id, split_provider_id)
     })
     .await
     .map_err(|e| {
         tracing::error!("Task join error: {}", e);
         ApiError::InternalWithMessage("Task execution error".to_string())
     })?
-    .map_err(|e| {
-        tracing::error!("Database error: {}", e);
-        ApiError::from(e)
-    })
+}
+
+/// [`find_by_external_user_id`] on an existing connection.
+pub fn find_by_external_user_id_conn(
+    conn: &mut diesel::PgConnection,
+    external_user_id: &str,
+    split_provider_id: Uuid,
+) -> Result<Option<PersonSplitConfig>, ApiError> {
+    person_split_configs::table
+        .filter(person_split_configs::external_user_id.eq(external_user_id))
+        .filter(person_split_configs::split_provider_id.eq(split_provider_id))
+        .first::<PersonSplitConfig>(conn)
+        .optional()
+        .map_err(|e| {
+            tracing::error!("Database error: {}", e);
+            ApiError::from(e)
+        })
 }
 
 /// The person's provider mapping, on a caller-supplied connection.

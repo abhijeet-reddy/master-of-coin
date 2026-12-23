@@ -253,28 +253,37 @@ pub async fn find_transfer_by_transaction_id(
     })?;
 
     tokio::task::spawn_blocking(move || {
-        transfers::table
-            .filter(
-                transfers::from_transaction_id
-                    .eq(transaction_id)
-                    .or(transfers::to_transaction_id.eq(transaction_id)),
-            )
-            .first(&mut conn)
-            .optional()
-            .map_err(|e| {
-                tracing::error!(
-                    "Failed to find transfer by transaction id {}: {}",
-                    transaction_id,
-                    e
-                );
-                ApiError::from(e)
-            })
+        find_transfer_by_transaction_id_conn(&mut conn, transaction_id)
     })
     .await
     .map_err(|e| {
         tracing::error!("Task join error: {}", e);
         ApiError::Internal
     })?
+}
+
+/// [`find_transfer_by_transaction_id`] on an existing connection, for use inside
+/// `repositories::in_transaction`.
+pub fn find_transfer_by_transaction_id_conn(
+    conn: &mut PgConnection,
+    transaction_id: Uuid,
+) -> Result<Option<Transfer>, ApiError> {
+    transfers::table
+        .filter(
+            transfers::from_transaction_id
+                .eq(transaction_id)
+                .or(transfers::to_transaction_id.eq(transaction_id)),
+        )
+        .first(conn)
+        .optional()
+        .map_err(|e| {
+            tracing::error!(
+                "Failed to find transfer by transaction id {}: {}",
+                transaction_id,
+                e
+            );
+            ApiError::from(e)
+        })
 }
 
 /// Find a transfer by its primary key.
@@ -418,35 +427,55 @@ pub async fn delete_transfer_and_transactions(
     })?;
 
     tokio::task::spawn_blocking(move || {
-        conn.transaction(|conn| {
-            // 1. Delete any transaction splits for both transactions
-            diesel::delete(
-                transaction_splits::table
-                    .filter(transaction_splits::transaction_id.eq_any(&[from_id, to_id])),
-            )
-            .execute(conn)?;
-
-            // 2. Delete both transactions (transfer row cascades automatically)
-            diesel::delete(transactions::table.filter(transactions::id.eq_any(&[from_id, to_id])))
-                .execute(conn)?;
-
-            Ok(())
-        })
-        .map_err(|e: diesel::result::Error| {
-            tracing::error!(
-                "Failed to delete transfer and transactions (from={}, to={}): {}",
-                from_id,
-                to_id,
-                e
-            );
-            ApiError::from(e)
-        })
+        conn.transaction(|conn| delete_transfer_ids_conn(conn, from_id, to_id))
     })
     .await
     .map_err(|e| {
         tracing::error!("Task join error: {}", e);
         ApiError::Internal
     })?
+}
+
+/// [`delete_transfer_and_transactions`] on an existing connection, for use inside
+/// `repositories::in_transaction` (which supplies the atomicity).
+pub fn delete_transfer_and_transactions_conn(
+    conn: &mut PgConnection,
+    transfer: &Transfer,
+) -> Result<(), ApiError> {
+    delete_transfer_ids_conn(
+        conn,
+        transfer.from_transaction_id,
+        transfer.to_transaction_id,
+    )
+}
+
+fn delete_transfer_ids_conn(
+    conn: &mut PgConnection,
+    from_id: Uuid,
+    to_id: Uuid,
+) -> Result<(), ApiError> {
+    let deleted = (|| -> Result<(), diesel::result::Error> {
+        // 1. Delete any transaction splits for both transactions
+        diesel::delete(
+            transaction_splits::table
+                .filter(transaction_splits::transaction_id.eq_any(&[from_id, to_id])),
+        )
+        .execute(conn)?;
+
+        // 2. Delete both transactions (transfer row cascades automatically)
+        diesel::delete(transactions::table.filter(transactions::id.eq_any(&[from_id, to_id])))
+            .execute(conn)?;
+        Ok(())
+    })();
+    deleted.map_err(|e| {
+        tracing::error!(
+            "Failed to delete transfer and transactions (from={}, to={}): {}",
+            from_id,
+            to_id,
+            e
+        );
+        ApiError::from(e)
+    })
 }
 
 /// Soft-delete both transactions that form a transfer.
@@ -465,30 +494,49 @@ pub async fn soft_delete_transfer_transactions(
         ApiError::Internal
     })?;
 
-    tokio::task::spawn_blocking(move || {
-        let now = Utc::now();
-        diesel::update(transactions::table.filter(transactions::id.eq_any(&[from_id, to_id])))
-            .set((
-                transactions::is_deleted.eq(true),
-                transactions::deleted_at.eq(now),
-            ))
-            .execute(&mut conn)
-            .map_err(|e| {
-                tracing::error!(
-                    "Failed to soft-delete transfer transactions (from={}, to={}): {}",
-                    from_id,
-                    to_id,
-                    e
-                );
-                ApiError::from(e)
-            })
-            .map(|_| ())
-    })
-    .await
-    .map_err(|e| {
-        tracing::error!("Task join error: {}", e);
-        ApiError::Internal
-    })?
+    tokio::task::spawn_blocking(move || soft_delete_transfer_ids_conn(&mut conn, from_id, to_id))
+        .await
+        .map_err(|e| {
+            tracing::error!("Task join error: {}", e);
+            ApiError::Internal
+        })?
+}
+
+/// [`soft_delete_transfer_transactions`] on an existing connection, for use inside
+/// `repositories::in_transaction`.
+pub fn soft_delete_transfer_transactions_conn(
+    conn: &mut PgConnection,
+    transfer: &Transfer,
+) -> Result<(), ApiError> {
+    soft_delete_transfer_ids_conn(
+        conn,
+        transfer.from_transaction_id,
+        transfer.to_transaction_id,
+    )
+}
+
+fn soft_delete_transfer_ids_conn(
+    conn: &mut PgConnection,
+    from_id: Uuid,
+    to_id: Uuid,
+) -> Result<(), ApiError> {
+    let now = Utc::now();
+    diesel::update(transactions::table.filter(transactions::id.eq_any(&[from_id, to_id])))
+        .set((
+            transactions::is_deleted.eq(true),
+            transactions::deleted_at.eq(now),
+        ))
+        .execute(conn)
+        .map_err(|e| {
+            tracing::error!(
+                "Failed to soft-delete transfer transactions (from={}, to={}): {}",
+                from_id,
+                to_id,
+                e
+            );
+            ApiError::from(e)
+        })
+        .map(|_| ())
 }
 
 /// Restore both transactions that form a transfer.

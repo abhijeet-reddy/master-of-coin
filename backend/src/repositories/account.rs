@@ -21,20 +21,28 @@ pub async fn create_account(
         ApiError::Internal
     })?;
 
-    tokio::task::spawn_blocking(move || {
-        diesel::insert_into(accounts::table)
-            .values(&new_account)
-            .get_result(&mut conn)
-            .map_err(|e| {
-                tracing::error!("Failed to create account for user {}: {}", user_id, e);
-                ApiError::from(e)
-            })
-    })
-    .await
-    .map_err(|e| {
-        tracing::error!("Task join error: {}", e);
-        ApiError::Internal
-    })?
+    tokio::task::spawn_blocking(move || create_account_conn(&mut conn, user_id, new_account))
+        .await
+        .map_err(|e| {
+            tracing::error!("Task join error: {}", e);
+            ApiError::Internal
+        })?
+}
+
+/// [`create_account`] on an existing connection, for use inside
+/// `repositories::in_transaction`.
+pub fn create_account_conn(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    new_account: NewAccount,
+) -> Result<Account, ApiError> {
+    diesel::insert_into(accounts::table)
+        .values(&new_account)
+        .get_result(conn)
+        .map_err(|e| {
+            tracing::error!("Failed to create account for user {}: {}", user_id, e);
+            ApiError::from(e)
+        })
 }
 
 /// Find account by ID
@@ -95,59 +103,64 @@ pub async fn update_account(
         ApiError::Internal
     })?;
 
-    tokio::task::spawn_blocking(move || {
-        // Apply updates one at a time
-        if let Some(name) = updates.name {
-            diesel::update(accounts::table.find(account_id))
-                .set(accounts::name.eq(name))
-                .execute(&mut conn)
-                .map_err(|e| {
-                    tracing::error!("Failed to update account name {}: {}", account_id, e);
-                    ApiError::from(e)
-                })?;
-        }
-        if let Some(account_type) = updates.account_type {
-            diesel::update(accounts::table.find(account_id))
-                .set(accounts::type_.eq(account_type))
-                .execute(&mut conn)
-                .map_err(|e| {
-                    tracing::error!("Failed to update account type {}: {}", account_id, e);
-                    ApiError::from(e)
-                })?;
-        }
-        if let Some(currency) = updates.currency {
-            diesel::update(accounts::table.find(account_id))
-                .set(accounts::currency.eq(currency))
-                .execute(&mut conn)
-                .map_err(|e| {
-                    tracing::error!("Failed to update account currency {}: {}", account_id, e);
-                    ApiError::from(e)
-                })?;
-        }
-        if let Some(notes) = updates.notes {
-            diesel::update(accounts::table.find(account_id))
-                .set(accounts::notes.eq(notes))
-                .execute(&mut conn)
-                .map_err(|e| {
-                    tracing::error!("Failed to update account notes {}: {}", account_id, e);
-                    ApiError::from(e)
-                })?;
-        }
+    tokio::task::spawn_blocking(move || update_account_conn(&mut conn, account_id, updates))
+        .await
+        .map_err(|e| {
+            tracing::error!("Task join error: {}", e);
+            ApiError::Internal
+        })?
+}
 
-        // Return the updated account
-        accounts::table
-            .find(account_id)
-            .first(&mut conn)
+/// [`update_account`] on an existing connection, for use inside
+/// `repositories::in_transaction`.
+pub fn update_account_conn(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    updates: UpdateAccount,
+) -> Result<Account, ApiError> {
+    // Apply updates one at a time
+    if let Some(name) = updates.name {
+        diesel::update(accounts::table.find(account_id))
+            .set(accounts::name.eq(name))
+            .execute(conn)
             .map_err(|e| {
-                tracing::error!("Failed to fetch updated account {}: {}", account_id, e);
+                tracing::error!("Failed to update account name {}: {}", account_id, e);
                 ApiError::from(e)
-            })
+            })?;
+    }
+    if let Some(account_type) = updates.account_type {
+        diesel::update(accounts::table.find(account_id))
+            .set(accounts::type_.eq(account_type))
+            .execute(conn)
+            .map_err(|e| {
+                tracing::error!("Failed to update account type {}: {}", account_id, e);
+                ApiError::from(e)
+            })?;
+    }
+    if let Some(currency) = updates.currency {
+        diesel::update(accounts::table.find(account_id))
+            .set(accounts::currency.eq(currency))
+            .execute(conn)
+            .map_err(|e| {
+                tracing::error!("Failed to update account currency {}: {}", account_id, e);
+                ApiError::from(e)
+            })?;
+    }
+    if let Some(notes) = updates.notes {
+        diesel::update(accounts::table.find(account_id))
+            .set(accounts::notes.eq(notes))
+            .execute(conn)
+            .map_err(|e| {
+                tracing::error!("Failed to update account notes {}: {}", account_id, e);
+                ApiError::from(e)
+            })?;
+    }
+
+    // Return the updated account
+    accounts::table.find(account_id).first(conn).map_err(|e| {
+        tracing::error!("Failed to fetch updated account {}: {}", account_id, e);
+        ApiError::from(e)
     })
-    .await
-    .map_err(|e| {
-        tracing::error!("Task join error: {}", e);
-        ApiError::Internal
-    })?
 }
 
 /// Delete account
@@ -250,28 +263,65 @@ pub async fn find_debt_account(
         ApiError::Internal
     })?;
 
-    tokio::task::spawn_blocking(move || {
-        accounts::table
-            .filter(accounts::user_id.eq(user_id))
-            .filter(accounts::type_.eq(AccountType::Debt))
-            .filter(accounts::currency.eq(currency))
-            .first(&mut conn)
-            .optional()
-            .map_err(|e| {
-                tracing::error!(
-                    "Failed to find debt account for user {} currency {:?}: {}",
-                    user_id,
-                    currency,
-                    e
-                );
-                ApiError::from(e)
-            })
-    })
-    .await
-    .map_err(|e| {
-        tracing::error!("Task join error: {}", e);
-        ApiError::Internal
-    })?
+    tokio::task::spawn_blocking(move || find_debt_account_conn(&mut conn, user_id, currency))
+        .await
+        .map_err(|e| {
+            tracing::error!("Task join error: {}", e);
+            ApiError::Internal
+        })?
+}
+
+/// [`find_debt_account`] on an existing connection.
+pub fn find_debt_account_conn(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    currency: CurrencyCode,
+) -> Result<Option<Account>, ApiError> {
+    accounts::table
+        .filter(accounts::user_id.eq(user_id))
+        .filter(accounts::type_.eq(AccountType::Debt))
+        .filter(accounts::currency.eq(currency))
+        .first(conn)
+        .optional()
+        .map_err(|e| {
+            tracing::error!(
+                "Failed to find debt account for user {} currency {:?}: {}",
+                user_id,
+                currency,
+                e
+            );
+            ApiError::from(e)
+        })
+}
+
+/// [`get_or_create_debt_account`] on an existing connection, so a lazily created DEBT
+/// account rolls back with the transaction that needed it (#116).
+pub fn get_or_create_debt_account_conn(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    currency: CurrencyCode,
+) -> Result<Account, ApiError> {
+    if let Some(account) = find_debt_account_conn(conn, user_id, currency)? {
+        return Ok(account);
+    }
+    let account = create_account_conn(conn, user_id, new_debt_account(user_id, currency))?;
+    tracing::info!(
+        "Created DEBT account {} for user {} currency {:?}",
+        account.id,
+        user_id,
+        currency
+    );
+    Ok(account)
+}
+
+fn new_debt_account(user_id: Uuid, currency: CurrencyCode) -> NewAccount {
+    NewAccount {
+        user_id,
+        name: format!("Debts ({:?})", currency).to_uppercase(),
+        account_type: AccountType::Debt,
+        currency,
+        notes: Some("System account for tracking expenses paid by others".to_string()),
+    }
 }
 
 /// Find or lazily create a DEBT pseudo-account for a given user and currency.
@@ -287,15 +337,7 @@ pub async fn get_or_create_debt_account(
     }
 
     // Create a new DEBT account for this currency
-    let new_account = NewAccount {
-        user_id,
-        name: format!("Debts ({:?})", currency).to_uppercase(),
-        account_type: AccountType::Debt,
-        currency,
-        notes: Some("System account for tracking expenses paid by others".to_string()),
-    };
-
-    let account = create_account(pool, user_id, new_account).await?;
+    let account = create_account(pool, user_id, new_debt_account(user_id, currency)).await?;
 
     tracing::info!(
         "Created DEBT account {} for user {} currency {:?}",
@@ -426,21 +468,29 @@ pub async fn set_archived_at(
         ApiError::Internal
     })?;
 
-    tokio::task::spawn_blocking(move || {
-        diesel::update(accounts::table.find(account_id))
-            .set((
-                accounts::archived_at.eq(archived_at),
-                accounts::updated_at.eq(diesel::dsl::now),
-            ))
-            .get_result(&mut conn)
-            .map_err(|e| {
-                tracing::error!("Failed to set archived_at on account {}: {}", account_id, e);
-                ApiError::from(e)
-            })
-    })
-    .await
-    .map_err(|e| {
-        tracing::error!("Task join error: {}", e);
-        ApiError::Internal
-    })?
+    tokio::task::spawn_blocking(move || set_archived_at_conn(&mut conn, account_id, archived_at))
+        .await
+        .map_err(|e| {
+            tracing::error!("Task join error: {}", e);
+            ApiError::Internal
+        })?
+}
+
+/// [`set_archived_at`] on an existing connection, for use inside
+/// `repositories::in_transaction`.
+pub fn set_archived_at_conn(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    archived_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<Account, ApiError> {
+    diesel::update(accounts::table.find(account_id))
+        .set((
+            accounts::archived_at.eq(archived_at),
+            accounts::updated_at.eq(diesel::dsl::now),
+        ))
+        .get_result(conn)
+        .map_err(|e| {
+            tracing::error!("Failed to set archived_at on account {}: {}", account_id, e);
+            ApiError::from(e)
+        })
 }

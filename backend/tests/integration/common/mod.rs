@@ -160,3 +160,58 @@ pub fn cleanup_test_data(conn: &mut PgConnection) {
     let _ = diesel::delete(accounts::table).execute(conn);
     let _ = diesel::delete(users::table).execute(conn);
 }
+
+/// Fault injection for atomicity tests (#116): while this guard lives, one kind of
+/// write (`"INSERT"`, `"UPDATE"` or `"DELETE"`) on `table` raises an exception for the
+/// rows matching `condition`, a PL/pgSQL boolean over `NEW`/`OLD`.
+///
+/// Scope the condition to ids the test created itself (its user, person, split...),
+/// so tests running in parallel on the shared database never see the failure. The
+/// trigger and its function are dropped when the guard drops, panics included.
+pub struct InjectedWriteFailure {
+    pool: DbPool,
+    name: String,
+    table: &'static str,
+}
+
+impl InjectedWriteFailure {
+    pub fn new(pool: &DbPool, operation: &str, table: &'static str, condition: &str) -> Self {
+        let name = format!("moc_test_fail_{}", Uuid::new_v4().simple());
+        let mut conn = pool.get().expect("Failed to get DB connection");
+        diesel::sql_query(format!(
+            "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $fn$ \
+             BEGIN \
+               IF {condition} THEN RAISE EXCEPTION 'injected write failure ({name})'; END IF; \
+               IF TG_OP = 'DELETE' THEN RETURN OLD; END IF; \
+               RETURN NEW; \
+             END $fn$"
+        ))
+        .execute(&mut conn)
+        .expect("create the failure function");
+        diesel::sql_query(format!(
+            "CREATE TRIGGER {name} BEFORE {operation} ON {table} \
+             FOR EACH ROW EXECUTE FUNCTION {name}()"
+        ))
+        .execute(&mut conn)
+        .expect("create the failure trigger");
+        Self {
+            pool: pool.clone(),
+            name,
+            table,
+        }
+    }
+}
+
+impl Drop for InjectedWriteFailure {
+    fn drop(&mut self) {
+        if let Ok(mut conn) = self.pool.get() {
+            let _ = diesel::sql_query(format!(
+                "DROP TRIGGER IF EXISTS {} ON {}",
+                self.name, self.table
+            ))
+            .execute(&mut conn);
+            let _ = diesel::sql_query(format!("DROP FUNCTION IF EXISTS {}()", self.name))
+                .execute(&mut conn);
+        }
+    }
+}

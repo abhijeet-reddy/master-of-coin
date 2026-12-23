@@ -602,20 +602,12 @@ pub async fn hard_delete_transaction(pool: &DbPool, transaction_id: Uuid) -> Res
         ApiError::Internal
     })?;
 
-    tokio::task::spawn_blocking(move || {
-        diesel::delete(transactions::table.find(transaction_id))
-            .execute(&mut conn)
-            .map_err(|e| {
-                tracing::error!("Failed to delete transaction {}: {}", transaction_id, e);
-                ApiError::from(e)
-            })
-            .map(|_| ())
-    })
-    .await
-    .map_err(|e| {
-        tracing::error!("Task join error: {}", e);
-        ApiError::Internal
-    })?
+    tokio::task::spawn_blocking(move || hard_delete_transaction_conn(&mut conn, transaction_id))
+        .await
+        .map_err(|e| {
+            tracing::error!("Task join error: {}", e);
+            ApiError::Internal
+        })?
 }
 
 /// Create a transaction split
@@ -691,19 +683,7 @@ pub async fn delete_splits_for_transaction(
     })?;
 
     tokio::task::spawn_blocking(move || {
-        diesel::delete(
-            transaction_splits::table.filter(transaction_splits::transaction_id.eq(transaction_id)),
-        )
-        .execute(&mut conn)
-        .map_err(|e| {
-            tracing::error!(
-                "Failed to delete splits for transaction {}: {}",
-                transaction_id,
-                e
-            );
-            ApiError::from(e)
-        })
-        .map(|_| ())
+        delete_splits_for_transaction_conn(&mut conn, transaction_id)
     })
     .await
     .map_err(|e| {
@@ -755,28 +735,12 @@ pub async fn soft_delete_transaction(
         ApiError::Internal
     })?;
 
-    tokio::task::spawn_blocking(move || {
-        let now = Utc::now();
-        diesel::update(transactions::table.find(transaction_id))
-            .set((
-                transactions::is_deleted.eq(true),
-                transactions::deleted_at.eq(now),
-            ))
-            .get_result(&mut conn)
-            .map_err(|e| {
-                tracing::error!(
-                    "Failed to soft-delete transaction {}: {}",
-                    transaction_id,
-                    e
-                );
-                ApiError::from(e)
-            })
-    })
-    .await
-    .map_err(|e| {
-        tracing::error!("Task join error: {}", e);
-        ApiError::Internal
-    })?
+    tokio::task::spawn_blocking(move || soft_delete_transaction_conn(&mut conn, transaction_id))
+        .await
+        .map_err(|e| {
+            tracing::error!("Task join error: {}", e);
+            ApiError::Internal
+        })?
 }
 
 /// Restore a soft-deleted transaction by setting `is_deleted = false` and `deleted_at = None`.
@@ -1064,6 +1028,60 @@ pub fn create_split_conn(
     Ok(diesel::insert_into(transaction_splits::table)
         .values(&new_split)
         .get_result(conn)?)
+}
+
+pub fn soft_delete_transaction_conn(
+    conn: &mut PgConnection,
+    transaction_id: Uuid,
+) -> Result<Transaction, ApiError> {
+    let now = Utc::now();
+    diesel::update(transactions::table.find(transaction_id))
+        .set((
+            transactions::is_deleted.eq(true),
+            transactions::deleted_at.eq(now),
+        ))
+        .get_result(conn)
+        .map_err(|e| {
+            tracing::error!(
+                "Failed to soft-delete transaction {}: {}",
+                transaction_id,
+                e
+            );
+            ApiError::from(e)
+        })
+}
+
+pub fn delete_splits_for_transaction_conn(
+    conn: &mut PgConnection,
+    transaction_id: Uuid,
+) -> Result<(), ApiError> {
+    use crate::schema::transaction_splits;
+    diesel::delete(
+        transaction_splits::table.filter(transaction_splits::transaction_id.eq(transaction_id)),
+    )
+    .execute(conn)
+    .map_err(|e| {
+        tracing::error!(
+            "Failed to delete splits for transaction {}: {}",
+            transaction_id,
+            e
+        );
+        ApiError::from(e)
+    })
+    .map(|_| ())
+}
+
+pub fn hard_delete_transaction_conn(
+    conn: &mut PgConnection,
+    transaction_id: Uuid,
+) -> Result<(), ApiError> {
+    diesel::delete(transactions::table.find(transaction_id))
+        .execute(conn)
+        .map_err(|e| {
+            tracing::error!("Failed to delete transaction {}: {}", transaction_id, e);
+            ApiError::from(e)
+        })
+        .map(|_| ())
 }
 
 pub fn delete_split_by_id_conn(conn: &mut PgConnection, split_id: Uuid) -> Result<(), ApiError> {

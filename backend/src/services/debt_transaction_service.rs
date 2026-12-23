@@ -95,32 +95,10 @@ pub async fn create_debt_transaction(
         ApiError::Validation("Invalid amount".to_string())
     })?;
 
-    // Get or create DEBT account for the currency
+    // Get or create the DEBT account, then the transaction, its metadata and its split,
+    // all in ONE DB transaction (#116): a failure part-way used to leave a transaction
+    // with no payer link or no split, which the debt totals then miscounted.
     let currency = request.currency.unwrap_or(CurrencyCode::Eur);
-    let debt_account =
-        repositories::account::get_or_create_debt_account(pool, user_id, currency).await?;
-
-    // Create transaction on the DEBT account
-    let new_transaction = NewTransaction {
-        user_id,
-        account_id: debt_account.id,
-        category_id: request.category_id,
-        title: request.title.clone(),
-        amount: amount.clone(),
-        date: request.date,
-        notes: request.notes.clone(),
-        split_group_id: None,
-    };
-
-    let transaction =
-        repositories::transaction::create_transaction(pool, user_id, new_transaction).await?;
-
-    tracing::info!(
-        "Created debt transaction {} for user {} (payer: {})",
-        transaction.id,
-        user_id,
-        payer.name
-    );
 
     // Compute total_cost: use provided value or default to the absolute amount
     let total_cost = request
@@ -134,26 +112,61 @@ pub async fn create_debt_transaction(
         .as_ref()
         .map(|participants| serde_json::to_value(participants).unwrap_or(serde_json::Value::Null));
 
-    // Create debt_transaction_metadata
-    let new_metadata = NewDebtTransactionMetadata {
-        transaction_id: transaction.id,
-        payer_person_id: request.payer_person_id,
-        total_cost: total_cost.clone(),
-        expense_participants: expense_participants_json.clone(),
-    };
-    repositories::debt_transaction_metadata::create_metadata(pool, new_metadata).await?;
+    let payer_person_id = request.payer_person_id;
+    let category_id = request.category_id;
+    let title = request.title.clone();
+    let date = request.date;
+    let notes = request.notes.clone();
+    let metadata_total_cost = total_cost.clone();
+    let (transaction, split) =
+        repositories::in_transaction(pool, "create_debt_transaction", move |conn| {
+            let debt_account =
+                repositories::account::get_or_create_debt_account_conn(conn, user_id, currency)?;
 
-    // Create split for debt tracking.
-    // The split amount matches the transaction amount:
-    // - Negative amount (expense) → negative split → I owe them
-    // - Positive amount (collected on my behalf) → positive split → they owe me
-    let new_split = NewTransactionSplit {
-        transaction_id: transaction.id,
-        person_id: request.payer_person_id,
-        amount,
-        sync_skipped: false,
-    };
-    let split = repositories::transaction::create_split(pool, transaction.id, new_split).await?;
+            // Create transaction on the DEBT account
+            let new_transaction = NewTransaction {
+                user_id,
+                account_id: debt_account.id,
+                category_id,
+                title,
+                amount: amount.clone(),
+                date,
+                notes,
+                split_group_id: None,
+            };
+            let transaction =
+                repositories::transaction::create_transaction_conn(conn, new_transaction)?;
+
+            // Create debt_transaction_metadata
+            let new_metadata = NewDebtTransactionMetadata {
+                transaction_id: transaction.id,
+                payer_person_id,
+                total_cost: metadata_total_cost,
+                expense_participants: expense_participants_json,
+            };
+            repositories::debt_transaction_metadata::create_metadata_conn(conn, new_metadata)?;
+
+            // Create split for debt tracking.
+            // The split amount matches the transaction amount:
+            // - Negative amount (expense) → negative split → I owe them
+            // - Positive amount (collected on my behalf) → positive split → they owe me
+            let new_split = NewTransactionSplit {
+                transaction_id: transaction.id,
+                person_id: payer_person_id,
+                amount,
+                sync_skipped: false,
+            };
+            let split = repositories::transaction::create_split_conn(conn, new_split)?;
+            Ok((transaction, split))
+        })
+        .await?;
+
+    tracing::info!(
+        "Created debt transaction {} for user {} (payer: {})",
+        transaction.id,
+        user_id,
+        payer.name
+    );
 
     // Parse expense_participants for response
     let participants_response = request.expense_participants.map(|participants| {
@@ -276,33 +289,39 @@ pub async fn update_expense_details(
     // The transaction amount is negative (expense) — negate the owed_share
     let signed_amount = -user_amount.abs();
 
-    // 1. Update debt_transaction_metadata (total_cost + expense_participants)
-    repositories::debt_transaction_metadata::update_expense_details(
-        pool,
-        transaction_id,
-        total_cost.clone(),
-        Some(participants_json),
-    )
+    // The metadata, the transaction amount and the split amount change together, in
+    // ONE DB transaction (#116): a failure part-way used to leave them disagreeing.
+    let split_amount = signed_amount.clone();
+    repositories::in_transaction(pool, "update_expense_details", move |conn| {
+        // 1. Update debt_transaction_metadata (total_cost + expense_participants)
+        repositories::debt_transaction_metadata::update_expense_details_conn(
+            conn,
+            transaction_id,
+            total_cost,
+            Some(participants_json),
+        )?;
+
+        // 2. Update transaction amount
+        let update = UpdateTransaction {
+            account_id: None,
+            category_id: None,
+            title: None,
+            amount: Some(signed_amount),
+            date: None,
+            notes: None,
+            split_group_id: None,
+        };
+        repositories::transaction::update_transaction_conn(conn, transaction_id, update)?;
+
+        // 3. Update split amount (the single split for the payer)
+        let existing_splits =
+            repositories::transaction::list_splits_for_transaction_conn(conn, transaction_id)?;
+        if let Some(split) = existing_splits.first() {
+            repositories::transaction::update_split_amount_conn(conn, split.id, split_amount)?;
+        }
+        Ok(())
+    })
     .await?;
-
-    // 2. Update transaction amount
-    let update = UpdateTransaction {
-        account_id: None,
-        category_id: None,
-        title: None,
-        amount: Some(signed_amount.clone()),
-        date: None,
-        notes: None,
-        split_group_id: None,
-    };
-    repositories::transaction::update_transaction(pool, transaction_id, update).await?;
-
-    // 3. Update split amount (the single split for the payer)
-    let existing_splits =
-        repositories::transaction::list_splits_for_transaction(pool, transaction_id).await?;
-    if let Some(split) = existing_splits.first() {
-        repositories::transaction::update_split_amount(pool, split.id, signed_amount).await?;
-    }
 
     tracing::info!(
         "Updated expense details for debt transaction {} (user {})",

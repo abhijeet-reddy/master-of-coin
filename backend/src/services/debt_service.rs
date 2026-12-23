@@ -156,10 +156,6 @@ pub async fn settle_debt(
         split_group_id: None,
     };
 
-    let transaction =
-        repositories::transaction::create_transaction(pool, user_id, settlement_transaction)
-            .await?;
-
     // Create a split to offset the debt.
     // The split always has the opposite sign of the debt:
     // - Positive debt (they owe you) → negative split to reduce their debt
@@ -170,17 +166,25 @@ pub async fn settle_debt(
         abs_amount
     };
 
-    let new_split = NewTransactionSplit {
-        transaction_id: transaction.id,
-        person_id,
-        amount: split_amount,
-        // A settlement records money that changed hands outside the split provider, so
-        // it is never pushed. Persisting that intent is what stops a later edit of the
-        // row from creating an expense the settle deliberately did not (#92).
-        sync_skipped: true,
-    };
-
-    repositories::transaction::create_split(pool, transaction.id, new_split).await?;
+    // The settlement transaction and its offsetting split are written together (#116):
+    // a failed split used to leave a settlement that moved money without reducing the
+    // debt.
+    repositories::in_transaction(pool, "settle_debt", move |conn| {
+        let transaction =
+            repositories::transaction::create_transaction_conn(conn, settlement_transaction)?;
+        let new_split = NewTransactionSplit {
+            transaction_id: transaction.id,
+            person_id,
+            amount: split_amount,
+            // A settlement records money that changed hands outside the split provider, so
+            // it is never pushed. Persisting that intent is what stops a later edit of the
+            // row from creating an expense the settle deliberately did not (#92).
+            sync_skipped: true,
+        };
+        repositories::transaction::create_split_conn(conn, new_split)?;
+        Ok(())
+    })
+    .await?;
 
     tracing::info!(
         "Settled debt of {} with person {} for user {}",

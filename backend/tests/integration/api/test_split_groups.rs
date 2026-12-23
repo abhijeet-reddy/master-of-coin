@@ -29,7 +29,8 @@ use master_of_coin_backend::schema::{
     split_group_configs, split_group_members, split_groups, transaction_splits, transactions,
 };
 use master_of_coin_backend::services::split_provider::{
-    ExternalGroup, ExternalGroupMember, SplitProvider as SplitProviderImpl, StubSplitProvider,
+    ExternalExpenseDetail, ExternalGroup, ExternalGroupMember, SplitProvider as SplitProviderImpl,
+    StubSplitProvider,
 };
 use master_of_coin_backend::services::split_sync_service::SplitSyncService;
 use master_of_coin_backend::services::transaction_service::{self, equal_member_shares};
@@ -4034,6 +4035,108 @@ async fn test_failed_remote_delete_is_recorded_and_retry_deletes() {
     }
 }
 
+/// DELETE /transactions/:id?is_permanent=true through the real handler, with the
+/// fixture's stub as the app's split sync service (#116).
+async fn permanent_delete_via_api(fx: &GroupFixture, transaction_id: Uuid) -> (u16, String) {
+    let user = {
+        let mut conn = fx.pool.get().unwrap();
+        master_of_coin_backend::schema::users::table
+            .find(fx.user_id)
+            .first::<master_of_coin_backend::models::User>(&mut conn)
+            .unwrap()
+    };
+    let token = generate_test_token(&user, &create_test_jwt_config());
+    let server = create_test_server_with_split_sync(fx.service.clone()).await;
+    let response = delete_authenticated(
+        &server,
+        &format!("/api/v1/transactions/{}?is_permanent=true", transaction_id),
+        &token,
+    )
+    .await;
+    (response.status_code().as_u16(), response.text())
+}
+
+fn transaction_exists(fx: &GroupFixture, transaction_id: Uuid) -> bool {
+    let mut conn = fx.pool.get().unwrap();
+    transactions::table
+        .find(transaction_id)
+        .count()
+        .get_result::<i64>(&mut conn)
+        .unwrap()
+        == 1
+}
+
+/// A permanent delete takes the sync records with it, and they are MOC's only pointer
+/// to the remote expense. Before #116 a trashed transaction whose remote delete had
+/// failed was permanently deleted anyway: the expense stayed live on the provider and
+/// the failed record that showed it vanished. Now the owed delete is finished first;
+/// while it still fails, the transaction stays in the trash with the failure visible.
+#[tokio::test]
+async fn test_permanent_delete_finishes_an_owed_remote_delete_first() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let transaction = fx.add_group_transaction("Ferry", "-27.60", "2026-12-01T12:00:00Z");
+    fx.service.sync_transaction(transaction).await.unwrap();
+    let expense_id = fx.linked_expense_id(transaction).unwrap();
+
+    fx.stub.fail_deletes(Some("provider is down"));
+    soft_delete(&fx, transaction)
+        .await
+        .expect_err("the remote delete fails");
+
+    let (status, body) = permanent_delete_via_api(&fx, transaction).await;
+    assert_eq!(status, 502, "{}", body);
+    assert!(body.contains("provider is down"), "{}", body);
+    assert!(
+        transaction_exists(&fx, transaction),
+        "the transaction must stay in the trash while its expense is still live"
+    );
+    let records = sync_records(&fx, transaction);
+    assert!(!records.is_empty(), "the records must survive");
+    for record in &records {
+        assert_eq!(record.sync_status, "failed");
+        assert_eq!(
+            record.external_expense_id.as_deref(),
+            Some(expense_id.as_str())
+        );
+        assert!(
+            record
+                .last_error
+                .as_deref()
+                .unwrap_or("")
+                .contains("provider is down"),
+            "{:?}",
+            record.last_error
+        );
+    }
+    assert!(fx.stub.expense_ids().contains(&expense_id));
+
+    fx.stub.fail_deletes(None);
+    let (status, body) = permanent_delete_via_api(&fx, transaction).await;
+    assert_eq!(status, 204, "{}", body);
+    assert!(!transaction_exists(&fx, transaction));
+    assert!(
+        !fx.stub.expense_ids().contains(&expense_id),
+        "the expense is gone on the provider before its records are"
+    );
+}
+
+/// The usual case: the soft delete already deleted the expense, so the permanent
+/// delete must not call the provider again (no second delete).
+#[tokio::test]
+async fn test_permanent_delete_after_a_clean_soft_delete_does_not_delete_again() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let transaction = fx.add_group_transaction("Museum", "-31.20", "2026-12-01T12:00:00Z");
+    fx.service.sync_transaction(transaction).await.unwrap();
+    let expense_id = fx.linked_expense_id(transaction).unwrap();
+    soft_delete(&fx, transaction).await.unwrap();
+    assert_eq!(fx.stub.deleted_expense_ids(), vec![expense_id.clone()]);
+
+    let (status, body) = permanent_delete_via_api(&fx, transaction).await;
+    assert_eq!(status, 204, "{}", body);
+    assert!(!transaction_exists(&fx, transaction));
+    assert_eq!(fx.stub.deleted_expense_ids(), vec![expense_id]);
+}
+
 /// A failed Splitwise undelete is visible, and retrying it undeletes the ORIGINAL.
 #[tokio::test]
 async fn test_failed_undelete_is_recorded_and_retry_restores_the_original() {
@@ -5329,4 +5432,129 @@ async fn test_list_split_groups_query_count_is_constant() {
         "expected a handful of batched queries, got {}",
         small_queries
     );
+}
+
+// ============================================================================
+// Importing a provider expense is all-or-nothing (#116)
+// ============================================================================
+
+fn external_expense(id: &str, users: serde_json::Value) -> ExternalExpenseDetail {
+    serde_json::from_value(json!({
+        "external_expense_id": id,
+        "description": "Imported dinner",
+        "cost": "30.00",
+        "currency_code": "EUR",
+        "date": "2026-12-01T12:00:00Z",
+        "users": users,
+    }))
+    .unwrap()
+}
+
+/// Transactions an import of `expense_id` created (their notes name the expense).
+fn imported_transactions(fx: &GroupFixture, expense_id: &str) -> i64 {
+    let mut conn = fx.pool.get().unwrap();
+    transactions::table
+        .filter(transactions::user_id.eq(fx.user_id))
+        .filter(transactions::notes.like(format!("%{}%", expense_id)))
+        .count()
+        .get_result(&mut conn)
+        .unwrap()
+}
+
+fn people_named(fx: &GroupFixture, name: &str) -> i64 {
+    let mut conn = fx.pool.get().unwrap();
+    master_of_coin_backend::schema::people::table
+        .filter(master_of_coin_backend::schema::people::user_id.eq(fx.user_id))
+        .filter(master_of_coin_backend::schema::people::name.eq(name))
+        .count()
+        .get_result(&mut conn)
+        .unwrap()
+}
+
+/// Make the sync-record write for `expense_id` fail, the last write of an import.
+fn fail_link_of(fx: &GroupFixture, expense_id: &str) -> InjectedWriteFailure {
+    InjectedWriteFailure::new(
+        &fx.pool,
+        "INSERT",
+        "split_sync_records",
+        &format!("NEW.external_expense_id = '{}'", expense_id),
+    )
+}
+
+async fn assert_import_is_all_or_nothing(
+    fx: &GroupFixture,
+    expense: &ExternalExpenseDetail,
+    new_person: &str,
+) {
+    let expense_id = expense.external_expense_id.clone();
+    let result = {
+        let _fail = fail_link_of(fx, &expense_id);
+        fx.service
+            .sync_external_expense(fx.user_id, expense, fx.provider_id)
+            .await
+    };
+    assert!(
+        result.is_err(),
+        "a failed link must fail the import, not be logged and dropped: {:?}",
+        result
+    );
+    assert_eq!(
+        imported_transactions(fx, &expense_id),
+        0,
+        "no unlinked transaction may be left behind (the next import would duplicate it)"
+    );
+    assert_eq!(
+        people_named(fx, new_person),
+        0,
+        "the auto-created person rolls back with the import"
+    );
+
+    // Nothing half-done blocks the retry, and the retry links, so a third import
+    // is recognised as already linked instead of creating a duplicate.
+    let first = fx
+        .service
+        .sync_external_expense(fx.user_id, expense, fx.provider_id)
+        .await
+        .expect("the retried import succeeds");
+    assert_eq!(first["status"], "imported", "{}", first);
+    let again = fx
+        .service
+        .sync_external_expense(fx.user_id, expense, fx.provider_id)
+        .await
+        .unwrap();
+    assert_eq!(again["status"], "already_linked", "{}", again);
+    assert_eq!(imported_transactions(fx, &expense_id), 1);
+    assert_eq!(people_named(fx, new_person), 1);
+}
+
+#[tokio::test]
+async fn test_import_paid_by_someone_else_is_all_or_nothing() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let expense_id = format!("imp116d{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let expense = external_expense(
+        &expense_id,
+        json!([
+            {"external_user_id": "900001", "first_name": "Group", "last_name": "Payer",
+             "paid_share": "0.00", "owed_share": "15.00"},
+            {"external_user_id": "990116", "first_name": "Newly", "last_name": "Paying",
+             "paid_share": "30.00", "owed_share": "15.00"},
+        ]),
+    );
+    assert_import_is_all_or_nothing(&fx, &expense, "Newly Paying").await;
+}
+
+#[tokio::test]
+async fn test_import_paid_by_me_is_all_or_nothing() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let expense_id = format!("imp116m{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let expense = external_expense(
+        &expense_id,
+        json!([
+            {"external_user_id": "900001", "first_name": "Group", "last_name": "Payer",
+             "paid_share": "30.00", "owed_share": "10.00"},
+            {"external_user_id": "990117", "first_name": "Newly", "last_name": "Owing",
+             "paid_share": "0.00", "owed_share": "20.00"},
+        ]),
+    );
+    assert_import_is_all_or_nothing(&fx, &expense, "Newly Owing").await;
 }

@@ -5081,3 +5081,252 @@ async fn test_resending_the_same_group_keeps_departed_members_grandfathered() {
     );
     assert_eq!(stored_splits(&ctx.pool, transaction_id).len(), 2);
 }
+
+// ============================================================================
+// #110: GET /split-groups issues a constant number of queries
+// ============================================================================
+
+/// Counts every SQL statement started on any connection of one pool.
+#[derive(Debug, Clone)]
+struct QueryCounter(Arc<std::sync::atomic::AtomicUsize>);
+
+impl diesel::r2d2::CustomizeConnection<diesel::PgConnection, diesel::r2d2::Error> for QueryCounter {
+    fn on_acquire(&self, conn: &mut diesel::PgConnection) -> Result<(), diesel::r2d2::Error> {
+        let counter = self.0.clone();
+        conn.set_instrumentation(move |event: diesel::connection::InstrumentationEvent<'_>| {
+            if matches!(
+                event,
+                diesel::connection::InstrumentationEvent::StartQuery { .. }
+            ) {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        Ok(())
+    }
+}
+
+/// One split group for the query-count test, named `Count <index>`.
+///
+/// Member 0 is mapped to SplitPro (the WRONG provider for a Splitwise group), member 1
+/// to Splitwise, member 2 to nothing. Odd-indexed groups have no provider mapping.
+/// The group carries `index + 1` live transactions plus one deleted one.
+struct CountedGroupSeed {
+    user_id: Uuid,
+    account_id: Uuid,
+    splitwise_id: Uuid,
+    splitpro_id: Uuid,
+}
+
+impl CountedGroupSeed {
+    fn add(&self, conn: &mut diesel::PgConnection, index: usize, member_count: usize) -> Uuid {
+        let group = diesel::insert_into(split_groups::table)
+            .values(&NewSplitGroup {
+                user_id: self.user_id,
+                name: format!("Count {}", index),
+            })
+            .get_result::<master_of_coin_backend::models::SplitGroup>(conn)
+            .expect("Failed to create split group");
+
+        for member in 0..member_count {
+            let person = PersonFactory::new(self.user_id)
+                .name(&format!("Count {} member {}", index, member))
+                .build(conn);
+            diesel::insert_into(split_group_members::table)
+                .values(&NewSplitGroupMember {
+                    split_group_id: group.id,
+                    person_id: person.id,
+                })
+                .execute(conn)
+                .expect("Failed to add group member");
+            let provider = match member {
+                0 => Some(self.splitpro_id),
+                1 => Some(self.splitwise_id),
+                _ => None,
+            };
+            if let Some(split_provider_id) = provider {
+                diesel::insert_into(person_split_configs::table)
+                    .values(&NewPersonSplitConfig {
+                        person_id: person.id,
+                        split_provider_id,
+                        external_user_id: format!("count-{}-{}", index, member),
+                    })
+                    .execute(conn)
+                    .expect("Failed to map member");
+            }
+        }
+
+        if index % 2 == 0 {
+            diesel::insert_into(split_group_configs::table)
+                .values(&NewSplitGroupConfig {
+                    split_group_id: group.id,
+                    split_provider_id: self.splitwise_id,
+                    external_group_id: format!("77{}", index),
+                })
+                .execute(conn)
+                .expect("Failed to map group");
+        }
+
+        for transaction in 0..=index + 1 {
+            let created = TransactionFactory::new(self.user_id, self.account_id)
+                .title(&format!("Count {} txn {}", index, transaction))
+                .build(conn);
+            // The last one is deleted: it must not be counted.
+            let deleted = transaction == index + 1;
+            diesel::update(transactions::table.find(created.id))
+                .set((
+                    transactions::split_group_id.eq(Some(group.id)),
+                    transactions::is_deleted.eq(deleted),
+                ))
+                .execute(conn)
+                .expect("Failed to label transaction");
+        }
+
+        group.id
+    }
+}
+
+/// `GET /split-groups` on the counting server: the body and how many queries it took.
+async fn counted_list(
+    server: &axum_test::TestServer,
+    token: &str,
+    queries: &std::sync::atomic::AtomicUsize,
+) -> (Vec<serde_json::Value>, usize) {
+    queries.store(0, std::sync::atomic::Ordering::SeqCst);
+    let body: serde_json::Value =
+        extract_json(get_authenticated(server, "/api/v1/split-groups", token).await);
+    let count = queries.load(std::sync::atomic::Ordering::SeqCst);
+    (body.as_array().expect("list is an array").clone(), count)
+}
+
+/// Assert one listed group against what `CountedGroupSeed::add` stored.
+fn assert_counted_group(group: &serde_json::Value, splitwise_id: Uuid) {
+    let name = group["name"].as_str().unwrap();
+    let index: usize = name.trim_start_matches("Count ").parse().unwrap();
+    assert_eq!(
+        group["transaction_count"],
+        (index + 1) as i64,
+        "{}: live transactions only, the deleted one is not counted",
+        name
+    );
+
+    let members = group["members"].as_array().unwrap();
+    assert_eq!(group["split_ways"], members.len() as i64 + 1, "{}", name);
+    let flags: Vec<bool> = members
+        .iter()
+        .map(|member| member["has_provider_mapping"].as_bool().unwrap())
+        .collect();
+
+    if index % 2 == 0 {
+        assert_eq!(
+            group["config"]["split_provider_id"],
+            splitwise_id.to_string()
+        );
+        assert_eq!(group["config"]["provider_type"], "splitwise");
+        assert_eq!(group["config"]["external_group_id"], format!("77{}", index));
+        // Member 0 is on SplitPro (wrong provider), 1 on Splitwise, 2 on nothing.
+        let expected: Vec<bool> = (0..members.len()).map(|member| member == 1).collect();
+        assert_eq!(flags, expected, "{}: per-member provider mapping", name);
+    } else {
+        assert!(group["config"].is_null(), "{}: unmapped group", name);
+        assert!(
+            flags.iter().all(|flag| !flag),
+            "{}: no mapping without a group config",
+            name
+        );
+    }
+}
+
+/// `GET /split-groups` runs the same number of queries for one group of one member as
+/// for eight groups of three, and its body is unchanged by the batching.
+///
+/// #110: the handler used to issue a config, provider and count query per group plus a
+/// `person_split_configs` lookup per member. The request runs on its own pool whose
+/// connections count every statement, so other tests running in parallel on the shared
+/// pool cannot move the number.
+#[tokio::test]
+async fn test_list_split_groups_query_count_is_constant() {
+    let shared = create_test_server().await;
+    let pool = get_test_db_pool();
+    let timestamp = Utc::now().timestamp_nanos_opt().unwrap();
+    let auth = register_test_user(
+        &shared,
+        &format!("sg_count_{}", timestamp),
+        &format!("sg_count_{}@example.com", timestamp),
+        "SecurePass123!",
+        "Split Group Counter",
+    )
+    .await;
+    let user_id = auth.user.id;
+    let _cleanup = UserCleanup {
+        pool: pool.clone(),
+        user_id,
+    };
+
+    let queries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted_pool = diesel::r2d2::Pool::builder()
+        .max_size(2)
+        .min_idle(Some(1))
+        // r2d2's checkout ping is a query too; leave it out so the count is the handler's.
+        .test_on_check_out(false)
+        .connection_customizer(Box::new(QueryCounter(queries.clone())))
+        .build(
+            diesel::r2d2::ConnectionManager::<diesel::PgConnection>::new(get_test_database_url()),
+        )
+        .expect("Failed to build the counting pool");
+    let counted = create_test_server_with_pool(counted_pool).await;
+
+    let mut conn = pool.get().expect("Failed to get DB connection");
+    let account = AccountFactory::new(user_id)
+        .name("Count Account")
+        .build(&mut conn);
+    let mut provider_of = |provider_type| {
+        diesel::insert_into(split_providers::table)
+            .values(&NewSplitProvider {
+                user_id,
+                provider_type,
+                credentials: json!({"encrypted": "unused by the list endpoint"}),
+                is_active: true,
+            })
+            .get_result::<SplitProvider>(&mut conn)
+            .expect("Failed to create split provider")
+            .id
+    };
+    let splitwise_id = provider_of(SplitProviderType::Splitwise);
+    let splitpro_id = provider_of(SplitProviderType::SplitPro);
+    let seed = CountedGroupSeed {
+        user_id,
+        account_id: account.id,
+        splitwise_id,
+        splitpro_id,
+    };
+
+    // One mapped group, one member.
+    seed.add(&mut conn, 0, 1);
+    let (small, small_queries) = counted_list(&counted, &auth.token, &queries).await;
+    assert_eq!(small.len(), 1);
+    small
+        .iter()
+        .for_each(|group| assert_counted_group(group, splitwise_id));
+
+    // Eight groups, three members each on the new ones, half mapped.
+    for index in 1..8 {
+        seed.add(&mut conn, index, 3);
+    }
+    let (large, large_queries) = counted_list(&counted, &auth.token, &queries).await;
+    assert_eq!(large.len(), 8);
+    large
+        .iter()
+        .for_each(|group| assert_counted_group(group, splitwise_id));
+
+    assert_eq!(
+        large_queries, small_queries,
+        "GET /split-groups must not fan out per group or per member: {} queries for 1 group \
+         of 1 member, {} for 8 groups of 22 members",
+        small_queries, large_queries
+    );
+    assert!(
+        small_queries <= 10,
+        "expected a handful of batched queries, got {}",
+        small_queries
+    );
+}

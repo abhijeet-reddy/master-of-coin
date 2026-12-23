@@ -79,6 +79,19 @@ pub async fn create_test_server() -> TestServer {
     TestServer::new(app).expect("Failed to create test server")
 }
 
+/// Like [`create_test_server`], but on a caller-built pool.
+///
+/// For tests that need to observe the connections a request uses, e.g. a pool whose
+/// connections count their queries (#110). Tokens issued by [`create_test_server`]
+/// work here too: both use the same test config.
+pub async fn create_test_server_with_pool(db_pool: master_of_coin_backend::DbPool) -> TestServer {
+    let config = create_test_config();
+    let exchange_provider: Arc<dyn ExchangeRateProvider> =
+        Arc::new(MockExchangeRateProvider::new());
+    let state = AppState::with_exchange_provider(db_pool, config, exchange_provider);
+    TestServer::new(create_router(state)).expect("Failed to create test server")
+}
+
 /// Like [`create_test_server`], but serves the frontend from `static_dir` so the
 /// SPA fallback can be exercised against real files.
 pub async fn create_test_server_with_static_dir(static_dir: &std::path::Path) -> TestServer {

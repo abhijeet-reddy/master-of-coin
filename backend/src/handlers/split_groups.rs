@@ -160,12 +160,13 @@ pub async fn list(
     let groups = repositories::split_group::list_by_user(&state.db, user_id).await?;
     let group_ids: Vec<Uuid> = groups.iter().map(|group| group.id).collect();
 
-    // Batch the MEMBER lookup. Note this is the only batched part: the loop below
-    // still issues a config query and a count query per group, plus one
-    // `person_split_config` lookup per member, so the endpoint is 2 + members queries
-    // per group. Tracked as #110 rather than fixed here.
+    // Every lookup below is ONE query for all groups, resolved in memory, so the
+    // endpoint issues a constant number of queries however many groups and members
+    // there are (#110). It used to fan out per group (config, provider, count) and per
+    // member (person split config). Pinned by
+    // `test_list_split_groups_query_count_is_constant`.
     let all_members =
-        repositories::split_group::list_members_for_groups(&state.db, group_ids).await?;
+        repositories::split_group::list_members_for_groups(&state.db, group_ids.clone()).await?;
     let mut members_by_group: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
     for member in all_members {
         members_by_group
@@ -180,35 +181,67 @@ pub async fn list(
         .map(|person| (person.id, person.name))
         .collect();
 
+    // The group's ORIGINAL mapping, same rule as `build_group_response`: configs come
+    // back ordered `(created_at ASC, id ASC)`, so the first row seen per group wins.
+    let configs =
+        repositories::split_group_config::list_by_groups(&state.db, group_ids.clone()).await?;
+    let mut first_config_by_group: HashMap<Uuid, crate::models::SplitGroupConfig> = HashMap::new();
+    for config in configs {
+        first_config_by_group
+            .entry(config.split_group_id)
+            .or_insert(config);
+    }
+
+    let provider_ids: Vec<Uuid> = first_config_by_group
+        .values()
+        .map(|config| config.split_provider_id)
+        .collect::<HashSet<Uuid>>()
+        .into_iter()
+        .collect();
+    let provider_types: HashMap<Uuid, _> =
+        repositories::split_provider::find_by_ids(&state.db, provider_ids)
+            .await?
+            .into_iter()
+            .map(|provider| (provider.id, provider.provider_type))
+            .collect();
+
+    // `person_split_configs` is UNIQUE(person_id): at most one mapping per person.
+    let member_person_ids: Vec<Uuid> = members_by_group
+        .values()
+        .flatten()
+        .copied()
+        .collect::<HashSet<Uuid>>()
+        .into_iter()
+        .collect();
+    let person_provider: HashMap<Uuid, Uuid> =
+        repositories::person_split_config::find_by_person_ids(&state.db, member_person_ids)
+            .await?
+            .into_iter()
+            .map(|person_config| (person_config.person_id, person_config.split_provider_id))
+            .collect();
+
+    let mut transaction_counts =
+        repositories::split_group::count_transactions_for_groups(&state.db, group_ids).await?;
+
     let mut responses = Vec::with_capacity(groups.len());
     for group in groups {
         let member_ids = members_by_group.remove(&group.id).unwrap_or_default();
-        let configs = repositories::split_group_config::list_by_group(&state.db, group.id).await?;
-        let config = match configs.into_iter().next() {
-            Some(config) => {
-                let provider =
-                    repositories::split_provider::find_by_id(&state.db, config.split_provider_id)
-                        .await?;
-                provider.map(|provider| SplitGroupConfigInfo {
+        let config = first_config_by_group.remove(&group.id).and_then(|config| {
+            provider_types
+                .get(&config.split_provider_id)
+                .map(|provider_type| SplitGroupConfigInfo {
                     split_provider_id: config.split_provider_id,
-                    provider_type: provider.provider_type,
+                    provider_type: *provider_type,
                     external_group_id: config.external_group_id,
                 })
-            }
-            None => None,
-        };
+        });
 
         let mut member_responses = Vec::with_capacity(member_ids.len());
         for person_id in member_ids {
             let has_provider_mapping = match &config {
-                Some(config) => {
-                    repositories::person_split_config::find_by_person_id(&state.db, person_id)
-                        .await?
-                        .map(|person_config| {
-                            person_config.split_provider_id == config.split_provider_id
-                        })
-                        .unwrap_or(false)
-                }
+                Some(config) => person_provider
+                    .get(&person_id)
+                    .is_some_and(|provider_id| *provider_id == config.split_provider_id),
                 None => false,
             };
             member_responses.push(SplitGroupMemberResponse {
@@ -221,8 +254,7 @@ pub async fn list(
             });
         }
 
-        let transaction_count =
-            repositories::split_group::count_transactions(&state.db, group.id).await?;
+        let transaction_count = transaction_counts.remove(&group.id).unwrap_or(0);
 
         let mut response = SplitGroupResponse::from(group);
         response.split_ways = member_responses.len() as i64 + 1;

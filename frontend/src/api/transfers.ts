@@ -1,4 +1,5 @@
 import { apiClient } from './client';
+import { readTotalCount } from './transactions';
 import type {
   ConvertCandidatesResponse,
   ConvertToTransferRequest,
@@ -86,15 +87,15 @@ export async function getConvertCandidates(
   }
 
   const response = await apiClient.get<Transaction[]>('/transactions', { params });
-  const headerTotal = Number(response.headers['x-total-count']);
+  // The total only ever comes from the server's count. A missing or malformed
+  // header rejects (the dialog shows the error) rather than passing off the
+  // page length, or 0 for a blank header, as the match count (#135).
+  const total = readTotalCount(response.headers['x-total-count']);
   const candidates = response.data.map((t) => ({
     id: t.id,
     title: t.title,
     amount: t.amount,
     date: t.date,
   }));
-  return {
-    candidates,
-    total: Number.isFinite(headerTotal) ? headerTotal : candidates.length,
-  };
+  return { candidates, total };
 }

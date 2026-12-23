@@ -24,7 +24,7 @@ const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 /// GET /transactions
 ///
 /// Every response carries an `X-Total-Count` header with the total number of
-/// matches for the given filters BEFORE the list cap, so any caller can tell
+/// matches for the given filters BEFORE the page limit, so any caller can tell
 /// how many pages exist (this is the missing half of the endpoint's existing
 /// limit/offset pagination). The response BODY is unchanged: still a bare array,
 /// so existing callers keep working and simply ignore the header.

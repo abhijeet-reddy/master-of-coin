@@ -46,7 +46,7 @@ export async function getTransactions(
 }
 
 /** The X-Total-Count header as a non-negative integer; rejects when absent or malformed. */
-function readTotalCount(raw: unknown): number {
+export function readTotalCount(raw: unknown): number {
   const text = typeof raw === 'string' ? raw.trim() : '';
   if (!/^\d+$/.test(text)) {
     throw new ApiError(

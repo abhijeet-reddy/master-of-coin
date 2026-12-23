@@ -13,7 +13,10 @@ use uuid::Uuid;
 use crate::{
     db::DbPool,
     errors::ApiError,
-    models::{DuplicateMatch, ImportSummary, ParsedTransaction, TransactionFilter},
+    models::{
+        DuplicateMatch, ImportSummary, ParsedTransaction, TransactionFilter,
+        transaction::MAX_LIST_LIMIT,
+    },
     services::transaction_service,
     types::ConfidenceLevel,
 };
@@ -66,27 +69,38 @@ pub async fn check_duplicates(
         .succ_opt() // Add 1 day
         .unwrap_or_else(|| Utc::now().date_naive());
 
-    // Fetch existing transactions for the account in the extended date range
-    // Use high limit (1000) for duplicate detection to check against all existing transactions
-    let existing = transaction_service::list_transactions(
-        pool,
-        user_id,
-        TransactionFilter {
-            account_id: Some(vec![account_id]),
-            category_id: None,
-            start_date: Some(start_date.and_hms_opt(0, 0, 0).unwrap().and_utc()),
-            end_date: Some(end_date.and_hms_opt(23, 59, 59).unwrap().and_utc()),
-            person_id: None,
-            min_amount: None,
-            max_amount: None,
-            search: None,
-            limit: Some(1000),
-            offset: None,
-            is_deleted: None,
-            ..Default::default()
-        },
-    )
-    .await?;
+    // Fetch EVERY existing transaction for the account in the extended date
+    // range. One page used to be trusted to hold them all, and the list cap cut
+    // it to the 100 newest, so an older duplicate went unflagged (#87). Walk the
+    // pages until the server's own count is reached.
+    let base_filter = TransactionFilter {
+        account_id: Some(vec![account_id]),
+        start_date: Some(start_date.and_hms_opt(0, 0, 0).unwrap().and_utc()),
+        end_date: Some(end_date.and_hms_opt(23, 59, 59).unwrap().and_utc()),
+        limit: Some(MAX_LIST_LIMIT),
+        ..Default::default()
+    };
+    let expected = transaction_service::count_transactions(pool, user_id, base_filter.clone())
+        .await?
+        .max(0) as usize;
+    let mut existing = Vec::with_capacity(expected);
+    while existing.len() < expected {
+        let page = transaction_service::list_transactions(
+            pool,
+            user_id,
+            TransactionFilter {
+                offset: Some(existing.len() as i64),
+                ..base_filter.clone()
+            },
+        )
+        .await?;
+        if page.is_empty() {
+            // Rows were removed between the count and this page; what we have
+            // is everything that is still there.
+            break;
+        }
+        existing.extend(page);
+    }
 
     // Check each parsed transaction against existing ones
     for parsed in transactions.iter_mut() {

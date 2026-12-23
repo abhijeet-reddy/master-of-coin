@@ -248,6 +248,12 @@ where
     Ok(Some(Option::deserialize(deserializer)?))
 }
 
+/// Page size when a list request names no `limit`.
+pub const DEFAULT_LIST_LIMIT: i64 = 50;
+/// Largest page a list request may ask for. A bigger `limit` is refused with a
+/// 422, never quietly shortened (#87).
+pub const MAX_LIST_LIMIT: i64 = 1000;
+
 // Filter for querying transactions (renamed from TransactionFilters to match mod.rs export)
 #[derive(Debug, Clone, Default, Deserialize, Validate)]
 pub struct TransactionFilter {
@@ -278,8 +284,12 @@ pub struct TransactionFilter {
     #[validate(length(max = 100, message = "Search term must not exceed 100 characters"))]
     pub search: Option<String>,
 
-    /// Pagination: limit (1-1000)
-    #[validate(range(min = 1, max = 1000, message = "Limit must be between 1 and 1000"))]
+    /// Pagination: limit (1 to `MAX_LIST_LIMIT`), honoured exactly.
+    #[validate(range(
+        min = 1,
+        max = MAX_LIST_LIMIT,
+        message = "Limit must be between 1 and 1000"
+    ))]
     pub limit: Option<i64>,
 
     /// Pagination: offset

@@ -67,9 +67,7 @@ vi.mock('@/features/split-groups', () => ({
   wouldBlockSync: () => false,
 }));
 
-const { SplitFields } = await import(
-  '@/features/transactions/components/dialogs/SplitFields'
-);
+const { SplitFields } = await import('@/features/transactions/components/dialogs/SplitFields');
 
 /** Renders the real component over a real form, and exposes the live `splits` values. */
 function mountWith(defaults: {
@@ -94,10 +92,7 @@ function mountWith(defaults: {
       <FormProvider {...(form as never)}>
         {/* Lets a test change the TOTAL, which is what the re-derive effect reacts to.
             The amount input itself lives in the parent dialog, not in SplitFields. */}
-        <button
-          type="button"
-          onClick={() => form.setValue('amount' as never, '60.00' as never)}
-        >
+        <button type="button" onClick={() => form.setValue('amount' as never, '60.00' as never)}>
           set-amount-60
         </button>
         <SplitFields currency="EUR" />
@@ -179,6 +174,55 @@ describe('SplitFields, mounted', () => {
     expect(rows().map((r) => r.amount)).toEqual(['45.00', '45.00']);
   });
 
+  /**
+   * #123: with a memberless group picked and hand-set rows, the dialog said both "Splits 1
+   * ways, including you" (the group) and "Split 3 ways with Nobody yet" (the rows) -- two
+   * true sentences about different things that read as a contradiction, right next to a
+   * warning that the group has nobody to split with.
+   *
+   * ⇒ The hint describes the ROWS, which are what gets saved, and does not attribute them
+   * to the empty group; the warning alone carries the "no members" fact.
+   */
+  it('⛔ a memberless group does not get a hint that contradicts its warning (#123)', async () => {
+    const { rows, getAllByRole, getByText, container } = mountWith({
+      amount: '90.00',
+      split_group_id: '',
+      splits: [
+        { person_id: 'p1', amount: '45.00' },
+        { person_id: 'p2', amount: '30.00' },
+      ],
+    });
+    await waitFor(() => expect(rows()).toHaveLength(2));
+
+    fireEvent.click(getAllByRole('combobox')[0]);
+    fireEvent.click(getByText('Nobody yet'));
+
+    await waitFor(() => expect(container.textContent).toContain('has no members yet'));
+    const text = container.textContent ?? '';
+
+    // The rows: two people plus the payer.
+    expect(text).toContain('Split 3 ways, including you.');
+    // ...and nothing claims a split with, or by, the empty group.
+    expect(text).not.toContain('with Nobody yet');
+    expect(text).not.toMatch(/Splits \d+ ways?, including you/);
+    expect(text).not.toMatch(/\b1 ways\b/);
+  });
+
+  it('a group with members still names the group in the hint', async () => {
+    const { rows, getAllByRole, getByText, container } = mountWith({
+      amount: '90.00',
+      split_group_id: '',
+      splits: [],
+    });
+    fireEvent.click(getAllByRole('combobox')[0]);
+    fireEvent.click(getByText('Trip'));
+    await waitFor(() => expect(rows()).toHaveLength(3));
+
+    const text = container.textContent ?? '';
+    expect(text).toContain('Splits 4 ways, including you');
+    expect(text).toContain('Split 4 ways with Trip.');
+  });
+
   it('⛔ re-derives the shares when the amount changes after picking a group', async () => {
     // ⛔ THIS GUARDS THE EFFECT ITSELF, WHICH NOTHING ELSE DOES.
     //
@@ -208,9 +252,7 @@ describe('SplitFields, mounted', () => {
     // Now correct the amount. 60.00 over four ways is 15.00 each.
     fireEvent.click(getByText('set-amount-60'));
 
-    await waitFor(() =>
-      expect(rows().map((r) => r.amount)).toEqual(['15.00', '15.00', '15.00'])
-    );
+    await waitFor(() => expect(rows().map((r) => r.amount)).toEqual(['15.00', '15.00', '15.00']));
   });
 
   it('⛔ Split equally survives a later amount change', async () => {

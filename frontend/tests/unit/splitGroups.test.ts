@@ -10,8 +10,10 @@ import {
 import {
   groupOptions,
   memberSummary,
+  membersLabel,
   providerGroupOptions,
   unmappedMembers,
+  waysLabel,
   wouldBlockSync,
 } from '@/features/split-groups/lib/splitGroupModel';
 import {
@@ -61,9 +63,9 @@ describe('splitGroupForm', () => {
 
   it('only sends a changed name on update', () => {
     const before = group();
-    expect(buildSplitGroupUpdate({ name: 'Thai Massaaaaa', person_ids: ['p1', 'p2'] }, before)).toEqual(
-      {}
-    );
+    expect(
+      buildSplitGroupUpdate({ name: 'Thai Massaaaaa', person_ids: ['p1', 'p2'] }, before)
+    ).toEqual({});
     expect(buildSplitGroupUpdate({ name: 'Renamed', person_ids: ['p1', 'p2'] }, before)).toEqual({
       name: 'Renamed',
     });
@@ -126,6 +128,12 @@ describe('splitGroupModel', () => {
     ]);
   });
 
+  it('says "1 way", not "1 ways", for a memberless group in the picker (#123)', () => {
+    expect(groupOptions([group({ members: [], split_ways: 1 })])).toEqual([
+      { value: 'g1', label: 'Thai Massaaaaa', hint: '1 way' },
+    ]);
+  });
+
   it('sorts provider groups by name and counts members', () => {
     expect(
       providerGroupOptions([
@@ -137,9 +145,15 @@ describe('splitGroupModel', () => {
         },
       ])
     ).toEqual([
-      { value: '1', label: 'Alps', hint: '1 members' },
+      { value: '1', label: 'Alps', hint: '1 member' },
       { value: '2', label: 'Zurich', hint: '0 members' },
     ]);
+  });
+
+  it('pluralises ways and members: "1 way", "1 member" (#129)', () => {
+    expect([waysLabel(1), waysLabel(2), membersLabel(1), membersLabel(0), membersLabel(3)]).toEqual(
+      ['1 way', '2 ways', '1 member', '0 members', '3 members']
+    );
   });
 });
 

@@ -28,13 +28,19 @@ export function wouldBlockSync(group: SplitGroup): boolean {
   return unmappedMembers(group).length > 0;
 }
 
+/** "1 way" / "3 ways". A memberless group splits 1 way (just the owner): #123, #129. */
+export const waysLabel = (n: number): string => `${n} way${n === 1 ? '' : 's'}`;
+
+/** "1 member" / "3 members" (#129). */
+export const membersLabel = (n: number): string => `${n} member${n === 1 ? '' : 's'}`;
+
 export function groupOptions(groups: readonly SplitGroup[] | undefined): SelectOption[] {
   return [...(groups ?? [])]
     .sort((a, b) => a.name.localeCompare(b.name))
     .map((g) => ({
       value: g.id,
       label: g.name,
-      hint: `${g.split_ways} ways`,
+      hint: waysLabel(g.split_ways),
     }));
 }
 
@@ -44,7 +50,7 @@ export function providerGroupOptions(groups: readonly ProviderGroup[] | undefine
     .map((g) => ({
       value: g.external_group_id,
       label: g.name,
-      hint: `${g.members.length} members`,
+      hint: membersLabel(g.members.length),
     }));
 }
 

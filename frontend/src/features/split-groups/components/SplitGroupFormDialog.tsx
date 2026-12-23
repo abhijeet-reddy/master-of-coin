@@ -16,6 +16,7 @@ import {
 import { personOptions } from '@/features/transactions/lib/options';
 import { usePeople } from '../hooks/useSplitGroupQueries';
 import { useSplitGroupForm } from '../hooks/useSplitGroupForm';
+import { waysLabel } from '../lib/splitGroupModel';
 import { Notice } from './Notice';
 import styles from './SplitGroups.module.css';
 
@@ -73,7 +74,7 @@ export function SplitGroupFormDialog({ open, onOpenChange, group }: Props) {
         <div>
           <p className={styles.hint}>
             People in this group. You are always included, so this group splits{' '}
-            <strong>{ways} ways</strong>.
+            <strong>{waysLabel(ways)}</strong>.
           </p>
           {people.data && people.data.length === 0 ? (
             <p className={styles.hint}>

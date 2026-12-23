@@ -596,6 +596,120 @@ async fn reimporting_a_soft_deleted_transaction_moves_the_link() {
     assert_eq!(live_txn_ids(&f).len(), 3);
 }
 
+// ============================================================================
+// Restoring from trash after a re-import (#58)
+// ============================================================================
+
+async fn trash(f: &Fixture, id: Uuid) {
+    transaction_service::delete_transaction(&f.pool, id, f.user_id)
+        .await
+        .unwrap();
+}
+
+async fn restore(f: &Fixture, id: Uuid) -> Result<(), ApiError> {
+    transaction_service::restore_transaction(&f.pool, id, f.user_id)
+        .await
+        .map(|_| ())
+}
+
+fn is_deleted(f: &Fixture, id: Uuid) -> bool {
+    let mut conn = f.pool.get().unwrap();
+    transactions::table
+        .find(id)
+        .select(transactions::deleted_at)
+        .first::<Option<DateTime<Utc>>>(&mut conn)
+        .unwrap()
+        .is_some()
+}
+
+/// Import three rows, trash tl-txn-2 and import it again.
+/// Returns (original id, re-imported id).
+async fn trash_and_reimport(f: &Fixture) -> (Uuid, Uuid) {
+    let report = sync(f, three_txns(), Race::None).await.unwrap();
+    import_all(f, &report).await;
+    let original = links(f)["tl-txn-2"].unwrap();
+    trash(f, original).await;
+
+    let report = sync(f, three_txns(), Race::None).await.unwrap();
+    assert_eq!(import_all(f, &report).await.imported_count, 1);
+    let copy = links(f)["tl-txn-2"].unwrap();
+    assert_ne!(copy, original);
+    (original, copy)
+}
+
+#[tokio::test]
+async fn restoring_the_original_while_its_reimport_is_live_is_refused() {
+    let f = fixture("bank58a", later()).await;
+    let (original, copy) = trash_and_reimport(&f).await;
+
+    let err = restore(&f, original).await.unwrap_err();
+    assert!(matches!(err, ApiError::Conflict(_)), "{err:?}");
+    assert!(
+        err.to_string().contains("imported again"),
+        "the refusal says why: {err}"
+    );
+
+    assert!(is_deleted(&f, original), "the original stays in trash");
+    assert_eq!(live_txn_ids(&f).len(), 3, "no second live copy");
+    assert_eq!(links(&f)["tl-txn-2"], Some(copy), "the link stays put");
+}
+
+#[tokio::test]
+async fn restoring_the_original_after_its_reimport_was_trashed_takes_the_link_back() {
+    let f = fixture("bank58b", later()).await;
+    let (original, copy) = trash_and_reimport(&f).await;
+    trash(&f, copy).await;
+
+    restore(&f, original).await.unwrap();
+    assert!(!is_deleted(&f, original));
+    assert_eq!(links(&f)["tl-txn-2"], Some(original), "the link comes back");
+
+    let report = sync(&f, three_txns(), Race::None).await.unwrap();
+    assert_eq!(
+        report.summary.already_imported, 3,
+        "the restored row counts as imported"
+    );
+    assert_eq!(report.summary.new_transactions, 0);
+
+    // The trashed copy is now the superseded one: restoring it is refused.
+    let err = restore(&f, copy).await.unwrap_err();
+    assert!(matches!(err, ApiError::Conflict(_)), "{err:?}");
+    assert!(is_deleted(&f, copy));
+    assert_eq!(live_txn_ids(&f).len(), 3);
+}
+
+#[tokio::test]
+async fn restoring_without_a_reimport_keeps_the_link() {
+    let f = fixture("bank58c", later()).await;
+    let report = sync(&f, three_txns(), Race::None).await.unwrap();
+    import_all(&f, &report).await;
+    let original = links(&f)["tl-txn-1"].unwrap();
+
+    trash(&f, original).await;
+    let report = sync(&f, three_txns(), Race::None).await.unwrap();
+    assert_eq!(
+        report.summary.new_transactions, 1,
+        "a trashed row shows as new"
+    );
+
+    restore(&f, original).await.unwrap();
+    assert_eq!(links(&f)["tl-txn-1"], Some(original));
+    let report = sync(&f, three_txns(), Race::None).await.unwrap();
+    assert_eq!(report.summary.already_imported, 3);
+}
+
+#[tokio::test]
+async fn deleting_the_superseded_original_forever_keeps_the_reimport_linked() {
+    let f = fixture("bank58d", later()).await;
+    let (original, copy) = trash_and_reimport(&f).await;
+
+    transaction_service::permanent_delete_transaction(&f.pool, original, f.user_id)
+        .await
+        .unwrap();
+    assert_eq!(links(&f)["tl-txn-2"], Some(copy));
+    assert_eq!(live_txn_ids(&f).len(), 3);
+}
+
 #[tokio::test]
 async fn failing_record_write_rolls_back_its_transaction() {
     let f = fixture("bank141k", later()).await;

@@ -1509,12 +1509,17 @@ pub async fn restore_transaction(
         ));
     }
 
-    // Check if the transaction is part of a transfer
+    // Check if the transaction is part of a transfer. Both paths take back any
+    // bank link a re-import took over, or refuse while that copy is live (#58).
     if let Some(transfer) =
         repositories::transfer::find_transfer_by_transaction_id(pool, transaction_id).await?
     {
         // Restore both transactions in the transfer
-        repositories::transfer::restore_transfer_transactions(pool, &transfer).await?;
+        repositories::bank_sync::restore_with_bank_links(
+            pool,
+            vec![transfer.from_transaction_id, transfer.to_transaction_id],
+        )
+        .await?;
 
         tracing::info!(
             "Restored transfer {} and both transactions for user {}",
@@ -1523,7 +1528,7 @@ pub async fn restore_transaction(
         );
     } else {
         // Restore the standalone transaction
-        repositories::transaction::restore_transaction(pool, transaction_id).await?;
+        repositories::bank_sync::restore_with_bank_links(pool, vec![transaction_id]).await?;
 
         tracing::info!(
             "Restored transaction {} for user {}",

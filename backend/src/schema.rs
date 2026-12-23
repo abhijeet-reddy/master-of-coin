@@ -133,6 +133,14 @@ diesel::table! {
 }
 
 diesel::table! {
+    bank_sync_superseded_links (transaction_id) {
+        transaction_id -> Uuid,
+        bank_sync_record_id -> Uuid,
+        superseded_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
     use diesel::sql_types::*;
     use super::sql_types::BudgetPeriod;
 
@@ -409,6 +417,8 @@ diesel::joinable!(bank_providers -> accounts (account_id));
 diesel::joinable!(bank_providers -> users (user_id));
 diesel::joinable!(bank_sync_records -> bank_providers (bank_provider_id));
 diesel::joinable!(bank_sync_records -> transactions (transaction_id));
+diesel::joinable!(bank_sync_superseded_links -> bank_sync_records (bank_sync_record_id));
+diesel::joinable!(bank_sync_superseded_links -> transactions (transaction_id));
 diesel::joinable!(budget_ranges -> budgets (budget_id));
 diesel::joinable!(budgets -> users (user_id));
 diesel::joinable!(categories -> users (user_id));
@@ -444,6 +454,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     background_jobs,
     bank_providers,
     bank_sync_records,
+    bank_sync_superseded_links,
     budget_ranges,
     budgets,
     categories,

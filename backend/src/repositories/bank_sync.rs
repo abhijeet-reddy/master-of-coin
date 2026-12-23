@@ -8,7 +8,7 @@ use crate::{
     errors::ApiError,
     models::bank_sync::BankSyncRecord,
     models::transaction::{NewTransaction, Transaction},
-    schema::{bank_providers, bank_sync_records, transactions},
+    schema::{bank_providers, bank_sync_records, bank_sync_superseded_links, transactions},
 };
 
 /// Get all previously-imported external transaction IDs for a bank provider.
@@ -191,6 +191,14 @@ fn insert_linked(
             .values(&new_txn)
             .get_result::<Transaction>(conn)?;
 
+        // The record as it was, so a re-point can remember what it took over.
+        let previous = bank_sync_records::table
+            .filter(bank_sync_records::bank_provider_id.eq(bank_provider_id))
+            .filter(bank_sync_records::external_transaction_id.eq(external_id))
+            .select((bank_sync_records::id, bank_sync_records::transaction_id))
+            .first::<(Uuid, Option<Uuid>)>(conn)
+            .optional()?;
+
         // Rows affected: 1 when inserted or re-pointed, 0 when the existing
         // record still points at a live transaction.
         let linked = diesel::sql_query(
@@ -211,6 +219,11 @@ fn insert_linked(
         if linked == 0 {
             return Err(RowRollback::AlreadyLinked);
         }
+        // A re-point took the link from a trashed transaction: remember that, so
+        // restoring it later can't leave two live copies of one bank row (#58).
+        if let Some((record_id, Some(old_txn))) = previous {
+            supersede(conn, old_txn, record_id)?;
+        }
         Ok(created)
     });
 
@@ -218,6 +231,130 @@ fn insert_linked(
         Ok(created) => Ok(Some(created)),
         Err(RowRollback::AlreadyLinked) => Ok(None),
         Err(RowRollback::Db(e)) => Err(e),
+    }
+}
+
+/// Note that `transaction_id` lost the link held by `record_id` to a re-import.
+fn supersede(conn: &mut PgConnection, transaction_id: Uuid, record_id: Uuid) -> QueryResult<()> {
+    diesel::insert_into(bank_sync_superseded_links::table)
+        .values((
+            bank_sync_superseded_links::transaction_id.eq(transaction_id),
+            bank_sync_superseded_links::bank_sync_record_id.eq(record_id),
+        ))
+        .on_conflict(bank_sync_superseded_links::transaction_id)
+        .do_update()
+        .set((
+            bank_sync_superseded_links::bank_sync_record_id.eq(record_id),
+            bank_sync_superseded_links::superseded_at.eq(diesel::dsl::now),
+        ))
+        .execute(conn)
+        .map(|_| ())
+}
+
+/// Why a restore was rolled back.
+enum RestoreRollback {
+    Refused,
+    Db(diesel::result::Error),
+}
+
+impl From<diesel::result::Error> for RestoreRollback {
+    fn from(e: diesel::result::Error) -> Self {
+        RestoreRollback::Db(e)
+    }
+}
+
+/// Shown when a restore would give one bank transaction two live copies.
+pub const RESTORE_REIMPORTED_MESSAGE: &str = "This transaction was imported again from your bank after you deleted it. Delete the newer copy first if you want this one back.";
+
+/// Restore soft-deleted transactions together with their bank links (#58).
+///
+/// A transaction whose bank link was taken over by a re-import (see
+/// `bank_sync_superseded_links`) gets the link back when the newer copy is in
+/// the trash too. While the newer copy is live the restore is refused with
+/// [`ApiError::Conflict`] and nothing changes, so one bank transaction never has
+/// two live copies. Transactions that were never re-imported restore as before.
+///
+/// Runs in one DB transaction that locks the affected connections first, the
+/// same lock imports take, so a restore and an import can't interleave.
+pub async fn restore_with_bank_links(
+    pool: &DbPool,
+    transaction_ids: Vec<Uuid>,
+) -> Result<(), ApiError> {
+    let mut conn = pool.get().map_err(|e| {
+        tracing::error!("Failed to get DB connection: {}", e);
+        ApiError::InternalWithMessage("Failed to get database connection".to_string())
+    })?;
+
+    let result = tokio::task::spawn_blocking(move || {
+        conn.transaction::<_, RestoreRollback, _>(|conn| {
+            let mut provider_ids: Vec<Uuid> = bank_sync_superseded_links::table
+                .inner_join(bank_sync_records::table)
+                .filter(bank_sync_superseded_links::transaction_id.eq_any(&transaction_ids))
+                .select(bank_sync_records::bank_provider_id)
+                .load(conn)?;
+            provider_ids.sort();
+            provider_ids.dedup();
+            if !provider_ids.is_empty() {
+                bank_providers::table
+                    .filter(bank_providers::id.eq_any(&provider_ids))
+                    .order(bank_providers::id)
+                    .select(bank_providers::id)
+                    .for_update()
+                    .load::<Uuid>(conn)?;
+            }
+
+            // Re-read under the lock: (restoring txn, record id, record's txn now).
+            let superseded: Vec<(Uuid, Uuid, Option<Uuid>)> = bank_sync_superseded_links::table
+                .inner_join(bank_sync_records::table)
+                .filter(bank_sync_superseded_links::transaction_id.eq_any(&transaction_ids))
+                .select((
+                    bank_sync_superseded_links::transaction_id,
+                    bank_sync_records::id,
+                    bank_sync_records::transaction_id,
+                ))
+                .load(conn)?;
+
+            for (restoring, record_id, holder) in superseded {
+                if let Some(holder) = holder.filter(|h| *h != restoring) {
+                    let holder_live = transactions::table
+                        .find(holder)
+                        .select(transactions::deleted_at.is_null())
+                        .first::<bool>(conn)?;
+                    if holder_live && !transaction_ids.contains(&holder) {
+                        return Err(RestoreRollback::Refused);
+                    }
+                    supersede(conn, holder, record_id)?;
+                }
+                diesel::update(bank_sync_records::table.find(record_id))
+                    .set(bank_sync_records::transaction_id.eq(Some(restoring)))
+                    .execute(conn)?;
+                diesel::delete(bank_sync_superseded_links::table.find(restoring)).execute(conn)?;
+            }
+
+            diesel::update(transactions::table.filter(transactions::id.eq_any(&transaction_ids)))
+                .set((
+                    transactions::is_deleted.eq(false),
+                    transactions::deleted_at.eq(None::<chrono::DateTime<chrono::Utc>>),
+                ))
+                .execute(conn)?;
+            Ok(())
+        })
+    })
+    .await
+    .map_err(|e| {
+        tracing::error!("Task join error: {}", e);
+        ApiError::InternalWithMessage("Task execution error".to_string())
+    })?;
+
+    match result {
+        Ok(()) => Ok(()),
+        Err(RestoreRollback::Refused) => {
+            Err(ApiError::Conflict(RESTORE_REIMPORTED_MESSAGE.to_string()))
+        }
+        Err(RestoreRollback::Db(e)) => {
+            tracing::error!("Database error restoring transactions: {}", e);
+            Err(ApiError::from(e))
+        }
     }
 }
 

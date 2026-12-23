@@ -38,7 +38,7 @@
 
 use std::collections::HashSet;
 
-use bigdecimal::BigDecimal;
+use bigdecimal::{BigDecimal, Signed};
 use diesel::PgConnection;
 use uuid::Uuid;
 
@@ -259,7 +259,7 @@ pub fn stranger_name(lookup: Result<Person, ApiError>, person_id: Uuid) -> Strin
 /// - Expense (amount < 0): positive split, they owe you.
 /// - Income (amount > 0): negative split, you owe them.
 pub fn signed_share(transaction_amount: &BigDecimal, share: &BigDecimal) -> BigDecimal {
-    if *transaction_amount > BigDecimal::from(0) {
+    if transaction_amount.is_positive() {
         -share.abs()
     } else {
         share.abs()

@@ -92,6 +92,20 @@ pub async fn create_test_server_with_pool(db_pool: master_of_coin_backend::DbPoo
     TestServer::new(create_router(state)).expect("Failed to create test server")
 }
 
+/// Like [`create_test_server`], but with `split_sync` as the app's split sync service,
+/// so a handler's provider calls reach a test's stub provider (#116).
+pub async fn create_test_server_with_split_sync(
+    split_sync: master_of_coin_backend::services::split_sync_service::SplitSyncService,
+) -> TestServer {
+    let config = create_test_config();
+    let exchange_provider: Arc<dyn ExchangeRateProvider> =
+        Arc::new(MockExchangeRateProvider::new());
+    let mut state =
+        AppState::with_exchange_provider(super::get_test_db_pool(), config, exchange_provider);
+    state.split_sync = Some(split_sync);
+    TestServer::new(create_router(state)).expect("Failed to create test server")
+}
+
 /// Like [`create_test_server`], but serves the frontend from `static_dir` so the
 /// SPA fallback can be exercised against real files.
 pub async fn create_test_server_with_static_dir(static_dir: &std::path::Path) -> TestServer {

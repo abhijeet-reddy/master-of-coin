@@ -1439,27 +1439,35 @@ pub async fn delete_transaction(
         return Err(ApiError::Forbidden("Access denied".to_string()));
     }
 
-    // Check if the transaction is part of a transfer
-    if let Some(transfer) =
-        repositories::transfer::find_transfer_by_transaction_id(pool, transaction_id).await?
-    {
-        // Soft-delete both transactions in the transfer
-        repositories::transfer::soft_delete_transfer_transactions(pool, &transfer).await?;
+    // Soft-delete inside one DB transaction, so the transfer lookup and the write
+    // agree and a failure leaves nothing half-applied (#116).
+    let transfer_id = repositories::in_transaction(pool, "delete_transaction", move |conn| {
+        match repositories::transfer::find_transfer_by_transaction_id_conn(conn, transaction_id)? {
+            // Soft-delete both transactions in the transfer
+            Some(transfer) => {
+                repositories::transfer::soft_delete_transfer_transactions_conn(conn, &transfer)?;
+                Ok(Some(transfer.id))
+            }
+            // Soft-delete the standalone transaction
+            None => {
+                repositories::transaction::soft_delete_transaction_conn(conn, transaction_id)?;
+                Ok(None)
+            }
+        }
+    })
+    .await?;
 
-        tracing::info!(
+    match transfer_id {
+        Some(transfer_id) => tracing::info!(
             "Soft-deleted transfer {} and both transactions for user {}",
-            transfer.id,
+            transfer_id,
             user_id
-        );
-    } else {
-        // Soft-delete the standalone transaction
-        repositories::transaction::soft_delete_transaction(pool, transaction_id).await?;
-
-        tracing::info!(
+        ),
+        None => tracing::info!(
             "Soft-deleted transaction {} for user {}",
             transaction_id,
             user_id
-        );
+        ),
     }
 
     // Re-fetch the transaction to get the updated deleted_at timestamp
@@ -1599,35 +1607,51 @@ pub async fn permanent_delete_transaction(
         ));
     }
 
-    // Check if the transaction is part of a transfer
-    if let Some(transfer) =
-        repositories::transfer::find_transfer_by_transaction_id(pool, transaction_id).await?
-    {
-        // Hard-delete both transactions and the transfer link atomically
-        // (delete_transfer_and_transactions handles splits deletion and cascade)
-        repositories::transfer::delete_transfer_and_transactions(pool, &transfer).await?;
+    // Every write below runs in ONE DB transaction (#116): a failure part-way used to
+    // leave the splits (and with them their sync records) deleted under a transaction
+    // that was still there.
+    let transfer_id =
+        repositories::in_transaction(pool, "permanent_delete_transaction", move |conn| {
+            match repositories::transfer::find_transfer_by_transaction_id_conn(
+                conn,
+                transaction_id,
+            )? {
+                // Hard-delete both transactions and the transfer link (splits first; the
+                // transfer row cascades)
+                Some(transfer) => {
+                    repositories::transfer::delete_transfer_and_transactions_conn(conn, &transfer)?;
+                    Ok(Some(transfer.id))
+                }
+                None => {
+                    // Delete splits first
+                    repositories::transaction::delete_splits_for_transaction_conn(
+                        conn,
+                        transaction_id,
+                    )?;
+                    // Delete debt metadata if present
+                    repositories::debt_transaction_metadata::delete_by_transaction_id_conn(
+                        conn,
+                        transaction_id,
+                    )?;
+                    // Hard-delete the transaction
+                    repositories::transaction::hard_delete_transaction_conn(conn, transaction_id)?;
+                    Ok(None)
+                }
+            }
+        })
+        .await?;
 
-        tracing::info!(
+    match transfer_id {
+        Some(transfer_id) => tracing::info!(
             "Permanently deleted transfer {} and both transactions for user {}",
-            transfer.id,
+            transfer_id,
             user_id
-        );
-    } else {
-        // Delete splits first
-        repositories::transaction::delete_splits_for_transaction(pool, transaction_id).await?;
-
-        // Delete debt metadata if present
-        repositories::debt_transaction_metadata::delete_by_transaction_id(pool, transaction_id)
-            .await?;
-
-        // Hard-delete the transaction
-        repositories::transaction::hard_delete_transaction(pool, transaction_id).await?;
-
-        tracing::info!(
+        ),
+        None => tracing::info!(
             "Permanently deleted transaction {} for user {}",
             transaction_id,
             user_id
-        );
+        ),
     }
 
     Ok(())

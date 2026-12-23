@@ -72,27 +72,34 @@ pub async fn delete_by_transaction_id(pool: &DbPool, transaction_id: Uuid) -> Re
         ApiError::Internal
     })?;
 
-    tokio::task::spawn_blocking(move || {
-        diesel::delete(
-            debt_transaction_metadata::table
-                .filter(debt_transaction_metadata::transaction_id.eq(transaction_id)),
-        )
-        .execute(&mut conn)
+    tokio::task::spawn_blocking(move || delete_by_transaction_id_conn(&mut conn, transaction_id))
+        .await
         .map_err(|e| {
-            tracing::error!(
-                "Failed to delete debt metadata for transaction {}: {}",
-                transaction_id,
-                e
-            );
-            ApiError::from(e)
-        })
-        .map(|_| ())
-    })
-    .await
+            tracing::error!("Task join error: {}", e);
+            ApiError::Internal
+        })?
+}
+
+/// [`delete_by_transaction_id`] on an existing connection, for use inside
+/// `repositories::in_transaction`.
+pub fn delete_by_transaction_id_conn(
+    conn: &mut PgConnection,
+    transaction_id: Uuid,
+) -> Result<(), ApiError> {
+    diesel::delete(
+        debt_transaction_metadata::table
+            .filter(debt_transaction_metadata::transaction_id.eq(transaction_id)),
+    )
+    .execute(conn)
     .map_err(|e| {
-        tracing::error!("Task join error: {}", e);
-        ApiError::Internal
-    })?
+        tracing::error!(
+            "Failed to delete debt metadata for transaction {}: {}",
+            transaction_id,
+            e
+        );
+        ApiError::from(e)
+    })
+    .map(|_| ())
 }
 
 /// Update the expense details (total_cost and expense_participants) on existing debt metadata.

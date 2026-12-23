@@ -171,20 +171,32 @@ pub async fn delete(
             user_id
         );
 
-        // Get splits before deletion so we can notify sync service
+        // Same existence/ownership check (and status codes) as before.
         let existing = transaction_service::get_transaction(&state.db, id, user_id).await?;
-        let split_ids: Vec<Uuid> = existing
-            .splits
-            .as_ref()
-            .map(|s| s.iter().map(|split| split.id).collect())
-            .unwrap_or_default();
+
+        // The sync records go with the transaction (they cascade), and they are the
+        // only pointer MOC has to the remote expenses. So any remote delete still
+        // owed (the soft delete's, or an un-split's, that failed earlier) is finished
+        // first. If one still fails, its record is marked failed with the reason and
+        // the transaction stays in the trash, so the divergence stays visible and
+        // retryable instead of vanishing with the records (#116, PRINCIPLES.md 1).
+        // Each provider delete mirrors a local change that already committed; a
+        // transaction outside the trash is refused below without touching the provider.
+        if existing.deleted_at.is_some()
+            && let Some(service) = state.split_sync.clone()
+        {
+            let soft = service.on_transaction_soft_deleted(id).await;
+            let released = service.release_expenses(id).await;
+            if let Err(e) = soft.and(released) {
+                return Err(ApiError::External(format!(
+                    "Not permanently deleted: the expense could not be deleted on the split \
+                     provider, so the transaction stays in the trash. {}",
+                    e
+                )));
+            }
+        }
 
         transaction_service::permanent_delete_transaction(&state.db, id, user_id).await?;
-
-        // Trigger split sync deletion for each split (fire-and-forget)
-        for split_id in split_ids {
-            trigger_split_sync_deleted(state.split_sync.clone(), id, split_id).await;
-        }
 
         Ok(StatusCode::NO_CONTENT.into_response())
     } else {
@@ -325,26 +337,6 @@ async fn trigger_split_sync_on_update(
                     e
                 );
             }
-        }
-    }
-}
-
-/// Trigger sync cleanup after a split is deleted.
-///
-/// Keeps `on_split_deleted` since we need to delete/update the external expense.
-async fn trigger_split_sync_deleted(
-    sync_service: Option<SplitSyncService>,
-    transaction_id: Uuid,
-    split_id: Uuid,
-) {
-    if let Some(service) = sync_service {
-        if let Err(e) = service.on_split_deleted(transaction_id, split_id).await {
-            tracing::warn!(
-                "Split sync failed after deleting split {} from transaction {}: {}",
-                split_id,
-                transaction_id,
-                e
-            );
         }
     }
 }

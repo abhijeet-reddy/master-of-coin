@@ -8,7 +8,10 @@ use crate::{
     DbPool,
     errors::ApiError,
     models::{
-        transaction::{NewTransaction, Transaction, TransactionFilter, UpdateTransaction},
+        transaction::{
+            DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT, NewTransaction, Transaction, TransactionFilter,
+            UpdateTransaction,
+        },
         transaction_split::{NewTransactionSplit, TransactionSplit},
     },
     schema::{debt_transaction_metadata, people, transaction_splits, transactions, transfers},
@@ -363,9 +366,21 @@ pub async fn list_transactions(
         } else {
             query = query.order(transactions::date.desc());
         }
+        // Tie-break on id so pages are stable: rows that share a date (or an
+        // amount gap) keep one order across requests, so walking the pages with
+        // offset neither skips nor repeats a row.
+        query = query.then_order_by(transactions::id.desc());
 
-        // Apply pagination
-        let limit = filters.limit.unwrap_or(50).min(100);
+        // Pagination. The limit is honoured exactly; one outside 1..=MAX is
+        // refused rather than quietly shortened (#87: a `.min(100)` here used to
+        // hand a caller that asked for 1000 only the 100 newest rows).
+        let limit = filters.limit.unwrap_or(DEFAULT_LIST_LIMIT);
+        if !(1..=MAX_LIST_LIMIT).contains(&limit) {
+            return Err(ApiError::Validation(format!(
+                "Limit must be between 1 and {}",
+                MAX_LIST_LIMIT
+            )));
+        }
         let offset = filters.offset.unwrap_or(0);
 
         let results: Vec<(
@@ -413,8 +428,8 @@ pub async fn list_transactions(
 
 /// Count transactions matching the same filters as [`list_transactions`],
 /// ignoring pagination and ordering. Used to report an HONEST total (e.g.
-/// "showing 5 of 12") that is NOT subject to the 100-row list cap, so the "12"
-/// is the real number of matches. The WHERE clauses below MUST stay in step
+/// "showing 5 of 12") that is NOT subject to the page limit, so the "12" is
+/// the real number of matches. The WHERE clauses below MUST stay in step
 /// with `list_transactions`; only limit/offset/order are intentionally omitted.
 pub async fn count_transactions(
     pool: &DbPool,

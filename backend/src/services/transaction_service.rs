@@ -681,7 +681,7 @@ pub async fn list_transactions(
 
 /// Count transactions matching `filters`, honouring the same ownership checks
 /// as [`list_transactions`] but ignoring pagination. Used to report an honest
-/// total (e.g. "showing 5 of 12") that is NOT subject to the list's 100-row cap.
+/// total (e.g. "showing 5 of 12") that is NOT subject to the list's page limit.
 pub async fn count_transactions(
     pool: &DbPool,
     user_id: Uuid,

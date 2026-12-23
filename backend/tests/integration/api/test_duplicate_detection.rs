@@ -479,3 +479,89 @@ fn test_no_duplicate_different_amount() {
 
     common::cleanup_test_data(&mut conn);
 }
+
+/// An older exact duplicate is still flagged when the import's date range holds
+/// more rows than one page (#87). Duplicate detection used to trust a single
+/// `limit: 1000` page that the list cap cut to the 100 NEWEST rows, so an old
+/// duplicate behind 100 newer rows went unflagged. 1050 newer rows also prove
+/// the check walks past one full 1000-row page.
+#[test]
+#[serial]
+fn test_duplicate_detection_sees_rows_beyond_one_page() {
+    let database_url = common::get_test_database_url();
+    let pool = create_pool(&database_url, 5).expect("Failed to create pool");
+    let mut conn = pool.get().expect("Failed to get connection");
+
+    run_migrations(&mut conn).expect("Failed to run migrations");
+    common::cleanup_test_data(&mut conn);
+
+    let user = common::create_test_user(&mut conn, "duplicate_test_paging").unwrap();
+    let account = common::AccountFactory::new(user.id).build(&mut conn);
+
+    // The old duplicate, then 1050 newer rows in the same window.
+    let old_date = (Utc::now() - Duration::days(10)).trunc_subsecs(6);
+    create_test_transaction_in_db(
+        &mut conn, user.id, account.id, "Old Rent", "-777.77", old_date,
+    );
+    let newer: Vec<NewTransaction> = (0..1050)
+        .map(|i| NewTransaction {
+            user_id: user.id,
+            account_id: account.id,
+            category_id: None,
+            title: format!("Newer {}", i),
+            amount: BigDecimal::from_str("-1.00").unwrap(),
+            date: old_date + Duration::days(1) + Duration::seconds(i),
+            notes: None,
+            split_group_id: None,
+        })
+        .collect();
+    diesel::insert_into(transactions::table)
+        .values(&newer)
+        .execute(&mut conn)
+        .unwrap();
+
+    let parsed = |title: &str, amount: &str, date| ParsedTransaction {
+        temp_id: Uuid::new_v4().to_string(),
+        title: title.to_string(),
+        amount: BigDecimal::from_str(amount).unwrap(),
+        date,
+        notes: None,
+        original_currency: None,
+        original_amount: None,
+        is_valid: true,
+        validation_errors: None,
+        is_potential_duplicate: false,
+        duplicate_match: None,
+    };
+    // The statement spans the whole window: the old rent row and a new row.
+    let mut parsed_transactions = vec![
+        parsed("Old Rent", "-777.77", old_date),
+        parsed("Brand new", "-5.55", Utc::now().trunc_subsecs(6)),
+    ];
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime
+        .block_on(import_service::check_duplicates(
+            &pool,
+            user.id,
+            account.id,
+            &mut parsed_transactions,
+        ))
+        .expect("duplicate check");
+
+    assert!(
+        parsed_transactions[0].is_potential_duplicate,
+        "the old exact duplicate behind 1050 newer rows must be flagged"
+    );
+    assert_eq!(
+        parsed_transactions[0]
+            .duplicate_match
+            .as_ref()
+            .unwrap()
+            .confidence,
+        ConfidenceLevel::High
+    );
+    assert!(!parsed_transactions[1].is_potential_duplicate);
+
+    common::cleanup_test_data(&mut conn);
+}

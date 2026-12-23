@@ -2172,3 +2172,105 @@ async fn test_update_income_transaction_with_empty_splits_succeeds() {
     let updated: TransactionResponse = extract_json(update_response);
     assert_eq!(updated.title, "Updated Salary");
 }
+
+// ============================================================================
+// Page limit (#87)
+// ============================================================================
+
+/// Insert `n` transactions on `account_id`, all on the SAME timestamp, straight
+/// into the database. One shared date makes the date ordering a tie everywhere,
+/// which is what a stable pagination tie-break has to survive.
+fn seed_same_day_transactions(user_id: uuid::Uuid, account_id: uuid::Uuid, n: usize) {
+    use diesel::prelude::*;
+    use master_of_coin_backend::{models::NewTransaction, schema::transactions};
+    use std::str::FromStr;
+
+    let date = Utc::now() - Duration::days(3);
+    let rows: Vec<NewTransaction> = (0..n)
+        .map(|i| NewTransaction {
+            user_id,
+            account_id,
+            category_id: None,
+            title: format!("Seeded {}", i),
+            amount: bigdecimal::BigDecimal::from_str(&format!("-{}.00", i + 1)).unwrap(),
+            date,
+            notes: None,
+            split_group_id: None,
+        })
+        .collect();
+    let mut conn = get_test_db_pool().get().unwrap();
+    diesel::insert_into(transactions::table)
+        .values(&rows)
+        .execute(&mut conn)
+        .unwrap();
+}
+
+/// A per-run suffix so a rerun on the same database registers a fresh user.
+fn unique(prefix: &str) -> String {
+    format!("{}_{}", prefix, Utc::now().timestamp_nanos_opt().unwrap())
+}
+
+/// A caller that asks for up to 1000 rows gets every match, not the 100 newest.
+/// Before #87 the repository applied `.min(100)` after ordering by date, so this
+/// returned 100 rows while `X-Total-Count` said 150.
+#[tokio::test]
+async fn test_list_transactions_honours_a_limit_above_100() {
+    let server = create_test_server().await;
+    let auth = register_unique_test_user(&server, &unique("limit87")).await;
+    let account = create_test_account(&server, &auth.token, "Busy Account").await;
+    seed_same_day_transactions(auth.user.id, account.id, 150);
+
+    let path = format!("/api/v1/transactions?account_id={}&limit=1000", account.id);
+    let response = get_authenticated(&server, &path, &auth.token).await;
+    assert_status(&response, 200);
+    let total = response
+        .maybe_header("x-total-count")
+        .expect("X-Total-Count header")
+        .to_str()
+        .unwrap()
+        .to_string();
+    let rows: Vec<TransactionResponse> = extract_json(response);
+    assert_eq!(total, "150");
+    assert_eq!(rows.len(), 150, "every match fits in a 1000-row page");
+}
+
+/// A limit outside 1..=1000 is refused with a 422, never quietly shortened.
+#[tokio::test]
+async fn test_list_transactions_refuses_a_limit_above_the_maximum() {
+    let server = create_test_server().await;
+    let auth = register_unique_test_user(&server, &unique("limit87max")).await;
+
+    for bad in ["1001", "0"] {
+        let path = format!("/api/v1/transactions?limit={}", bad);
+        let response = get_authenticated(&server, &path, &auth.token).await;
+        assert_status(&response, 422);
+    }
+    let response = get_authenticated(&server, "/api/v1/transactions?limit=1000", &auth.token).await;
+    assert_status(&response, 200);
+}
+
+/// Walking the pages with limit/offset returns every row exactly once, even
+/// when every row shares one date (the order needs a tie-break to be stable).
+#[tokio::test]
+async fn test_list_transactions_pages_are_stable_on_a_shared_date() {
+    let server = create_test_server().await;
+    let auth = register_unique_test_user(&server, &unique("limit87pages")).await;
+    let account = create_test_account(&server, &auth.token, "Paged Account").await;
+    seed_same_day_transactions(auth.user.id, account.id, 130);
+
+    let mut seen = std::collections::HashSet::new();
+    let mut fetched = 0;
+    for offset in [0, 40, 80, 120] {
+        let path = format!(
+            "/api/v1/transactions?account_id={}&limit=40&offset={}",
+            account.id, offset
+        );
+        let response = get_authenticated(&server, &path, &auth.token).await;
+        assert_status(&response, 200);
+        let rows: Vec<TransactionResponse> = extract_json(response);
+        fetched += rows.len();
+        seen.extend(rows.into_iter().map(|t| t.id));
+    }
+    assert_eq!(fetched, 130);
+    assert_eq!(seen.len(), 130, "no row repeated or skipped across pages");
+}

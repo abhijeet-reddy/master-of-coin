@@ -337,7 +337,7 @@ pub async fn verify_and_get_key(
     for api_key in matching_keys {
         // Verify the full key against the stored hash
         // Argon2's verify extracts the salt from the stored hash
-        match api_key_crypto::verify_api_key(plain_key, &api_key.key_hash) {
+        match api_key_crypto::verify_api_key_cached(api_key.id, plain_key, &api_key.key_hash) {
             Ok(true) => {
                 // Key verified! Now check expiration
                 if let Some(expires_at) = api_key.expires_at {

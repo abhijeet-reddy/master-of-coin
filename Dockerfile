@@ -117,5 +117,13 @@ ENV RUST_LOG=info \
     SERVER_HOST=0.0.0.0 \
     SERVER_PORT=13153
 
+# glibc malloc tuning (#127). The server runs under a 128 MiB cap. By default glibc
+# gives each thread its own arena (up to 8 per core) and keeps big freed blocks, such
+# as Argon2's 19 MiB working memory, inside them. Two arenas, and blocks of 4 MiB or
+# more mmapped (and handed back to the kernel on free), took the read-test plateau
+# from 74 MiB to 24 MiB. A deploy can override either variable.
+ENV MALLOC_ARENA_MAX=2 \
+    MALLOC_MMAP_THRESHOLD_=4194304
+
 # Run the backend binary
 CMD ["/app/backend"]

@@ -34,6 +34,7 @@ use master_of_coin_backend::services::split_provider::{
 };
 use master_of_coin_backend::services::split_sync_service::SplitSyncService;
 use master_of_coin_backend::services::transaction_service::{self, equal_member_shares};
+use master_of_coin_backend::services::trash_purge_service;
 use master_of_coin_backend::types::CurrencyCode;
 use master_of_coin_backend::utils::encryption;
 use master_of_coin_backend::{
@@ -4171,6 +4172,164 @@ async fn test_permanent_delete_of_a_live_split_transaction_is_refused() {
     assert!(!transaction_exists(&fx, transaction));
     assert!(!fx.stub.expense_ids().contains(&expense_id));
     assert_eq!(fx.stub.deleted_expense_ids(), vec![expense_id]);
+}
+
+// ── The worker's trash purge (#163) ──────────────────────────────────────────────
+//
+// The purge sweeps EVERY user's rows trashed before a cutoff. These tests park their
+// own rows far in the past (`PURGE_TRASHED_AT`, which nothing else uses), sweep with a
+// cutoff just after it, and leave nothing behind there. The lock keeps them from
+// sweeping each other's rows mid-test.
+
+static PURGE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+const PURGE_TRASHED_AT: &str = "1990-01-01T00:00:00Z";
+const PURGE_CUTOFF: &str = "1990-01-02T00:00:00Z";
+
+/// Move a trashed transaction's `deleted_at` to `PURGE_TRASHED_AT`, past retention.
+fn age_in_trash(fx: &GroupFixture, transaction_id: Uuid) {
+    let at: DateTime<Utc> = PURGE_TRASHED_AT.parse().unwrap();
+    let mut conn = fx.pool.get().unwrap();
+    diesel::update(transactions::table.find(transaction_id))
+        .set(transactions::deleted_at.eq(Some(at)))
+        .execute(&mut conn)
+        .unwrap();
+}
+
+async fn run_trash_purge(fx: &GroupFixture) -> trash_purge_service::PurgeOutcome {
+    trash_purge_service::purge_expired_soft_deleted(
+        &fx.pool,
+        Some(&fx.service),
+        PURGE_CUTOFF.parse().unwrap(),
+    )
+    .await
+    .expect("the purge runs")
+}
+
+fn split_count(fx: &GroupFixture, transaction_id: Uuid) -> i64 {
+    let mut conn = fx.pool.get().unwrap();
+    transaction_splits::table
+        .filter(transaction_splits::transaction_id.eq(transaction_id))
+        .count()
+        .get_result(&mut conn)
+        .unwrap()
+}
+
+/// #163: the worker purge used to hard-delete a trashed transaction whose remote
+/// delete was still owed (records `failed` after a provider outage at soft-delete
+/// time). The records cascaded away with the splits, so the expense stayed live on the
+/// provider and the failed record that showed it vanished. Now the purge finishes the
+/// owed delete first and KEEPS the transaction in the trash while it still fails; the
+/// next run, with the provider back, deletes the expense and then purges.
+#[tokio::test]
+async fn test_trash_purge_keeps_a_transaction_whose_remote_delete_is_still_owed() {
+    let _lock = PURGE_LOCK.lock().await;
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let transaction = fx.add_group_transaction("Gondola", "-39.70", "2026-12-01T12:00:00Z");
+    fx.service.sync_transaction(transaction).await.unwrap();
+    let expense_id = fx.linked_expense_id(transaction).unwrap();
+
+    fx.stub.fail_deletes(Some("provider is down"));
+    soft_delete(&fx, transaction)
+        .await
+        .expect_err("the remote delete fails");
+    age_in_trash(&fx, transaction);
+
+    let outcome = run_trash_purge(&fx).await;
+    assert_eq!(outcome.purged, 0, "{:?}", outcome);
+    assert_eq!(outcome.kept_owed_remote_delete, 1, "{:?}", outcome);
+    assert!(
+        transaction_exists(&fx, transaction),
+        "the transaction must stay in the trash while its expense is still live"
+    );
+    let records = sync_records(&fx, transaction);
+    assert!(!records.is_empty(), "the failed records must survive");
+    for record in &records {
+        assert_eq!(record.sync_status, "failed");
+        assert_eq!(
+            record.external_expense_id.as_deref(),
+            Some(expense_id.as_str())
+        );
+        assert!(
+            record
+                .last_error
+                .as_deref()
+                .unwrap_or("")
+                .contains("provider is down"),
+            "{:?}",
+            record.last_error
+        );
+    }
+    assert!(fx.stub.expense_ids().contains(&expense_id));
+
+    fx.stub.fail_deletes(None);
+    let outcome = run_trash_purge(&fx).await;
+    assert_eq!(outcome.purged, 1, "{:?}", outcome);
+    assert_eq!(outcome.kept_owed_remote_delete, 0, "{:?}", outcome);
+    assert!(!transaction_exists(&fx, transaction));
+    assert!(
+        !fx.stub.expense_ids().contains(&expense_id),
+        "the expense is gone on the provider before its records are"
+    );
+}
+
+/// The usual case: the soft delete already deleted the expense, so the purge removes
+/// the transaction without calling the provider a second time.
+#[tokio::test]
+async fn test_trash_purge_after_a_clean_soft_delete_does_not_delete_again() {
+    let _lock = PURGE_LOCK.lock().await;
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let transaction = fx.add_group_transaction("Funicular", "-12.90", "2026-12-01T12:00:00Z");
+    fx.service.sync_transaction(transaction).await.unwrap();
+    let expense_id = fx.linked_expense_id(transaction).unwrap();
+    soft_delete(&fx, transaction).await.unwrap();
+    age_in_trash(&fx, transaction);
+
+    let outcome = run_trash_purge(&fx).await;
+    assert_eq!(outcome.purged, 1, "{:?}", outcome);
+    assert!(!transaction_exists(&fx, transaction));
+    assert_eq!(split_count(&fx, transaction), 0);
+    assert_eq!(fx.stub.deleted_expense_ids(), vec![expense_id]);
+}
+
+/// #163: the purge used to delete the splits, the debt metadata and the transaction
+/// each on its own pooled connection, so a failure part-way left the splits (and their
+/// sync records) deleted under a transaction still in the trash. It is now one DB
+/// transaction: when the last write fails, nothing is deleted.
+#[tokio::test]
+async fn test_trash_purge_is_all_or_nothing() {
+    let _lock = PURGE_LOCK.lock().await;
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let transaction = fx.add_group_transaction("Cable car", "-22.10", "2026-12-01T12:00:00Z");
+    fx.service.sync_transaction(transaction).await.unwrap();
+    soft_delete(&fx, transaction).await.unwrap();
+    age_in_trash(&fx, transaction);
+    let splits_before = split_count(&fx, transaction);
+    let records_before = sync_records(&fx, transaction).len();
+    assert!(splits_before > 0 && records_before > 0);
+
+    {
+        let _fail = InjectedWriteFailure::new(
+            &fx.pool,
+            "DELETE",
+            "transactions",
+            &format!("OLD.id = '{}'", transaction),
+        );
+        let outcome = run_trash_purge(&fx).await;
+        assert_eq!(outcome.purged, 0, "{:?}", outcome);
+        assert_eq!(outcome.failed, 1, "{:?}", outcome);
+    }
+
+    assert!(transaction_exists(&fx, transaction));
+    assert_eq!(
+        split_count(&fx, transaction),
+        splits_before,
+        "the splits must not be deleted under a transaction that stays"
+    );
+    assert_eq!(sync_records(&fx, transaction).len(), records_before);
+
+    let outcome = run_trash_purge(&fx).await;
+    assert_eq!(outcome.purged, 1, "{:?}", outcome);
+    assert!(!transaction_exists(&fx, transaction));
 }
 
 /// A failed Splitwise undelete is visible, and retrying it undeletes the ORIGINAL.

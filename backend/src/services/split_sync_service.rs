@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use bigdecimal::BigDecimal;
@@ -32,6 +32,10 @@ use crate::utils::encryption;
 
 /// Maximum number of retry attempts for failed syncs
 const MAX_RETRY_COUNT: i32 = 5;
+
+/// One provider's share of a transaction's splits: the provider id and the rows whose
+/// people map to it.
+type ProviderBucket = (Uuid, Vec<(TransactionSplit, PersonSplitConfig)>);
 
 /// Service for syncing transaction splits to external split providers
 #[derive(Clone)]
@@ -578,13 +582,20 @@ impl SplitSyncService {
         let grouped = self.group_splits_by_provider(splits_with_configs);
 
         if let Some(splits_group) = grouped.get(&provider_id) {
-            self.sync_splits_group_with_retry_count(
-                &transaction,
-                provider_id,
-                splits_group.clone(),
-                current_retry_count + 1,
-            )
-            .await?;
+            if record.external_expense_id.is_some() {
+                // The record links a live expense, so the retry re-pushes INTO it.
+                // Creating here made a second expense next to the linked one (#153).
+                self.update_splits_group(&transaction, provider_id, splits_group.clone())
+                    .await?;
+            } else {
+                self.sync_splits_group_with_retry_count(
+                    &transaction,
+                    provider_id,
+                    splits_group.clone(),
+                    current_retry_count + 1,
+                )
+                .await?;
+            }
         }
 
         // Fetch updated record
@@ -628,12 +639,18 @@ impl SplitSyncService {
         Ok((transaction, splits_with_configs))
     }
 
-    /// Group splits by their provider ID
+    /// Group splits by their provider ID.
+    ///
+    /// A transaction with no split group (or an unmapped one) may hold rows for more
+    /// than one provider, so every push path walks EVERY bucket (#153). The map is
+    /// ordered so that walk is deterministic; it used to be a `HashMap`, and each
+    /// path pushed whichever single bucket `into_iter().next()` happened to yield.
     fn group_splits_by_provider(
         &self,
         splits_with_configs: Vec<(TransactionSplit, Option<PersonSplitConfig>)>,
-    ) -> HashMap<Uuid, Vec<(TransactionSplit, PersonSplitConfig)>> {
-        let mut grouped: HashMap<Uuid, Vec<(TransactionSplit, PersonSplitConfig)>> = HashMap::new();
+    ) -> BTreeMap<Uuid, Vec<(TransactionSplit, PersonSplitConfig)>> {
+        let mut grouped: BTreeMap<Uuid, Vec<(TransactionSplit, PersonSplitConfig)>> =
+            BTreeMap::new();
 
         for (split, config_opt) in splits_with_configs {
             if let Some(config) = config_opt {
@@ -1220,21 +1237,27 @@ impl SplitSyncService {
         // Never rewrite an expense so that it leaves out an unmapped person (#106).
         self.refuse_unmapped_splits(transaction.id, provider_id, &splits)?;
 
-        // Get existing sync record to find external expense ID
-        let first_split_id = splits
-            .first()
-            .map(|(s, _)| s.id)
-            .ok_or_else(|| ApiError::BadRequest("No splits provided for update".to_string()))?;
-
-        let sync_record = SplitSyncRecordRepository::find_by_split_and_provider(
-            &self.pool,
-            first_split_id,
-            provider_id,
-        )?
-        .ok_or_else(|| ApiError::NotFound("Sync record not found".to_string()))?;
-
-        let external_expense_id = sync_record
-            .external_expense_id
+        // Find the linked expense on ANY split of this bucket, not only the first: a
+        // row an edit added has no record, and reading only the first split would
+        // then fail the push of an expense that is linked (#153).
+        if splits.is_empty() {
+            return Err(ApiError::BadRequest(
+                "No splits provided for update".to_string(),
+            ));
+        }
+        let mut external_expense_id = None;
+        for (split, _) in &splits {
+            let record = SplitSyncRecordRepository::find_by_split_and_provider(
+                &self.pool,
+                split.id,
+                provider_id,
+            )?;
+            if let Some(id) = record.and_then(|record| record.external_expense_id) {
+                external_expense_id = Some(id);
+                break;
+            }
+        }
+        let external_expense_id = external_expense_id
             .ok_or_else(|| ApiError::BadRequest("No external expense ID found".to_string()))?;
 
         // Fetch provider
@@ -1739,6 +1762,26 @@ impl SplitSyncService {
         let mut all_matches: Vec<ExternalExpenseDetail> = Vec::new();
 
         for (provider_id, splits_group) in grouped {
+            all_matches.extend(
+                self.find_split_match_on_provider(&transaction, provider_id, &splits_group)
+                    .await?,
+            );
+        }
+
+        Ok(all_matches)
+    }
+
+    /// `find_split_match` for ONE provider bucket. The sync flow matches each bucket
+    /// only against its own provider's expenses: a SplitPro expense compared with the
+    /// Splitwise rows can never line up, and would be reported as a mismatch (#153).
+    async fn find_split_match_on_provider(
+        &self,
+        transaction: &Transaction,
+        provider_id: Uuid,
+        splits_group: &[(TransactionSplit, PersonSplitConfig)],
+    ) -> ApiResult<Vec<ExternalExpenseDetail>> {
+        let mut all_matches: Vec<ExternalExpenseDetail> = Vec::new();
+        {
             // An external expense may back at most ONE local transaction, so drop any
             // candidate another transaction has already claimed. Mirrors the inbound
             // guard in `sync_external_expense`. This transaction's own linked expense
@@ -1858,12 +1901,32 @@ impl SplitSyncService {
             ));
         }
 
-        let grouped = self.group_splits_by_provider(splits_with_configs.clone());
+        let grouped = self.group_splits_by_provider(splits_with_configs);
+        if grouped.is_empty() {
+            return Err(ApiError::BadRequest(
+                "No splits have a configured split provider".to_string(),
+            ));
+        }
 
-        // Handle the first provider group
-        let (provider_id, splits_group) = grouped.into_iter().next().ok_or_else(|| {
-            ApiError::BadRequest("No splits have a configured split provider".to_string())
-        })?;
+        // Every provider bucket gets its own expense, so sync them all (#153).
+        let mut results = Vec::with_capacity(grouped.len());
+        for (provider_id, splits_group) in grouped {
+            let result = self
+                .sync_provider_bucket(&transaction, provider_id, splits_group)
+                .await;
+            results.push((provider_id, result));
+        }
+        combine_provider_results(results)
+    }
+
+    /// The `sync_transaction` flow for ONE provider's bucket of splits.
+    async fn sync_provider_bucket(
+        &self,
+        transaction: &Transaction,
+        provider_id: Uuid,
+        splits_group: Vec<(TransactionSplit, PersonSplitConfig)>,
+    ) -> ApiResult<serde_json::Value> {
+        let transaction = transaction.clone();
 
         // Refuse before any branch below can create, LINK or mark an expense in sync:
         // matching an expense against only the mapped splits would also report
@@ -2168,7 +2231,9 @@ impl SplitSyncService {
         }
 
         // Step 2: Not linked yet — search for matching expenses
-        let matches = self.find_split_match(transaction_id).await?;
+        let matches = self
+            .find_split_match_on_provider(&transaction, provider_id, &splits_group)
+            .await?;
 
         if matches.is_empty() {
             // No match found -> create new expense
@@ -2233,7 +2298,7 @@ impl SplitSyncService {
     }
 
     async fn push_on_update(&self, transaction_id: Uuid) -> ApiResult<serde_json::Value> {
-        let (_transaction, splits_with_configs) =
+        let (transaction, splits_with_configs) =
             self.fetch_transaction_and_splits(transaction_id).await?;
 
         if splits_with_configs.is_empty() {
@@ -2263,28 +2328,46 @@ impl SplitSyncService {
             }));
         }
 
-        let grouped = self.group_splits_by_provider(splits_with_configs.clone());
-
-        let (_provider_id, splits_group) = match grouped.into_iter().next() {
-            Some(g) => g,
-            None => {
-                return Ok(serde_json::json!({
-                    "status": "no_provider",
-                    "message": "No splits have a configured split provider",
-                }));
-            }
-        };
-
-        // Check if already linked to an external expense
-        let existing_expense_id = self.get_linked_expense_id(&splits_group);
-
-        if let Some(ref ext_id) = existing_expense_id {
-            // Already linked -> push updated local splits to provider
-            return self.resolve_mismatch(transaction_id, ext_id, "push").await;
+        let grouped = self.group_splits_by_provider(splits_with_configs);
+        if grouped.is_empty() {
+            return Ok(serde_json::json!({
+                "status": "no_provider",
+                "message": "No splits have a configured split provider",
+            }));
         }
 
-        // Not linked -> run regular sync logic
-        self.sync_transaction(transaction_id).await
+        // Each provider bucket is pushed on its own (#153): one provider's expense
+        // being linked says nothing about the other's.
+        let mut results = Vec::with_capacity(grouped.len());
+        for (provider_id, splits_group) in grouped {
+            let result = if self.get_linked_expense_id(&splits_group).is_some() {
+                // Already linked -> push updated local splits to provider
+                self.push_provider_bucket(&transaction, provider_id, splits_group)
+                    .await
+            } else {
+                // Not linked -> run regular sync logic for this bucket
+                self.sync_provider_bucket(&transaction, provider_id, splits_group)
+                    .await
+            };
+            results.push((provider_id, result));
+        }
+        combine_provider_results(results)
+    }
+
+    /// Overwrite one provider's linked expense with the local splits of its bucket.
+    async fn push_provider_bucket(
+        &self,
+        transaction: &Transaction,
+        provider_id: Uuid,
+        splits_group: Vec<(TransactionSplit, PersonSplitConfig)>,
+    ) -> ApiResult<serde_json::Value> {
+        // `update_splits_group` refuses an unmapped person first (#106).
+        self.update_splits_group(transaction, provider_id, splits_group)
+            .await?;
+        Ok(serde_json::json!({
+            "status": "pushed",
+            "message": "Local splits pushed to split provider",
+        }))
     }
 
     /// Whether any split of the transaction points at a live remote expense, on any
@@ -2441,6 +2524,58 @@ impl SplitSyncService {
         }))
     }
 
+    /// Pick the provider bucket whose sync records point at `external_expense_id`.
+    ///
+    /// A mismatch response records its expense on its own bucket's splits, so the push
+    /// or pull that resolves it lands on that provider rather than on whichever bucket
+    /// came first (#153). A transaction with a single bucket keeps resolving against
+    /// it, as before, even when no record names the expense yet.
+    ///
+    /// Expense ids are only unique per provider, so two buckets can both name the
+    /// same id. Every bucket that does is returned; the caller decides what that
+    /// means for its action.
+    fn buckets_for_expense(
+        &self,
+        grouped: BTreeMap<Uuid, Vec<(TransactionSplit, PersonSplitConfig)>>,
+        external_expense_id: &str,
+    ) -> ApiResult<Vec<ProviderBucket>> {
+        if grouped.is_empty() {
+            return Err(ApiError::BadRequest(
+                "No splits have a configured split provider".to_string(),
+            ));
+        }
+        if grouped.len() == 1 {
+            return Ok(grouped.into_iter().collect());
+        }
+
+        let owners: Vec<ProviderBucket> = grouped
+            .into_iter()
+            .filter(|(provider_id, splits)| {
+                splits.iter().any(|(split, _)| {
+                    SplitSyncRecordRepository::find_by_split_and_provider(
+                        &self.pool,
+                        split.id,
+                        *provider_id,
+                    )
+                    .ok()
+                    .flatten()
+                    .and_then(|record| record.external_expense_id)
+                    .as_deref()
+                        == Some(external_expense_id)
+                })
+            })
+            .collect();
+
+        if owners.is_empty() {
+            return Err(ApiError::BadRequest(format!(
+                "Expense {} is not linked to this transaction on any of its split \
+                 providers. Sync the transaction first.",
+                external_expense_id
+            )));
+        }
+        Ok(owners)
+    }
+
     /// Resolve a split mismatch by pushing local data or pulling external data.
     ///
     /// # Arguments
@@ -2463,9 +2598,30 @@ impl SplitSyncService {
 
         let grouped = self.group_splits_by_provider(splits_with_configs);
 
-        let (provider_id, splits_group) = grouped.into_iter().next().ok_or_else(|| {
-            ApiError::BadRequest("No splits have a configured split provider".to_string())
-        })?;
+        let mut buckets = self.buckets_for_expense(grouped, external_expense_id)?;
+        if buckets.len() > 1 {
+            // The id names an expense on more than one provider. A push overwrites
+            // each with the local splits, which is what syncing them means anyway;
+            // a pull has no way to tell which expense the caller meant.
+            if action == "pull" {
+                return Err(ApiError::Conflict(format!(
+                    "Expense {} exists on more than one of this transaction's split \
+                     providers, so it is not clear which one to pull from",
+                    external_expense_id
+                )));
+            }
+            if action == "push" {
+                for (provider_id, splits_group) in buckets {
+                    self.update_splits_group(&transaction, provider_id, splits_group)
+                        .await?;
+                }
+                return Ok(serde_json::json!({
+                    "status": "pushed",
+                    "message": "Local splits pushed to split provider",
+                }));
+            }
+        }
+        let (provider_id, splits_group) = buckets.pop().expect("at least one bucket");
 
         // A pull would otherwise mark the expense synced while an unmapped person's
         // split is still missing from it (#106). A push refuses in
@@ -3743,6 +3899,65 @@ fn records_by_expense(
         }
     }
     grouped
+}
+
+/// Fold the per-provider results of one sync or push into the single response its
+/// callers read (#153).
+///
+/// One bucket returns its result untouched, so a single-provider response is exactly
+/// what it was. With more than one, every bucket has already been attempted by the
+/// time this runs. An error from any of them is returned (the failing bucket has
+/// written its failed records). Otherwise the top level is the result that most needs
+/// the owner, a mismatch first so the mismatch dialog and bulk push see it, and
+/// `providers` lists every bucket's result tagged with its `split_provider_id`.
+fn combine_provider_results(
+    results: Vec<(Uuid, ApiResult<serde_json::Value>)>,
+) -> ApiResult<serde_json::Value> {
+    if results.len() == 1 {
+        let (_, result) = results.into_iter().next().expect("one result");
+        return result;
+    }
+
+    let mut providers: Vec<serde_json::Value> = Vec::with_capacity(results.len());
+    let mut first_error = None;
+    for (provider_id, result) in results {
+        match result {
+            Ok(mut value) => {
+                if let Some(object) = value.as_object_mut() {
+                    object.insert(
+                        "split_provider_id".to_string(),
+                        serde_json::json!(provider_id),
+                    );
+                }
+                providers.push(value);
+            }
+            Err(e) => {
+                tracing::warn!("Split sync with provider {} failed: {}", provider_id, e);
+                first_error.get_or_insert(e);
+            }
+        }
+    }
+    if let Some(e) = first_error {
+        return Err(e);
+    }
+
+    let urgency = |value: &serde_json::Value| match value["status"].as_str() {
+        Some("mismatch") => 0,
+        Some("created") => 1,
+        Some("pushed") => 2,
+        Some("linked") => 3,
+        _ => 4,
+    };
+    let mut top = providers
+        .iter()
+        .min_by_key(|value| urgency(value))
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    if let Some(object) = top.as_object_mut() {
+        object.remove("split_provider_id");
+        object.insert("providers".to_string(), serde_json::Value::Array(providers));
+    }
+    Ok(top)
 }
 
 /// Extract the external user ID from provider credentials.

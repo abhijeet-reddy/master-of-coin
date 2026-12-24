@@ -4982,6 +4982,441 @@ async fn test_carry_forward_takes_over_a_record_with_no_expense_id() {
 }
 
 // ============================================================================
+// #153: a transaction split across two providers pushes to BOTH
+// ============================================================================
+
+/// Add Nikil on a second provider (SplitPro) only, and a service wired to the
+/// fixture's Splitwise stub AND a SplitPro stub.
+/// Returns (service, SplitPro stub, SplitPro provider id, Nikil).
+fn with_splitpro_nikil(
+    fx: &GroupFixture,
+) -> (SplitSyncService, Arc<StubSplitProvider>, Uuid, Uuid) {
+    let nikil = add_splitpro_person(fx, "Nikil");
+    let splitpro_id = {
+        let mut conn = fx.pool.get().unwrap();
+        person_split_configs::table
+            .filter(person_split_configs::person_id.eq(nikil))
+            .select(person_split_configs::split_provider_id)
+            .first::<Uuid>(&mut conn)
+            .unwrap()
+    };
+    let splitpro = Arc::new(StubSplitProvider::new(SplitProviderType::SplitPro));
+    let mut providers: HashMap<SplitProviderType, Arc<dyn SplitProviderImpl>> = HashMap::new();
+    providers.insert(SplitProviderType::Splitwise, fx.stub.clone());
+    providers.insert(SplitProviderType::SplitPro, splitpro.clone());
+    let service = SplitSyncService::with_providers(fx.pool.clone(), providers);
+    (service, splitpro, splitpro_id, nikil)
+}
+
+/// The record a person's row on a transaction holds for a provider.
+fn record_for(
+    fx: &GroupFixture,
+    transaction_id: Uuid,
+    person_id: Uuid,
+    provider_id: Uuid,
+) -> Option<SplitSyncRecord> {
+    SplitSyncRecordRepository::find_by_split_and_provider(
+        &fx.pool,
+        split_id_for(fx, transaction_id, person_id),
+        provider_id,
+    )
+    .unwrap()
+}
+
+/// What an expense on a stub says a user owes.
+fn owed_share(stub: &StubSplitProvider, expense_id: &str, external_user_id: &str) -> BigDecimal {
+    let expense = stub
+        .expenses()
+        .into_iter()
+        .find(|e| e.external_expense_id == expense_id)
+        .expect("the expense must exist on the stub");
+    let user = expense
+        .users
+        .into_iter()
+        .find(|u| u.external_user_id == external_user_id)
+        .unwrap_or_else(|| panic!("{} must be on expense {}", external_user_id, expense_id));
+    BigDecimal::from_str(&user.owed_share).unwrap()
+}
+
+/// Syncing a transaction split with Arpit (Splitwise) and Nikil (SplitPro) creates an
+/// expense on EACH provider. It used to sync only whichever provider bucket a
+/// `HashMap` yielded first, so the other person was never billed.
+#[tokio::test]
+async fn test_sync_creates_an_expense_on_every_provider() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let arpit = fx.person_ids[0];
+    let (service, splitpro, splitpro_id, nikil) = with_splitpro_nikil(&fx);
+    let transaction = fx.add_transaction_with_group(
+        "Two-provider dinner",
+        "-153.00",
+        "2026-12-01T12:00:00Z",
+        None,
+        &[arpit, nikil],
+    );
+
+    service.sync_transaction(transaction).await.unwrap();
+
+    assert_eq!(fx.stub.created_count(), 1, "Arpit's Splitwise expense");
+    assert_eq!(splitpro.created_count(), 1, "Nikil's SplitPro expense");
+    let arpit_record = record_for(&fx, transaction, arpit, fx.provider_id).expect("Splitwise");
+    let nikil_record = record_for(&fx, transaction, nikil, splitpro_id).expect("SplitPro");
+    assert_eq!(arpit_record.sync_status, "synced");
+    assert_eq!(nikil_record.sync_status, "synced");
+    let splitwise_expense = arpit_record.external_expense_id.unwrap();
+    let splitpro_expense = nikil_record.external_expense_id.unwrap();
+    assert_eq!(
+        owed_share(&fx.stub, &splitwise_expense, &fx.member_external_ids[0]),
+        BigDecimal::from_str("51.00").unwrap()
+    );
+    assert_eq!(
+        owed_share(&splitpro, &splitpro_expense, "sp-nikil"),
+        BigDecimal::from_str("51.00").unwrap()
+    );
+
+    // A second sync finds both expenses in sync and creates nothing.
+    let again = service.sync_transaction(transaction).await.unwrap();
+    assert_eq!(again["status"], "synced", "{}", again);
+    assert_eq!(
+        again["providers"].as_array().map(Vec::len),
+        Some(2),
+        "{}",
+        again
+    );
+    assert_eq!(fx.stub.created_count(), 1);
+    assert_eq!(splitpro.created_count(), 1);
+}
+
+/// The #153 repro. A Splitwise expense X names Arpit; the edit splits with Nikil
+/// (SplitPro only) and Bhavna (Splitwise), no group. The carry-forward moves X onto
+/// Bhavna's row (#117), and then the push must BOTH update X to bill Bhavna instead of
+/// Arpit AND create Nikil's SplitPro expense. Only one of the two used to happen.
+#[tokio::test]
+async fn test_an_edit_across_providers_updates_one_expense_and_creates_the_other() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let (arpit, bhavna) = (fx.person_ids[0], fx.person_ids[1]);
+    let (service, splitpro, splitpro_id, nikil) = with_splitpro_nikil(&fx);
+    let transaction = fx.add_transaction_with_group(
+        "Arpit dinner",
+        "-600.00",
+        "2026-12-01T12:00:00Z",
+        None,
+        &[arpit],
+    );
+    service.sync_transaction(transaction).await.unwrap();
+    let expense_x = fx.linked_expense_id(transaction).expect("linked");
+
+    put_splits(
+        &fx,
+        transaction,
+        json!([
+            { "person_id": nikil, "amount": "200.00" },
+            { "person_id": bhavna, "amount": "200.00" },
+        ]),
+    )
+    .await
+    .expect("A multi-provider edit with no group must be allowed");
+    service.sync_on_update(transaction).await.unwrap();
+
+    assert_eq!(
+        fx.stub.updated_expense_ids(),
+        vec![expense_x.clone()],
+        "Splitwise expense X must be updated"
+    );
+    assert_eq!(fx.stub.created_count(), 1, "no second Splitwise expense");
+    let users = expense_user_ids(&fx.stub, &expense_x);
+    assert!(
+        !users.contains(&fx.member_external_ids[0]),
+        "Arpit is off X: {:?}",
+        users
+    );
+    assert!(
+        users.contains(&fx.member_external_ids[1]),
+        "Bhavna is on X: {:?}",
+        users
+    );
+    assert_eq!(
+        splitpro.created_count(),
+        1,
+        "Nikil's SplitPro expense is created"
+    );
+    let nikil_record = record_for(&fx, transaction, nikil, splitpro_id).expect("SplitPro");
+    assert_eq!(nikil_record.sync_status, "synced");
+    let splitpro_expense = nikil_record.external_expense_id.expect("linked");
+
+    // The next edit updates BOTH expenses and creates nothing.
+    put_splits(
+        &fx,
+        transaction,
+        json!([
+            { "person_id": nikil, "amount": "250.00" },
+            { "person_id": bhavna, "amount": "250.00" },
+        ]),
+    )
+    .await
+    .unwrap();
+    service.sync_on_update(transaction).await.unwrap();
+
+    assert_eq!(
+        fx.stub.updated_expense_ids(),
+        vec![expense_x.clone(), expense_x.clone()]
+    );
+    assert_eq!(
+        splitpro.updated_expense_ids(),
+        vec![splitpro_expense.clone()]
+    );
+    assert_eq!(fx.stub.created_count(), 1);
+    assert_eq!(splitpro.created_count(), 1);
+    assert_eq!(
+        owed_share(&fx.stub, &expense_x, &fx.member_external_ids[1]),
+        BigDecimal::from_str("250.00").unwrap()
+    );
+    assert_eq!(
+        owed_share(&splitpro, &splitpro_expense, "sp-nikil"),
+        BigDecimal::from_str("250.00").unwrap()
+    );
+}
+
+/// Resolving a mismatch acts on the provider of the expense it names, never on
+/// whichever bucket comes first, and an expense this transaction is not linked to is
+/// refused rather than pushed somewhere else.
+#[tokio::test]
+async fn test_resolving_a_mismatch_pushes_to_the_named_expense_provider() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let arpit = fx.person_ids[0];
+    let (service, splitpro, splitpro_id, nikil) = with_splitpro_nikil(&fx);
+    // Each stub numbers its expenses from 1, so spend one Splitwise id first: the two
+    // providers' expenses then carry different ids, as they would in real life.
+    let warm_up = fx.add_transaction_with_group(
+        "Warm-up",
+        "-11.00",
+        "2026-11-30T12:00:00Z",
+        None,
+        &[fx.person_ids[2]],
+    );
+    service.sync_transaction(warm_up).await.unwrap();
+    let transaction = fx.add_transaction_with_group(
+        "Two-provider taxi",
+        "-306.00",
+        "2026-12-01T12:00:00Z",
+        None,
+        &[arpit, nikil],
+    );
+    service.sync_transaction(transaction).await.unwrap();
+    let splitwise_expense = record_for(&fx, transaction, arpit, fx.provider_id)
+        .and_then(|r| r.external_expense_id)
+        .expect("Splitwise expense");
+    let splitpro_expense = record_for(&fx, transaction, nikil, splitpro_id)
+        .and_then(|r| r.external_expense_id)
+        .expect("SplitPro expense");
+    assert_ne!(splitwise_expense, splitpro_expense);
+
+    // Several rounds, so an arbitrary provider pick cannot pass by luck.
+    for round in 1..=3 {
+        service
+            .resolve_mismatch(transaction, &splitpro_expense, "push")
+            .await
+            .unwrap();
+        assert_eq!(splitpro.updated_expense_ids().len(), round);
+        assert_eq!(fx.stub.updated_expense_ids().len(), round - 1);
+
+        service
+            .resolve_mismatch(transaction, &splitwise_expense, "push")
+            .await
+            .unwrap();
+        assert_eq!(fx.stub.updated_expense_ids().len(), round);
+        assert_eq!(splitpro.updated_expense_ids().len(), round);
+    }
+    assert!(
+        fx.stub
+            .updated_expense_ids()
+            .iter()
+            .all(|id| *id == splitwise_expense)
+    );
+    assert!(
+        splitpro
+            .updated_expense_ids()
+            .iter()
+            .all(|id| *id == splitpro_expense)
+    );
+
+    // An id this transaction is not linked to is refused, not pushed somewhere.
+    let refused = service
+        .resolve_mismatch(transaction, "not-linked-153", "push")
+        .await;
+    assert!(refused.is_err(), "{:?}", refused);
+    assert_eq!(fx.stub.updated_expense_ids().len(), 3);
+    assert_eq!(splitpro.updated_expense_ids().len(), 3);
+}
+
+/// Expense ids are only unique per provider. When both providers' expenses carry the
+/// SAME id, a push updates both (each with its own rows) and a pull, which cannot
+/// know which one was meant, is refused instead of overwriting local amounts.
+#[tokio::test]
+async fn test_an_expense_id_on_both_providers_pushes_both_and_refuses_a_pull() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let arpit = fx.person_ids[0];
+    let (service, splitpro, splitpro_id, nikil) = with_splitpro_nikil(&fx);
+    let transaction = fx.add_transaction_with_group(
+        "Same-id lunch",
+        "-90.00",
+        "2026-12-01T12:00:00Z",
+        None,
+        &[arpit, nikil],
+    );
+    service.sync_transaction(transaction).await.unwrap();
+    let splitwise_expense = record_for(&fx, transaction, arpit, fx.provider_id)
+        .and_then(|r| r.external_expense_id)
+        .expect("Splitwise expense");
+    let splitpro_expense = record_for(&fx, transaction, nikil, splitpro_id)
+        .and_then(|r| r.external_expense_id)
+        .expect("SplitPro expense");
+    assert_eq!(splitwise_expense, splitpro_expense, "both stubs start at 1");
+
+    service
+        .resolve_mismatch(transaction, &splitwise_expense, "push")
+        .await
+        .unwrap();
+    assert_eq!(
+        fx.stub.updated_expense_ids(),
+        vec![splitwise_expense.clone()]
+    );
+    assert_eq!(
+        splitpro.updated_expense_ids(),
+        vec![splitpro_expense.clone()]
+    );
+
+    let pulled = service
+        .resolve_mismatch(transaction, &splitwise_expense, "pull")
+        .await;
+    assert!(
+        matches!(
+            pulled,
+            Err(master_of_coin_backend::errors::ApiError::Conflict(_))
+        ),
+        "{:?}",
+        pulled
+    );
+}
+
+/// A bulk push of a transaction whose expenses disagree with MOC on BOTH providers
+/// overwrites both. It used to resolve only the one mismatch the response named.
+#[tokio::test]
+async fn test_bulk_push_resolves_a_mismatch_on_every_provider() {
+    use master_of_coin_backend::models::bulk_sync::{SyncAction, SyncItem};
+    use master_of_coin_backend::services::bulk_sync_service;
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let arpit = fx.person_ids[0];
+    let (service, splitpro, splitpro_id, nikil) = with_splitpro_nikil(&fx);
+    // Spend one Splitwise id so the two providers' expense ids differ.
+    let warm_up = fx.add_transaction_with_group(
+        "Warm-up",
+        "-11.00",
+        "2026-11-30T12:00:00Z",
+        None,
+        &[fx.person_ids[2]],
+    );
+    service.sync_transaction(warm_up).await.unwrap();
+    let transaction = fx.add_transaction_with_group(
+        "Two-provider bulk",
+        "-120.00",
+        "2026-12-01T12:00:00Z",
+        None,
+        &[arpit, nikil],
+    );
+    service.sync_transaction(transaction).await.unwrap();
+    let splitwise_expense = record_for(&fx, transaction, arpit, fx.provider_id)
+        .and_then(|r| r.external_expense_id)
+        .expect("Splitwise expense");
+    let splitpro_expense = record_for(&fx, transaction, nikil, splitpro_id)
+        .and_then(|r| r.external_expense_id)
+        .expect("SplitPro expense");
+    assert_ne!(splitwise_expense, splitpro_expense);
+
+    // Both shares change locally, so both providers' expenses now disagree.
+    {
+        let mut conn = fx.pool.get().unwrap();
+        diesel::update(
+            transaction_splits::table.filter(transaction_splits::transaction_id.eq(transaction)),
+        )
+        .set(transaction_splits::amount.eq(BigDecimal::from_str("45.00").unwrap()))
+        .execute(&mut conn)
+        .unwrap();
+    }
+    let report = bulk_sync_service::execute_bulk_sync(
+        &service,
+        &fx.pool,
+        fx.user_id,
+        vec![SyncItem {
+            action: SyncAction::Push,
+            transaction_id: Some(transaction),
+            external_expense_id: None,
+            provider_type: None,
+        }],
+    )
+    .await;
+
+    assert_eq!(report.summary.succeeded, 1, "{:?}", report.items);
+    assert_eq!(
+        fx.stub.updated_expense_ids(),
+        vec![splitwise_expense.clone()]
+    );
+    assert_eq!(
+        splitpro.updated_expense_ids(),
+        vec![splitpro_expense.clone()]
+    );
+    assert_eq!(
+        owed_share(&fx.stub, &splitwise_expense, &fx.member_external_ids[0]),
+        BigDecimal::from_str("45.00").unwrap()
+    );
+    assert_eq!(
+        owed_share(&splitpro, &splitpro_expense, "sp-nikil"),
+        BigDecimal::from_str("45.00").unwrap()
+    );
+}
+
+/// Retrying a failed record that still links a live expense re-pushes INTO that
+/// expense. It used to call `create_expense`, leaving a second expense next to it.
+#[tokio::test]
+async fn test_retrying_a_linked_record_updates_its_expense_instead_of_creating_another() {
+    use master_of_coin_backend::schema::split_sync_records;
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let arpit = fx.person_ids[0];
+    let transaction = fx.add_transaction_with_group(
+        "Retry dinner",
+        "-153.53",
+        "2026-12-01T12:00:00Z",
+        None,
+        &[arpit],
+    );
+    fx.service.sync_transaction(transaction).await.unwrap();
+    let expense_id = fx.linked_expense_id(transaction).expect("linked");
+
+    // The record fails the way a failed edit push leaves it: still linked.
+    let record = record_for(&fx, transaction, arpit, fx.provider_id).expect("record");
+    {
+        let mut conn = fx.pool.get().unwrap();
+        diesel::update(split_sync_records::table.find(record.id))
+            .set((
+                split_sync_records::sync_status.eq("failed"),
+                split_sync_records::last_error.eq(Some("provider is down")),
+            ))
+            .execute(&mut conn)
+            .unwrap();
+    }
+
+    let retried = fx.service.retry_failed_sync(record.id).await.unwrap();
+
+    assert_eq!(
+        fx.stub.created_count(),
+        1,
+        "the retry must not create a second expense"
+    );
+    assert_eq!(fx.stub.updated_expense_ids(), vec![expense_id.clone()]);
+    assert_eq!(retried.sync_status, "synced");
+    assert_eq!(retried.external_expense_id, Some(expense_id));
+}
+
+// ============================================================================
 // #120: assigning a group checks the rows the transaction will end up with
 // ============================================================================
 

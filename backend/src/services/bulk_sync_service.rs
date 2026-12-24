@@ -146,11 +146,32 @@ async fn execute_push(
         .unwrap_or("unknown");
 
     if status == "mismatch" {
-        // Extract external_expense_id from the mismatch response and force-push
+        // Extract external_expense_id from the mismatch response and force-push. A
+        // transaction split across providers reports every provider's result under
+        // `providers` (#153), and each mismatched expense there is pushed.
         let ext_id = sync_result
             .get("external_expense_id")
             .and_then(|v| v.as_str())
             .ok_or_else(|| "mismatch response missing external_expense_id".to_string())?;
+
+        let other_mismatches: Vec<&str> = sync_result
+            .get("providers")
+            .and_then(|v| v.as_array())
+            .map(|results| {
+                results
+                    .iter()
+                    .filter(|r| r.get("status").and_then(|s| s.as_str()) == Some("mismatch"))
+                    .filter_map(|r| r.get("external_expense_id").and_then(|v| v.as_str()))
+                    .filter(|id| *id != ext_id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for other in other_mismatches {
+            sync_service
+                .resolve_mismatch(transaction_id, other, "push")
+                .await
+                .map_err(|e| format!("resolve_mismatch (push) failed: {}", e))?;
+        }
 
         let resolve_result = sync_service
             .resolve_mismatch(transaction_id, ext_id, "push")

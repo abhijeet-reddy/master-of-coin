@@ -1,0 +1,3 @@
+DROP INDEX IF EXISTS idx_split_sync_records_provider_expense;
+DROP TRIGGER IF EXISTS split_sync_records_one_transaction_per_expense ON split_sync_records;
+DROP FUNCTION IF EXISTS split_sync_records_one_transaction_per_expense();

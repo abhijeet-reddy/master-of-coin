@@ -1825,3 +1825,197 @@ async fn test_retry_after_linking_the_person_pushes_their_share() {
         "Every split is synced after the retry"
     );
 }
+
+// ============================================================================
+// One provider expense belongs to at most one transaction (#126)
+// ============================================================================
+//
+// The matcher skips an expense another transaction has claimed (#101/#102), but that
+// guarded one path. Prod still holds two pairs of transactions sharing one SplitPro
+// expense (Airlink Lothian Buses and Ashers Ice Cream, both EUR 9.92, on one expense).
+// The database now refuses the state for every writer, and the manual pull refuses
+// before it touches anything.
+
+impl MatcherFixture {
+    fn split_id_of(&self, transaction_id: Uuid) -> Uuid {
+        let mut conn = self.pool.get().expect("Failed to get DB connection");
+        transaction_splits::table
+            .filter(transaction_splits::transaction_id.eq(transaction_id))
+            .select(transaction_splits::id)
+            .first::<Uuid>(&mut conn)
+            .expect("Transaction should have a split")
+    }
+}
+
+fn is_unique_violation(error: &master_of_coin_backend::errors::ApiError) -> bool {
+    matches!(
+        error,
+        master_of_coin_backend::errors::ApiError::Database(diesel::result::Error::DatabaseError(
+            diesel::result::DatabaseErrorKind::UniqueViolation,
+            _,
+        ))
+    )
+}
+
+/// A writer that bypasses the matcher cannot link a second transaction to an expense
+/// another transaction owns, by insert or by update. Same-transaction records on one
+/// expense (the multi-person case) stay allowed.
+#[tokio::test]
+async fn test_database_refuses_a_second_transaction_on_a_claimed_expense() {
+    let fx = setup_matcher_fixture(SplitProviderType::SplitPro);
+
+    let owner = fx.add_transaction(
+        "Airlink Lothian Buses",
+        "-9.92",
+        "4.96",
+        "2026-08-26T19:59:00Z",
+    );
+    fx.service
+        .sync_transaction(owner)
+        .await
+        .expect("Owner sync should succeed");
+    let owned = fx.linked_expense_id(owner).expect("Owner should be linked");
+    let provider_id = fx.records(owner)[0].split_provider_id;
+
+    // The owner's second person on the SAME expense is the normal multi-person case.
+    let (_, second_split) = fx.add_unmapped_split(owner, "Second person", "2.00");
+    SplitSyncRecordRepository::create(
+        &fx.pool,
+        NewSplitSyncRecord {
+            transaction_split_id: second_split,
+            split_provider_id: provider_id,
+            external_expense_id: Some(owned.clone()),
+            sync_status: "synced".to_string(),
+            last_sync_at: Some(Utc::now()),
+            last_error: None,
+            retry_count: 0,
+        },
+    )
+    .expect("Two records of ONE transaction may share an expense");
+
+    let other = fx.add_transaction("Ashers Ice Cream", "-9.92", "4.96", "2026-08-27T16:39:00Z");
+    let other_split = fx.split_id_of(other);
+
+    // Insert: a second transaction claiming the owner's expense.
+    let inserted = SplitSyncRecordRepository::create(
+        &fx.pool,
+        NewSplitSyncRecord {
+            transaction_split_id: other_split,
+            split_provider_id: provider_id,
+            external_expense_id: Some(owned.clone()),
+            sync_status: "synced".to_string(),
+            last_sync_at: Some(Utc::now()),
+            last_error: None,
+            retry_count: 0,
+        },
+    );
+    let error = inserted.expect_err("A second transaction must not claim the expense");
+    assert!(
+        is_unique_violation(&error),
+        "The refusal is a unique violation (answered 409), got {:?}",
+        error
+    );
+
+    // Update: re-pointing the other transaction's own record at the owner's expense.
+    let own_record = SplitSyncRecordRepository::create(
+        &fx.pool,
+        NewSplitSyncRecord {
+            transaction_split_id: other_split,
+            split_provider_id: provider_id,
+            external_expense_id: Some("its-own-expense".to_string()),
+            sync_status: "synced".to_string(),
+            last_sync_at: Some(Utc::now()),
+            last_error: None,
+            retry_count: 0,
+        },
+    )
+    .expect("The other transaction may hold its own expense");
+    let repointed = SplitSyncRecordRepository::repoint_ids(
+        &fx.pool,
+        &[own_record.id],
+        Some(owned.clone()),
+        master_of_coin_backend::models::split_sync_record::SyncStatus::Synced,
+        None,
+    );
+    let error = repointed.expect_err("Re-pointing onto a claimed expense must be refused");
+    assert!(is_unique_violation(&error), "got {:?}", error);
+
+    // A status-only update of a record is untouched by the rule.
+    SplitSyncRecordRepository::set_status_for_ids(
+        &fx.pool,
+        &[own_record.id],
+        master_of_coin_backend::models::split_sync_record::SyncStatus::Failed,
+        Some("provider down".to_string()),
+    )
+    .expect("A status update must still work");
+
+    assert_eq!(
+        fx.linked_expense_id(other).as_deref(),
+        Some("its-own-expense"),
+        "The other transaction still holds only its own expense"
+    );
+}
+
+/// Pulling a transaction onto an expense another transaction owns is refused with a
+/// 409 before anything changes: no link, and its amounts are not overwritten with the
+/// other transaction's numbers.
+#[tokio::test]
+async fn test_pull_onto_an_expense_another_transaction_owns_is_refused() {
+    use master_of_coin_backend::schema::transactions;
+
+    let fx = setup_matcher_fixture(SplitProviderType::SplitPro);
+
+    let owner = fx.add_transaction("Centra", "-10.00", "5.00", "2026-07-13T20:07:00Z");
+    fx.service
+        .sync_transaction(owner)
+        .await
+        .expect("Owner sync should succeed");
+    let owned = fx.linked_expense_id(owner).expect("Owner should be linked");
+
+    let other = fx.add_transaction("Centra", "-12.00", "6.00", "2026-07-16T20:32:00Z");
+
+    let result = fx.service.resolve_mismatch(other, &owned, "pull").await;
+    match result {
+        Err(master_of_coin_backend::errors::ApiError::Conflict(message)) => {
+            assert!(message.contains(&owned), "names the expense: {}", message)
+        }
+        other_result => panic!(
+            "A pull onto another transaction's expense must be a conflict, got {:?}",
+            other_result
+        ),
+    }
+
+    assert_eq!(
+        fx.linked_expense_id(other),
+        None,
+        "The other transaction must not be linked to the owner's expense"
+    );
+    let (amount, share): (BigDecimal, BigDecimal) = {
+        let mut conn = fx.pool.get().expect("Failed to get DB connection");
+        let amount = transactions::table
+            .find(other)
+            .select(transactions::amount)
+            .first::<BigDecimal>(&mut conn)
+            .expect("transaction");
+        let share = transaction_splits::table
+            .filter(transaction_splits::transaction_id.eq(other))
+            .select(transaction_splits::amount)
+            .first::<BigDecimal>(&mut conn)
+            .expect("split");
+        (amount, share)
+    };
+    assert_eq!(
+        amount,
+        BigDecimal::from_str("-12.00").unwrap(),
+        "amount kept"
+    );
+    assert_eq!(share, BigDecimal::from_str("6.00").unwrap(), "share kept");
+
+    // Its own expense can still be pulled: the transaction is not locked out.
+    let own = fx.service.resolve_mismatch(owner, &owned, "pull").await;
+    assert!(
+        own.is_ok(),
+        "Pulling a transaction's OWN expense still works: {:?}",
+        own
+    );
+}

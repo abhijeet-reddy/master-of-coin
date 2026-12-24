@@ -647,3 +647,135 @@ async fn test_api_key_format() {
     let key_part = &api_key_response.key[4..];
     assert!(key_part.chars().all(|c| c.is_ascii_alphanumeric()));
 }
+
+// ============================================================================
+// #127: Argon2 memory (each run allocates ~19 MiB)
+// ============================================================================
+
+/// Register a user and create a transactions:read key; returns (key, key id).
+async fn read_key_for_127(server: &axum_test::TestServer, label: &str) -> (String, uuid::Uuid) {
+    let timestamp = Utc::now().timestamp_nanos_opt().unwrap();
+    let auth = register_test_user(
+        server,
+        &format!("m127{}_{}", label, timestamp),
+        &format!("m127{}_{}@example.com", label, timestamp),
+        "SecurePass123!",
+        "Memory 127 User",
+    )
+    .await;
+    let request = CreateApiKeyRequest {
+        name: format!("127 {}", label),
+        scopes: ApiKeyScopes {
+            transactions: vec![ScopePermission::Read],
+            accounts: vec![],
+            budgets: vec![],
+            categories: vec![],
+            people: vec![],
+        },
+        expires_in_days: Some(90),
+    };
+    let response = server
+        .post("/api/v1/api-keys")
+        .add_header("Authorization", format!("Bearer {}", auth.token))
+        .json(&request)
+        .await;
+    assert_status(&response, 201);
+    let created: CreateApiKeyResponse = extract_json(response);
+    (created.key, created.id)
+}
+
+/// #127: Argon2 used to run on every API-key request, ~19 MiB each, which walked the
+/// server to its 128 MiB cap and OOM-killed it under a burst. It must run once per key.
+#[tokio::test]
+async fn test_api_key_runs_argon2_once_per_key_127() {
+    use master_of_coin_backend::auth::api_key::argon2_verifications;
+
+    let server = create_test_server().await;
+    let (key, key_id) = read_key_for_127(&server, "once").await;
+    assert_eq!(argon2_verifications(key_id), 0);
+
+    for _ in 0..5 {
+        let response = server
+            .get("/api/v1/transactions")
+            .add_header("Authorization", format!("Bearer {}", key))
+            .await;
+        assert_status(&response, 200);
+    }
+
+    assert_eq!(
+        argon2_verifications(key_id),
+        1,
+        "five requests with one key must run Argon2 once, not once per request"
+    );
+}
+
+/// #127: a remembered key must not let a different secret with the same 12-char
+/// prefix in. The wrong key misses the cache, goes to Argon2 and is refused.
+#[tokio::test]
+async fn test_cached_api_key_refuses_wrong_secret_with_same_prefix_127() {
+    use master_of_coin_backend::auth::api_key::argon2_verifications;
+
+    let server = create_test_server().await;
+    let (key, key_id) = read_key_for_127(&server, "prefix").await;
+
+    let response = server
+        .get("/api/v1/transactions")
+        .add_header("Authorization", format!("Bearer {}", key))
+        .await;
+    assert_status(&response, 200);
+
+    // Same prefix (first 12 chars), different tail.
+    let last = key.chars().last().unwrap();
+    let wrong = format!(
+        "{}{}",
+        &key[..key.len() - 1],
+        if last == 'a' { 'b' } else { 'a' }
+    );
+    assert_eq!(&wrong[..12], &key[..12]);
+
+    let response = server
+        .get("/api/v1/transactions")
+        .add_header("Authorization", format!("Bearer {}", wrong))
+        .await;
+    assert_status(&response, 401);
+    assert_eq!(
+        argon2_verifications(key_id),
+        2,
+        "the wrong secret must be checked by Argon2, not accepted from the cache"
+    );
+
+    // The real key still works, from the cache.
+    let response = server
+        .get("/api/v1/transactions")
+        .add_header("Authorization", format!("Bearer {}", key))
+        .await;
+    assert_status(&response, 200);
+    assert_eq!(argon2_verifications(key_id), 2);
+}
+
+/// #127: a burst of 19 API-key requests ran 19 Argon2 verifies at once (~360 MiB) and
+/// the kernel OOM-killed the 128 MiB server. However many callers arrive together, at
+/// most two Argon2 computations may run at the same time.
+#[test]
+fn test_argon2_concurrency_is_capped_127() {
+    use master_of_coin_backend::auth::{argon2_gate, password};
+
+    let threads: Vec<_> = (0..8)
+        .map(|i| {
+            std::thread::spawn(move || {
+                let hash = password::hash_password(&format!("burst-{}", i)).unwrap();
+                assert!(password::verify_password(&format!("burst-{}", i), &hash).unwrap());
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+
+    assert_eq!(argon2_gate::MAX_CONCURRENT, 2);
+    assert_eq!(
+        argon2_gate::peak_in_flight(),
+        2,
+        "8 concurrent callers must queue behind a cap of 2 Argon2 runs"
+    );
+}

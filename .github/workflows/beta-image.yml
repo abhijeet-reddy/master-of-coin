@@ -40,6 +40,24 @@ jobs:
         with:
           ref: ${{ inputs.branch }}
 
+      # Provenance (issue #121): on workflow_dispatch, github.sha is the commit
+      # of the ref the workflow was DISPATCHED on (normally main), not the
+      # branch checked out above, so it must not be used to stamp the image.
+      # Resolve the commit from this job's own checkout instead. This step has
+      # to live in THIS job: step outputs don't cross jobs, and an empty GIT_SHA
+      # silently falls back to "unknown" at runtime. bash -e fails the step if
+      # git rev-parse fails, so an empty value can't reach the build.
+      - name: Resolve the checked-out commit
+        id: sha
+        env:
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          full=$(git rev-parse HEAD)
+          short=$(git rev-parse --short HEAD)
+          echo "full=${full}" >> "$GITHUB_OUTPUT"
+          echo "short=${short}" >> "$GITHUB_OUTPUT"
+          echo "Building ${BRANCH} at ${full}"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -50,11 +68,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # The action's default revision/version labels come from the dispatch
+      # context (github.sha, and the dispatch ref as the version). Override
+      # both with the resolved checkout; custom labels replace the defaults.
+      # The version label matches the immutable `:beta-<shortsha>` tag.
       - name: Extract metadata
         id: meta
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.sha.outputs.full }}
+            org.opencontainers.image.version=beta-${{ steps.sha.outputs.short }}
 
       # Build and push by digest (no tag yet — tags applied in the merge job)
       - name: Build and push by digest
@@ -67,10 +92,11 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           # Version display (issue #83): a beta build is not a release, so it
           # reports APP_VERSION=beta plus the commit it was built from, e.g.
-          # "beta (a1b2c3d)". github.sha is the branch head being built.
+          # "beta (a1b2c3d)". GIT_SHA is the commit checked out in this job
+          # (steps.sha above), NOT github.sha, which is the dispatch ref's head.
           build-args: |
             APP_VERSION=beta
-            GIT_SHA=${{ github.sha }}
+            GIT_SHA=${{ steps.sha.outputs.full }}
           cache-from: type=gha,scope=beta-${{ matrix.platform }}
           cache-to: type=gha,mode=max,scope=beta-${{ matrix.platform }}
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true

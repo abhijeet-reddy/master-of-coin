@@ -4137,6 +4137,42 @@ async fn test_permanent_delete_after_a_clean_soft_delete_does_not_delete_again()
     assert_eq!(fx.stub.deleted_expense_ids(), vec![expense_id]);
 }
 
+/// #143: a permanent delete of a LIVE (never trashed) split transaction would drop
+/// the sync records, MOC's only pointer to the remote expense, while the expense stays
+/// live on the provider. It is refused before anything is touched: the transaction,
+/// its records and the expense all stay, and the trash-first path still deletes the
+/// expense before its records go (PRINCIPLES.md 1).
+#[tokio::test]
+async fn test_permanent_delete_of_a_live_split_transaction_is_refused() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let transaction = fx.add_group_transaction("Kayak", "-48.30", "2026-12-01T12:00:00Z");
+    fx.service.sync_transaction(transaction).await.unwrap();
+    let expense_id = fx.linked_expense_id(transaction).unwrap();
+
+    let (status, body) = permanent_delete_via_api(&fx, transaction).await;
+    assert_eq!(status, 400, "{}", body);
+    assert!(body.contains("not in trash"), "{}", body);
+    assert!(transaction_exists(&fx, transaction));
+    let records = sync_records(&fx, transaction);
+    assert!(!records.is_empty(), "the records must survive");
+    for record in &records {
+        assert_eq!(record.sync_status, "synced");
+        assert_eq!(
+            record.external_expense_id.as_deref(),
+            Some(expense_id.as_str())
+        );
+    }
+    assert!(fx.stub.expense_ids().contains(&expense_id));
+    assert!(fx.stub.deleted_expense_ids().is_empty());
+
+    soft_delete(&fx, transaction).await.unwrap();
+    let (status, body) = permanent_delete_via_api(&fx, transaction).await;
+    assert_eq!(status, 204, "{}", body);
+    assert!(!transaction_exists(&fx, transaction));
+    assert!(!fx.stub.expense_ids().contains(&expense_id));
+    assert_eq!(fx.stub.deleted_expense_ids(), vec![expense_id]);
+}
+
 /// A failed Splitwise undelete is visible, and retrying it undeletes the ORIGINAL.
 #[tokio::test]
 async fn test_failed_undelete_is_recorded_and_retry_restores_the_original() {

@@ -6,7 +6,7 @@
 pub mod truelayer;
 pub mod types;
 
-pub use truelayer::TrueLayerProvider;
+pub use truelayer::{TrueLayerEnvironment, TrueLayerProvider};
 pub use types::{BankAccount, BankBalance, BankProviderError, BankTokens, BankTransaction};
 
 use async_trait::async_trait;
@@ -14,7 +14,11 @@ use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::services::http_clients::ProviderClients;
 use crate::types::BankProviderType;
+
+/// The configured bank providers, by type.
+pub type BankProviders = HashMap<BankProviderType, Arc<dyn BankProvider>>;
 
 /// Trait for bank provider implementations (TrueLayer, Plaid, etc.)
 ///
@@ -149,11 +153,11 @@ pub trait BankProvider: Send + Sync {
 ///
 /// Adding a new provider only requires adding it here — the worker and
 /// handlers will pick it up automatically via this registry.
-pub fn all_bank_providers() -> HashMap<BankProviderType, Arc<dyn BankProvider>> {
-    let mut providers: HashMap<BankProviderType, Arc<dyn BankProvider>> = HashMap::new();
+pub fn all_bank_providers(clients: &ProviderClients) -> BankProviders {
+    let mut providers = BankProviders::new();
 
     // Register TrueLayer provider (only if configured)
-    match TrueLayerProvider::from_env() {
+    match TrueLayerProvider::from_env(clients.truelayer.clone()) {
         Ok(provider) => {
             providers.insert(BankProviderType::TrueLayer, Arc::new(provider));
             tracing::info!("TrueLayer bank provider registered");
@@ -166,7 +170,7 @@ pub fn all_bank_providers() -> HashMap<BankProviderType, Arc<dyn BankProvider>> 
         }
     }
 
-    // Future: providers.insert(BankProviderType::Plaid, Arc::new(PlaidProvider::from_env()));
+    // Future: providers.insert(BankProviderType::Plaid, Arc::new(PlaidProvider::from_env(...)));
 
     providers
 }

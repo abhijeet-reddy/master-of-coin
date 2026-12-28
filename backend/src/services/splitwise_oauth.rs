@@ -53,12 +53,13 @@ impl SplitwiseOAuth {
     const TOKEN_URL: &'static str = "https://secure.splitwise.com/oauth/token";
     const USER_INFO_URL: &'static str = "https://secure.splitwise.com/api/v3.0/get_current_user";
 
-    /// Create a new SplitwiseOAuth instance from environment variables
+    /// Create a new SplitwiseOAuth instance from environment variables, sending its
+    /// requests through `http_client`
     ///
     /// # Errors
     ///
     /// Returns `SplitwiseOAuthError::ConfigurationError` if required environment variables are not set
-    pub fn from_env() -> Result<Self, SplitwiseOAuthError> {
+    pub fn from_env(http_client: Client) -> Result<Self, SplitwiseOAuthError> {
         let client_id = env::var("SPLITWISE_CLIENT_ID").map_err(|_| {
             SplitwiseOAuthError::ConfigurationError("SPLITWISE_CLIENT_ID not set".to_string())
         })?;
@@ -70,7 +71,7 @@ impl SplitwiseOAuth {
         })?;
 
         Ok(Self {
-            http_client: Client::new(),
+            http_client,
             client_id,
             client_secret,
             redirect_uri,

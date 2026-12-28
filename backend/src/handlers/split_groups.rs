@@ -535,7 +535,7 @@ pub async fn set_config(
 
     // Confirm the group actually exists on that provider before storing a mapping
     // that would otherwise fail at push time.
-    let groups = provider_groups_for(&provider).await?;
+    let groups = provider_groups_for(&state, &provider).await?;
     if !groups
         .iter()
         .any(|group| group.external_group_id == request.external_group_id)
@@ -588,6 +588,7 @@ pub async fn delete_config(
 
 /// Decrypt a provider's credentials and ask it for its groups.
 async fn provider_groups_for(
+    state: &AppState,
     provider: &crate::models::SplitProvider,
 ) -> Result<Vec<crate::services::split_provider::ExternalGroup>, ApiError> {
     if !provider.is_active {
@@ -606,16 +607,15 @@ async fn provider_groups_for(
         ApiError::InternalWithMessage(format!("Failed to decrypt credentials: {}", e))
     })?;
 
-    // Built here rather than taken from AppState, which carries no provider registry.
-    // The same shape as the sibling `/friends` endpoint, which reaches the provider
-    // from the handler too. The pre-push validation that actually guards correctness
-    // runs inside `SplitSyncService`, which DOES have a stub seam
-    // (`SplitSyncService::with_providers`), so the testable path is the one that
-    // matters.
-    let providers = crate::services::split_provider::all_providers();
-    let implementation = providers.get(&provider.provider_type).ok_or_else(|| {
-        ApiError::BadRequest(format!("Unknown provider type: {}", provider.provider_type))
-    })?;
+    // The registry the push path uses, so both share its connections (#176).
+    let implementation = state
+        .split_sync
+        .as_ref()
+        .ok_or_else(|| ApiError::Configuration("Split sync service not configured".to_string()))?
+        .provider(provider.provider_type)
+        .ok_or_else(|| {
+            ApiError::BadRequest(format!("Unknown provider type: {}", provider.provider_type))
+        })?;
 
     implementation
         .get_groups(&credentials)
@@ -653,7 +653,7 @@ pub async fn get_provider_groups(
         ));
     }
 
-    let groups = provider_groups_for(&provider).await?;
+    let groups = provider_groups_for(&state, &provider).await?;
 
     let responses: Vec<ProviderGroupResponse> = groups
         .into_iter()

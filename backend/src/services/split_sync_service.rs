@@ -23,6 +23,7 @@ use crate::repositories::split_sync_record::SplitSyncRecordRepository;
 use crate::schema::{
     accounts, person_split_configs, split_providers, transaction_splits, transactions,
 };
+use crate::services::http_clients::ProviderClients;
 use crate::services::split_provider::{
     CreateExternalExpense, ExpenseUser, ExternalExpenseDetail, ExternalGroup, SplitProvider,
     SplitProviderError, UpdateExternalExpense, all_providers,
@@ -54,13 +55,14 @@ pub struct SplitSyncService {
 }
 
 impl SplitSyncService {
-    /// Create a new SplitSyncService with all available providers
+    /// Create a new SplitSyncService with all available providers, on its own HTTP clients
     pub fn new(pool: DbPool) -> Self {
-        Self {
-            pool,
-            providers: Arc::new(all_providers()),
-            groups_cache: None,
-        }
+        Self::with_providers(pool, all_providers(&ProviderClients::build()))
+    }
+
+    /// The implementation for a provider type, if it is registered.
+    pub fn provider(&self, provider_type: SplitProviderType) -> Option<&Arc<dyn SplitProvider>> {
+        self.providers.get(&provider_type)
     }
 
     /// A copy of this service for one sync run, with its own empty provider-groups cache.
@@ -105,9 +107,8 @@ impl SplitSyncService {
 
     /// Create a SplitSyncService with an explicit provider registry.
     ///
-    /// Production code must use [`SplitSyncService::new`], which wires the canonical
-    /// registry. This constructor exists so integration tests can drive the matcher
-    /// against [`StubSplitProvider`](crate::services::split_provider::StubSplitProvider)
+    /// Production code must pass the canonical registry, [`all_providers`]. Integration
+    /// tests pass a [`StubSplitProvider`](crate::services::split_provider::StubSplitProvider)
     /// instead of making real HTTP calls.
     pub fn with_providers(
         pool: DbPool,

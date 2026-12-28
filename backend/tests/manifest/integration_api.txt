@@ -233,6 +233,9 @@ test_exchange_rates::test_get_exchange_rates_different_bases
 test_exchange_rates::test_get_exchange_rates_invalid_token
 test_exchange_rates::test_get_exchange_rates_unauthorized
 test_harness::test_the_suite_builds_exactly_one_connection_pool
+test_http_clients::test_client_counter_counts_every_build
+test_http_clients::test_http_clients_are_only_built_in_one_place
+test_http_clients::test_provider_requests_build_no_http_clients
 test_import_api::common::auth_helpers::tests::test_bearer_token_format
 test_import_api::common::auth_helpers::tests::test_create_test_jwt_config
 test_import_api::common::factories::tests::test_account_factory_defaults

@@ -23,11 +23,9 @@ pub struct SplitProProvider {
 }
 
 impl SplitProProvider {
-    /// Create a new SplitPro provider instance
-    pub fn new() -> Self {
-        Self {
-            http_client: Client::new(),
-        }
+    /// Create a SplitPro provider that sends its requests through `http_client`
+    pub fn new(http_client: Client) -> Self {
+        Self { http_client }
     }
 
     /// Extract base URL from credentials
@@ -431,12 +429,6 @@ impl SplitProProvider {
         tracing::info!("SplitPro: discovered {} friends", ids.len());
 
         Ok(ids)
-    }
-}
-
-impl Default for SplitProProvider {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

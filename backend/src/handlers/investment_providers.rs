@@ -80,7 +80,7 @@ pub async fn connect_provider(
     });
 
     // Test credentials by making a real API call
-    let provider = Trading212Provider::new();
+    let provider = Trading212Provider::new(state.provider_clients.trading212.clone());
     provider
         .get_portfolio_value(&credentials_plain)
         .await

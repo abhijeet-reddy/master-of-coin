@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import type { BankSyncReport } from '@/api/types/bankProvider';
 import { usePreferences } from '@/lib/preferences';
 import { Badge, Button, ButtonVariant, ControlSize, cx, Money, Panel, Stat, StatGroup } from '@/ui';
+import { useBankMatches } from '../hooks/useJobQueries';
 import { bankImportPreload, bankTitle, type BankImportPreload } from '../lib/bankImport';
 import styles from './Jobs.module.css';
 
@@ -17,20 +18,24 @@ const ImportDialog = lazy(() =>
  * Bank sync result: what the bank returned and which rows are new. Import opens the same review
  * as a CSV import, with the bank link kept on every row.
  */
-export function BankReportPanel({ report }: { report: BankSyncReport }) {
+export function BankReportPanel({ jobId, report }: { jobId: string; report: BankSyncReport }) {
   const { fmt } = usePreferences();
   const [open, setOpen] = useState(false);
   const [seq, setSeq] = useState(0);
   // Frozen at open: the report refetches after the import and would otherwise unmount the dialog.
   const [snapshot, setSnapshot] = useState<BankImportPreload | null>(null);
   const preload = bankImportPreload(report);
+  const matches = useBankMatches(jobId);
   const s = report.summary;
 
-  const openImport = () => {
-    setSnapshot(preload);
-    setSeq((n) => n + 1);
-    setOpen(true);
-  };
+  const openImport = () =>
+    matches.mutate(undefined, {
+      onSuccess: (found) => {
+        setSnapshot(bankImportPreload(report, found));
+        setSeq((n) => n + 1);
+        setOpen(true);
+      },
+    });
 
   return (
     <Panel
@@ -42,6 +47,7 @@ export function BankReportPanel({ report }: { report: BankSyncReport }) {
             variant={ButtonVariant.Primary}
             size={ControlSize.Sm}
             icon={<Download />}
+            loading={matches.isPending}
             onClick={openImport}
           >
             Review and import {preload.rows.length}

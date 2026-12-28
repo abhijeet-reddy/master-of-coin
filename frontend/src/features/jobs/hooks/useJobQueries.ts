@@ -1,7 +1,7 @@
 /** Job reads and writes. The detail polls while the job is queued or running. */
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { getSyncJob, startSync } from '@/api/bankProviders';
+import { getSyncJob, getSyncMatches, startSync } from '@/api/bankProviders';
 import { syncRange, syncRangeDaysOf } from '@/lib/syncRange';
 import { getBulkSyncJob, retryBulkSync, startBulkSync } from '@/api/bulkSync';
 import { toApiError } from '@/api/client';
@@ -73,6 +73,20 @@ export function useJobReport<T extends JobType>(type: T, id: string, enabled: bo
     queryKey: jobReportKey(type, id),
     queryFn: () => fetchReport(type, id) as Promise<JobReports[T] | null>,
     enabled: enabled && !!id,
+  });
+}
+
+/**
+ * Looks up which new bank rows the user may already have. Run each time the review opens, never
+ * cached: transactions may have been added or deleted since the last look.
+ */
+export function useBankMatches(jobId: string) {
+  return useMutation({
+    mutationFn: async () => (await getSyncMatches(jobId)).matches,
+    onError: (e) =>
+      toast.error('Could not open the review', {
+        description: `Checking for transactions you already have failed. ${toApiError(e).message}`,
+      }),
   });
 }
 

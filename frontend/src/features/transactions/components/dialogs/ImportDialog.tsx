@@ -1,5 +1,5 @@
 import { CheckCircle2, FileUp } from 'lucide-react';
-import { useMemo, useState, type DragEvent } from 'react';
+import { Fragment, useMemo, useState, type DragEvent } from 'react';
 import { toApiError } from '@/api/client';
 import { usePreferences } from '@/lib/preferences';
 import {
@@ -25,10 +25,17 @@ import {
 } from '../../hooks/useImport';
 import { useAccounts, useCategories } from '../../hooks/useTxQueries';
 import { fromApiDateTime, localDay, toApiDateTime } from '../../lib/datetime';
-import { rowProblem } from '../../lib/importModel';
+import {
+  hasMatches,
+  importLabel,
+  linkedRows,
+  MatchAction,
+  rowProblem,
+} from '../../lib/importModel';
 import { accountOptions, categoryOptions, spendingAccounts } from '../../lib/options';
 import { AlertKind } from '../alertKind';
 import { FormAlert } from '../FormAlert';
+import { MatchIcon, MatchPicker } from './MatchPicker';
 import styles from './Dialogs.module.css';
 
 export interface ImportDialogProps {
@@ -59,6 +66,7 @@ export function ImportDialog({
   const steps = preload ? IMPORT_STEPS.filter((s) => s.step !== ImportStep.Upload) : IMPORT_STEPS;
   const stepIndex = steps.findIndex((s) => s.step === step);
   const [file, setFile] = useState<File | null>(null);
+  const links = linkedRows(imp.state.rows, imp.state.choices).size;
 
   const footer =
     step === ImportStep.Upload ? (
@@ -88,11 +96,11 @@ export function ImportDialog({
         )}
         <Button
           variant={ButtonVariant.Primary}
-          disabled={imp.summary.total === 0 || imp.summary.invalid > 0}
+          disabled={imp.summary.total + links === 0 || imp.summary.invalid > 0}
           loading={imp.commit.isPending}
           onClick={() => imp.commit.mutate()}
         >
-          Import {imp.summary.total} {imp.summary.total === 1 ? 'row' : 'rows'}
+          {importLabel(imp.summary.total, links)}
         </Button>
       </>
     ) : (
@@ -209,8 +217,13 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
   const account = accounts.data?.find((a) => a.id === imp.state.accountId);
   const currency = account ? String(account.currency) : prefs.default_currency;
   const s = imp.summary;
-  const all = imp.rows.length > 0 && imp.rows.every((r) => imp.state.selected.has(r.temp_id));
-  const some = imp.rows.some((r) => imp.state.selected.has(r.temp_id));
+  const { selected, choices } = imp.state;
+  // Rows with matches are decided one by one, so "select all" is about the others.
+  const plain = imp.rows.filter((r) => !hasMatches(r));
+  const all = plain.length > 0 && plain.every((r) => selected.has(r.temp_id));
+  const some = plain.some((r) => selected.has(r.temp_id));
+  const matched = imp.rows.length - plain.length;
+  const open = imp.rows.filter((r) => hasMatches(r) && !choices[r.temp_id]).length;
   const dupes = imp.rows.filter((r) => r.is_potential_duplicate).length;
 
   return (
@@ -234,11 +247,25 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
             <Money amount={s.expenses} currency={currency} sign={SignDisplay.Never} />
           </dd>
         </div>
-        <div>
-          <dt>Duplicates</dt>
-          <dd>{s.duplicates}</dd>
-        </div>
+        {imp.state.metadata ? (
+          <div>
+            <dt>To link</dt>
+            <dd>{linkedRows(imp.state.rows, choices).size}</dd>
+          </div>
+        ) : (
+          <div>
+            <dt>Duplicates</dt>
+            <dd>{s.duplicates}</dd>
+          </div>
+        )}
       </dl>
+      {matched > 0 ? (
+        <FormAlert kind={open ? AlertKind.Warn : AlertKind.Info}>
+          {open
+            ? `${open} ${open === 1 ? 'row looks' : 'rows look'} like a transaction you already have. Link, import or skip each one. Rows without a choice are left out.`
+            : 'Every matching row has a choice. Linking keeps your transaction exactly as it is.'}
+        </FormAlert>
+      ) : null}
       {dupes > 0 ? (
         <FormAlert kind={AlertKind.Warn}>
           {dupes} {dupes === 1 ? 'row looks' : 'rows look'} like a transaction you already have.
@@ -260,6 +287,7 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
                 <Checkbox
                   aria-label="Select all rows"
                   checked={all ? true : some ? 'indeterminate' : false}
+                  disabled={plain.length === 0}
                   onCheckedChange={(v) => imp.toggleAll(v === true)}
                 />
               </th>
@@ -274,85 +302,110 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
           </thead>
           <tbody>
             {imp.rows.map((r, i) => {
-              const on = imp.state.selected.has(r.temp_id);
+              const on = selected.has(r.temp_id);
+              const choice = choices[r.temp_id];
+              const ask = hasMatches(r);
+              // A linked row creates nothing, so there is nothing to edit on it.
+              const linked = choice?.action === MatchAction.Link;
+              const off = ask ? choice?.action === MatchAction.Skip : !on;
               const problem =
                 rowProblem(r) ??
                 (r.is_valid ? null : (r.validation_errors?.join(', ') ?? 'Invalid row'));
               const n = i + 1;
               return (
-                <tr
-                  key={r.temp_id}
-                  className={cx(!on && styles.rowOff, on && problem && styles.rowBad)}
-                >
-                  <td>
-                    <Checkbox
-                      aria-label={`Import row ${n}`}
-                      checked={on}
-                      onCheckedChange={(v) => imp.toggle(r.temp_id, v === true)}
-                    />
-                  </td>
-                  <td>
-                    <input
-                      type="date"
-                      aria-label={`Date, row ${n}`}
-                      value={localDay(r.date)}
-                      onChange={(e) =>
-                        e.target.value &&
-                        imp.edit(r.temp_id, {
-                          date: toApiDateTime(e.target.value, fromApiDateTime(r.date).time),
-                        })
-                      }
-                    />
-                  </td>
-                  <td>
-                    <input
-                      aria-label={`Title, row ${n}`}
-                      value={r.title}
-                      aria-invalid={!r.title.trim() || undefined}
-                      onChange={(e) => imp.edit(r.temp_id, { title: e.target.value })}
-                    />
-                    {on && problem ? <span className={styles.problem}>{problem}</span> : null}
-                  </td>
-                  <td className={styles.category}>
-                    <Combobox
-                      aria-label={`Category, row ${n}`}
-                      value={r.category_id ?? null}
-                      onChange={(v) => imp.edit(r.temp_id, { category_id: v ?? undefined })}
-                      options={categoryChoices}
-                      placeholder="Uncategorised"
-                      searchPlaceholder="Search categories"
-                      clearable
-                    />
-                  </td>
-                  <td className={styles.num}>
-                    <input
-                      aria-label={`Amount, row ${n}`}
-                      inputMode="decimal"
-                      value={r.amount}
-                      className={styles.num}
-                      aria-invalid={!Number.isFinite(Number(r.amount)) || undefined}
-                      onChange={(e) => imp.edit(r.temp_id, { amount: e.target.value })}
-                    />
-                  </td>
-                  <td>
-                    <span className={styles.badges}>
-                      {Number(r.amount) > 0 ? (
-                        <Badge tone={Tone.Pos}>In</Badge>
+                <Fragment key={r.temp_id}>
+                  <tr
+                    className={cx(
+                      off && styles.rowOff,
+                      on && problem && styles.rowBad,
+                      ask && styles.rowAsk
+                    )}
+                  >
+                    <td>
+                      {ask ? (
+                        <MatchIcon choice={choice} />
                       ) : (
-                        <Badge>Out</Badge>
+                        <Checkbox
+                          aria-label={`Import row ${n}`}
+                          checked={on}
+                          onCheckedChange={(v) => imp.toggle(r.temp_id, v === true)}
+                        />
                       )}
-                      {r.is_potential_duplicate ? (
-                        <Badge tone={Tone.Warn}>
-                          Duplicate
-                          {r.duplicate_match
-                            ? ` ${r.duplicate_match.confidence.toLowerCase()}`
-                            : ''}
-                        </Badge>
-                      ) : null}
-                      {r.original_currency ? <Badge>{r.original_currency}</Badge> : null}
-                    </span>
-                  </td>
-                </tr>
+                    </td>
+                    <td>
+                      <input
+                        type="date"
+                        aria-label={`Date, row ${n}`}
+                        value={localDay(r.date)}
+                        disabled={linked}
+                        onChange={(e) =>
+                          e.target.value &&
+                          imp.edit(r.temp_id, {
+                            date: toApiDateTime(e.target.value, fromApiDateTime(r.date).time),
+                          })
+                        }
+                      />
+                    </td>
+                    <td>
+                      <input
+                        aria-label={`Title, row ${n}`}
+                        value={r.title}
+                        disabled={linked}
+                        aria-invalid={!r.title.trim() || undefined}
+                        onChange={(e) => imp.edit(r.temp_id, { title: e.target.value })}
+                      />
+                      {on && problem ? <span className={styles.problem}>{problem}</span> : null}
+                    </td>
+                    <td className={styles.category}>
+                      <Combobox
+                        aria-label={`Category, row ${n}`}
+                        value={r.category_id ?? null}
+                        onChange={(v) => imp.edit(r.temp_id, { category_id: v ?? undefined })}
+                        options={categoryChoices}
+                        placeholder="Uncategorised"
+                        searchPlaceholder="Search categories"
+                        clearable
+                        disabled={linked}
+                      />
+                    </td>
+                    <td className={styles.num}>
+                      <input
+                        aria-label={`Amount, row ${n}`}
+                        inputMode="decimal"
+                        value={r.amount}
+                        disabled={linked}
+                        className={styles.num}
+                        aria-invalid={!Number.isFinite(Number(r.amount)) || undefined}
+                        onChange={(e) => imp.edit(r.temp_id, { amount: e.target.value })}
+                      />
+                    </td>
+                    <td>
+                      <span className={styles.badges}>
+                        {Number(r.amount) > 0 ? (
+                          <Badge tone={Tone.Pos}>In</Badge>
+                        ) : (
+                          <Badge>Out</Badge>
+                        )}
+                        {r.is_potential_duplicate ? (
+                          <Badge tone={Tone.Warn}>
+                            Duplicate
+                            {r.duplicate_match
+                              ? ` ${r.duplicate_match.confidence.toLowerCase()}`
+                              : ''}
+                          </Badge>
+                        ) : null}
+                        {r.original_currency ? <Badge>{r.original_currency}</Badge> : null}
+                      </span>
+                    </td>
+                  </tr>
+                  {ask ? (
+                    <tr className={styles.matchRow}>
+                      <td colSpan={6}>
+                        <MatchPicker imp={imp} row={r} n={n} currency={currency} />
+                      </td>
+                    </tr>
+                  ) : null}
+                </Fragment>
               );
             })}
           </tbody>
@@ -396,12 +449,31 @@ function BulkCategory({ imp, options }: { imp: ImportApi; options: SelectOption[
 function DoneStep({ imp }: { imp: ImportApi }) {
   const r = imp.state.result;
   if (!r) return null;
+  const refused = r.link_errors ?? [];
+  const title = (externalId: string) => {
+    const i = imp.state.metadata?.external_transaction_ids.indexOf(externalId) ?? -1;
+    return imp.rows[i]?.title ?? 'A bank row';
+  };
   return (
     <div className={styles.form}>
-      <FormAlert kind={r.failed ? AlertKind.Warn : AlertKind.Info}>
+      <FormAlert kind={r.failed || refused.length ? AlertKind.Warn : AlertKind.Info}>
         {r.created} {r.created === 1 ? 'transaction' : 'transactions'} imported
+        {r.linked ? `, ${r.linked} linked to transactions you already had` : ''}
+        {refused.length ? `, ${refused.length} not linked` : ''}
         {r.failed ? `, ${r.failed} failed.` : '.'}
       </FormAlert>
+      {refused.length ? (
+        <>
+          <ul className={styles.hint}>
+            {refused.map((e) => (
+              <li key={e.external_transaction_id}>
+                {title(e.external_transaction_id)}: {e.error}
+              </li>
+            ))}
+          </ul>
+          <p className={styles.hint}>Nothing changed for these. Open the review again to decide.</p>
+        </>
+      ) : null}
       {r.errors?.length ? (
         <ul className={styles.hint}>
           {r.errors.map((e) => (
@@ -410,7 +482,7 @@ function DoneStep({ imp }: { imp: ImportApi }) {
             </li>
           ))}
         </ul>
-      ) : (
+      ) : refused.length ? null : (
         <p className={styles.hint}>
           <CheckCircle2 aria-hidden size={14} /> Everything went through. The ledger is up to date.
         </p>

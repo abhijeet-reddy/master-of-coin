@@ -19,6 +19,7 @@ mod test_accounts;
 mod test_api_keys;
 mod test_atomic_writes;
 mod test_auth;
+mod test_bank_links;
 mod test_bank_providers;
 mod test_budget_spending;
 mod test_budgets;

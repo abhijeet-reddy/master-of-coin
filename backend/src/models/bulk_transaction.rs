@@ -27,6 +27,17 @@ pub struct BankSyncMetadata {
     pub bank_provider_id: Uuid,
     /// External transaction IDs from the bank, parallel to the transactions array
     pub external_transaction_ids: Vec<String>,
+    /// Bank transactions the user matched to transactions they already have.
+    /// Linking creates nothing and leaves the transaction as it is.
+    #[serde(default)]
+    pub links: Vec<BankLinkRequest>,
+}
+
+/// Link one bank transaction to an existing transaction on the same account.
+#[derive(Debug, Deserialize)]
+pub struct BankLinkRequest {
+    pub external_transaction_id: String,
+    pub transaction_id: Uuid,
 }
 
 /// Response from bulk create endpoint
@@ -48,6 +59,19 @@ pub struct BulkCreateData {
     /// Errors for failed transactions
     #[serde(skip_serializing_if = "Option::is_none")]
     pub errors: Option<Vec<BulkCreateError>>,
+    /// Bank transactions linked to an existing transaction
+    pub linked: usize,
+    /// Links that were refused; nothing was changed for these
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub link_errors: Vec<BankLinkError>,
+}
+
+/// Why one requested bank link was refused
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BankLinkError {
+    pub external_transaction_id: String,
+    /// Error message
+    pub error: String,
 }
 
 /// Error information for a failed transaction in bulk create

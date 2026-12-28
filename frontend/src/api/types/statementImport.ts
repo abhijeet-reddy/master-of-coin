@@ -1,4 +1,5 @@
 /** Statement import types */
+import type { TransferInfo } from './models';
 
 export interface ParsedTransaction {
   temp_id: string;
@@ -13,6 +14,20 @@ export interface ParsedTransaction {
   validation_errors?: string[];
   is_potential_duplicate: boolean;
   duplicate_match?: DuplicateMatch;
+  /** Bank rows only: existing transactions this row may already be, best first. */
+  matches?: BankMatchCandidate[];
+}
+
+/** An existing transaction with the same amount on the same account. */
+export interface BankMatchCandidate {
+  transaction_id: string;
+  title: string;
+  date: string;
+  amount: string;
+  /** HIGH or MEDIUM on the same day, LOW when the days differ. */
+  confidence: DuplicateMatch['confidence'];
+  days_apart: number;
+  transfer_info?: TransferInfo;
 }
 
 export interface DuplicateMatch {
@@ -44,6 +59,8 @@ export interface ParseResponse {
 export interface BankSyncMetadata {
   bank_provider_id: string;
   external_transaction_ids: string[];
+  /** Bank rows to attach to transactions that already exist; nothing is created for these. */
+  links?: Array<{ external_transaction_id: string; transaction_id: string }>;
 }
 
 export interface BulkCreateRequest {
@@ -68,6 +85,11 @@ export interface BulkCreateResponse {
     transactions: unknown[]; // TransactionResponse[]
     errors?: Array<{
       index: number;
+      error: string;
+    }>;
+    linked: number;
+    link_errors?: Array<{
+      external_transaction_id: string;
       error: string;
     }>;
   };

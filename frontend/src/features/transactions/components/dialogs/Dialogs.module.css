@@ -424,6 +424,67 @@
   gap: 4px;
 }
 
+/* A bank row that may already be in the ledger: the question sits under it. */
+.preview .rowAsk td {
+  border-bottom: 0;
+}
+.preview input:disabled {
+  color: var(--ink-3);
+  cursor: not-allowed;
+}
+.preview input:disabled:hover {
+  border-color: transparent;
+}
+.matchIcon {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 28px;
+  color: var(--ink-2);
+}
+.matchIcon svg {
+  width: 16px;
+  height: 16px;
+}
+.matchIcon[data-open] {
+  color: var(--warn);
+}
+.preview .matchRow td {
+  padding: 0 8px 12px 40px;
+}
+.match {
+  display: grid;
+  gap: 8px;
+}
+.preview .candidate input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+}
+.preview .candidate input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.candidate:has(input:disabled) {
+  color: var(--ink-3);
+  cursor: not-allowed;
+}
+/* Quieter than the accent tint, so the badges and dates on it stay readable. */
+.match .candidate:has(input:checked) {
+  background: var(--panel-2);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.candTitle {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.otherChoices {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 1px;
+}
+
 /* split mismatch */
 .compare {
   display: grid;
@@ -527,10 +588,37 @@
     height: 44px;
     font-size: 16px;
   }
+  .preview tbody .rowAsk {
+    border-bottom: 0;
+  }
+  .preview tbody .matchRow {
+    display: block;
+    padding: 0 8px 12px;
+  }
+  .preview tbody .matchRow td {
+    display: block;
+    padding: 0;
+  }
+  .match .candidate {
+    min-height: 44px;
+  }
 }
 
 /* The narrowest phones: the date needs the full line, so the status drops below it. */
 @media (max-width: 360px) {
+  .otherChoices {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .match .candidate {
+    grid-template-columns: 16px minmax(0, 1fr);
+  }
+  .match .candAmt {
+    grid-column: 2;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+  }
   .preview tbody td:nth-child(2),
   .preview tbody td:nth-child(6) {
     grid-column: 2 / -1;
@@ -552,7 +640,8 @@
 .partRow {
   animation: global(moc-slide-l) var(--d3) var(--ease-out) backwards;
 }
-.stepOn {
+.stepOn,
+.matchIcon {
   animation: global(moc-pop) var(--d3) var(--ease-out) backwards;
 }
 .dropActive {

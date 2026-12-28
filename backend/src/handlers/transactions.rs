@@ -279,6 +279,8 @@ pub async fn bulk_create(
             failed: 0,
             transactions: created_transactions.transactions,
             errors,
+            linked: created_transactions.linked,
+            link_errors: created_transactions.link_errors,
         },
     }))
 }

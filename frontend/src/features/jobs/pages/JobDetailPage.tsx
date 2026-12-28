@@ -226,7 +226,7 @@ function JobBody({ type, job }: { type: JobType; job: BackgroundJobDetail }) {
         </Panel>
       ) : null}
 
-      {done ? <ReportSection type={type} query={report} /> : null}
+      {done ? <ReportSection type={type} jobId={job.id} query={report} /> : null}
 
       <InputPanel job={job} />
 
@@ -260,7 +260,15 @@ function useExpiredBank(type: JobType, job: BackgroundJobDetail) {
   return p && !p.is_active && !p.disconnected_at ? p : null;
 }
 
-function ReportSection({ type, query }: { type: JobType; query: ReturnType<typeof useJobReport> }) {
+function ReportSection({
+  type,
+  jobId,
+  query,
+}: {
+  type: JobType;
+  jobId: string;
+  query: ReturnType<typeof useJobReport>;
+}) {
   if (query.isPending)
     return (
       <Panel title="Result">
@@ -292,7 +300,7 @@ function ReportSection({ type, query }: { type: JobType; query: ReturnType<typeo
     case JobType.PORTFOLIO_SYNC:
       return <PortfolioReportPanel report={data as JobReports[JobType.PORTFOLIO_SYNC]} />;
     case JobType.BANK_SYNC:
-      return <BankReportPanel report={data as JobReports[JobType.BANK_SYNC]} />;
+      return <BankReportPanel jobId={jobId} report={data as JobReports[JobType.BANK_SYNC]} />;
   }
 }
 

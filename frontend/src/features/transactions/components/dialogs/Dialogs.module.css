@@ -688,6 +688,22 @@
   }
 }
 
+/* Small phones: beside the amount, the picker has no room for even a short name (#195).
+   The person takes the full line; the amount and the remove button sit under it. */
+@media (max-width: 380px) {
+  .splitRow {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .splitRow > :first-child {
+    grid-column: 1 / -1;
+  }
+  /* Two lines per person now, so a rule shows where the next person starts. */
+  .splitRow + .splitRow {
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+  }
+}
+
 /* The narrowest phones: the date needs the full line, so the status drops below it. */
 @media (max-width: 360px) {
   .otherChoices {

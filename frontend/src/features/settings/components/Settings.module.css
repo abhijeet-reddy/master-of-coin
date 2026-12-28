@@ -130,10 +130,50 @@
   color: var(--ink-3);
 }
 .scopes tbody th {
-  font: 500 var(--t-small) / 1.3 var(--sans);
+  font: 600 var(--t-small) / 1.3 var(--sans);
   letter-spacing: 0;
   text-transform: none;
   color: var(--ink);
+}
+/* Two rows per resource: the checkboxes, then what they cover at full width. */
+.scopes tbody tr:nth-child(odd) > * {
+  padding-block: 12px 0;
+  border-bottom: 0;
+}
+.scopes tbody tr:nth-child(even) > td {
+  padding-block: 4px 12px;
+}
+/* What each permission covers: the word, then the sentence. */
+.covers {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  font: 400 var(--t-small) / 1.4 var(--sans);
+  color: var(--ink-2);
+}
+.covers > div {
+  display: grid;
+  grid-template-columns: 5ch minmax(0, 1fr);
+  column-gap: 8px;
+}
+.covers dt {
+  color: var(--ink-3);
+}
+.covers dd {
+  margin: 0;
+  text-wrap: pretty;
+}
+.scopeLead,
+.scopeNotes {
+  margin: 0;
+  font: 400 var(--t-small) / 1.5 var(--sans);
+  color: var(--ink-2);
+}
+.scopeNotes {
+  display: grid;
+  gap: 4px;
+  padding-left: 18px;
+  list-style: disc;
 }
 .scopes .check {
   width: 72px;
@@ -141,6 +181,7 @@
 }
 .scopes .check > * {
   justify-content: center;
+  margin-inline: auto;
 }
 .step {
   font: 500 var(--t-micro) / 1 var(--mono);

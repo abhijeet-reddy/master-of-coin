@@ -104,8 +104,28 @@ CREATE INDEX idx_api_keys_key_hash ON api_keys(key_hash);
 
 **Scope Definitions:**
 
-- `read`: GET operations
-- `write`: POST, PUT, DELETE operations
+- `read`: see the data
+- `write`: change it. Write does **not** include read.
+
+**What each resource covers:**
+
+| Resource | Also covers |
+| --- | --- |
+| `transactions` | Analytics, transfers, debt transactions, CSV and bank imports, drift detection, split sync, jobs, schedules |
+| `accounts` | Bank connections, investment providers, portfolio sync |
+| `budgets` | |
+| `categories` | |
+| `people` | Debts, split groups, Splitwise and SplitPro connections |
+
+Some routes need more than one permission: `GET /dashboard` needs read on transactions,
+accounts, budgets and people, and `POST /people/:id/settle` needs write on people and
+transactions. Portfolio jobs and schedules also need accounts read to see, and portfolio
+and bank sync schedules need accounts write to create, change or run.
+
+No API key, whatever its scopes, can manage API keys, edit the profile, change the
+password or save preferences. Those need a signed-in session.
+
+The policy of every route is declared in `backend/src/api/routes.rs`.
 
 ---
 
@@ -358,46 +378,31 @@ pub async fn require_auth(
     req.extensions_mut().insert(auth_context);
     Ok(next.run(req).await)
 }
-
-// New middleware for scope checking
-pub async fn require_scope(
-    resource: ResourceType,
-    operation: OperationType,
-) -> impl Fn(Request<Body>, Next) -> Future<Output = Result<Response, StatusCode>> {
-    move |req: Request<Body>, next: Next| async move {
-        let auth_context = req.extensions().get::<AuthContext>()
-            .ok_or(StatusCode::UNAUTHORIZED)?;
-
-        if !auth_context.has_permission(resource, operation) {
-            return Ok((
-                StatusCode::FORBIDDEN,
-                Json(json!({"error": "Insufficient permissions"})),
-            ).into_response());
-        }
-
-        Ok(next.run(req).await)
-    }
-}
 ```
 
 ### Route Protection
 
+Each route names its access policy when it is registered. `RouteTable`
+(`backend/src/api/route_table.rs`) has no way to add a route without one, and attaches
+the matching middleware itself:
+
 ```rust
-// Example: Protect transaction routes with scope checking
-.route(
-    "/transactions",
-    get(handlers::transactions::list)
-        .layer(middleware::from_fn(require_scope(
-            ResourceType::Transactions,
-            OperationType::Read,
-        )))
-        .post(handlers::transactions::create)
-        .layer(middleware::from_fn(require_scope(
-            ResourceType::Transactions,
-            OperationType::Write,
-        )))
-)
+RouteTable::new("/api/v1")
+    .post("/auth/login", Public, handlers::auth::login)
+    .get("/version", AnyKey, handlers::version::get)
+    .get("/api-keys", SessionOnly, handlers::api_keys::list)
+    .get("/transactions", TRANSACTIONS_READ, handlers::transactions::list)
+    .get("/dashboard", DASHBOARD_READ, handlers::dashboard::get_summary)
 ```
+
+- `Public`: no sign-in
+- `AnyKey`: any valid API key or session
+- `SessionOnly`: signed-in session; every API key gets 403
+- `Scopes([...])`: a session, or an API key with every listed permission
+
+A refused API key gets a 403 whose message names each missing permission.
+`tests/integration/api/test_route_policies.rs` compares the declared policies with the
+router the server really runs, and checks that each one is enforced.
 
 ---
 
@@ -558,7 +563,7 @@ frontend/src/
 1. **Principle of least privilege** - No default "all access"
 2. **Explicit scopes** - Users must select each permission
 3. **Scope validation** - Check on every request
-4. **Immutable scopes** - Can't be changed after creation (must create new key)
+4. **Editable scopes** - Can be changed later, from a signed-in session only
 
 ### Expiration & Revocation
 
@@ -649,7 +654,7 @@ frontend/src/
    - Modify `require_auth()` to support API keys
    - Add `authenticate_with_api_key()`
    - Add `authenticate_with_jwt()`
-   - Add `require_scope()` middleware
+   - Add scope-checking middleware (now `middleware/policy.rs`)
 2. Update handler signatures to use `AuthContext` instead of `User`
 
 ### Phase 7: API Handlers (Backend)

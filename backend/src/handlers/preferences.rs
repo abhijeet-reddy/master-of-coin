@@ -22,13 +22,12 @@ pub async fn get(
 }
 
 /// Save preferences (upsert)
-/// PUT /preferences
+/// PUT /preferences (session only: declared in `api::routes`)
 pub async fn update(
     State(state): State<AppState>,
     Extension(auth_context): Extension<AuthContext>,
     Json(request): Json<UpdateUserPreferencesRequest>,
 ) -> Result<Json<UserPreferencesResponse>, ApiError> {
-    auth_context.require_session()?;
     let prefs =
         preferences_service::update_preferences(&state.db, auth_context.user_id(), request).await?;
     Ok(Json(prefs))

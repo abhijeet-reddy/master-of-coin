@@ -33,6 +33,8 @@ struct StubState {
     next_id: u32,
     groups: Vec<ExternalGroup>,
     groups_supported: bool,
+    /// Every `get_groups` call, successful or not, so a test can count provider reads.
+    get_groups_calls: usize,
     /// The `group_id` carried by each `update_expense` call, in order. The expense
     /// detail the stub keeps has no group field (neither does the real
     /// `ExternalExpenseDetail`), so this is the only way a test can prove an edit
@@ -144,6 +146,11 @@ impl StubSplitProvider {
     /// How many expenses the service asked the stub to create.
     pub fn created_count(&self) -> usize {
         self.lock().created.len()
+    }
+
+    /// How many times the service called `get_groups`.
+    pub fn get_groups_calls(&self) -> usize {
+        self.lock().get_groups_calls
     }
 
     /// The expense IDs the service asked the stub to update, in order.
@@ -369,7 +376,8 @@ impl SplitProvider for StubSplitProvider {
         &self,
         _credentials: &Value,
     ) -> Result<Vec<ExternalGroup>, SplitProviderError> {
-        let state = self.lock();
+        let mut state = self.lock();
+        state.get_groups_calls += 1;
         if !state.groups_supported {
             return Err(SplitProviderError::NotSupported(
                 "stub provider has no groups seeded".to_string(),

@@ -31,6 +31,13 @@ test.describe("API keys", () => {
     await dialog.getByRole("button", { name: "Next" }).click();
 
     await expect(dialog.getByText(/Step 2 of 2/)).toBeVisible();
+    await expect(dialog.getByText(/Write does not include read/)).toBeVisible();
+    await expect(
+      dialog.getByRole("checkbox", { name: "People read" }),
+    ).toHaveAccessibleDescription(/Splitwise and SplitPro/);
+    await expect(
+      dialog.getByRole("checkbox", { name: "Accounts write" }),
+    ).toHaveAccessibleDescription(/banks/);
     await dialog.getByRole("button", { name: "Create key" }).click();
     await expect(dialog.getByText(/at least one/i)).toBeVisible();
     await dialog.getByRole("checkbox", { name: "Transactions read" }).check();

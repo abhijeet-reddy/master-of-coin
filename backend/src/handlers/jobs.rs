@@ -6,7 +6,10 @@ use uuid::Uuid;
 
 use crate::{
     AppState,
-    auth::context::AuthContext,
+    auth::{
+        context::AuthContext,
+        policy::{job_type_read_policy, visible_job_types},
+    },
     errors::ApiError,
     models::job_summary::{
         BackgroundJobDetail, BackgroundJobSummary, ListJobsQuery, parse_job_type,
@@ -19,6 +22,9 @@ use crate::{
 /// Supports optional filtering by `job_type` and pagination via `limit`/`offset`.
 /// Returns a lightweight summary for each job — the full report is available
 /// through the type-specific detail endpoints.
+///
+/// Job types the caller may not see (portfolio syncs, for an API key without Accounts
+/// read) are left out, in the query, so pages stay full.
 ///
 /// GET /api/v1/jobs
 pub async fn list_jobs(
@@ -41,7 +47,12 @@ pub async fn list_jobs(
         offset,
     );
 
-    let jobs = BackgroundJobRepository::list_by_user(&state.db, user_id, job_type, limit, offset)?;
+    let job_types: Vec<_> = visible_job_types(&auth_context)
+        .into_iter()
+        .filter(|visible| job_type.is_none_or(|wanted| wanted == *visible))
+        .collect();
+    let jobs =
+        BackgroundJobRepository::list_by_user(&state.db, user_id, &job_types, limit, offset)?;
 
     let summaries: Vec<BackgroundJobSummary> =
         jobs.iter().map(BackgroundJobSummary::from_job).collect();
@@ -51,7 +62,8 @@ pub async fn list_jobs(
 
 /// Get one background job with its full input and result.
 ///
-/// Returns 404 when the job does not exist or belongs to another user.
+/// Returns 404 when the job does not exist or belongs to another user, and 403 when the
+/// job's type needs a permission the API key lacks.
 ///
 /// GET /api/v1/jobs/:id
 pub async fn get_job(
@@ -63,5 +75,6 @@ pub async fn get_job(
     let job = BackgroundJobRepository::find_by_id(&state.db, job_id)?
         .filter(|j| j.user_id == user_id)
         .ok_or_else(|| ApiError::NotFound("Job not found".to_string()))?;
+    job_type_read_policy(job.job_type).check(&auth_context)?;
     Ok(Json(BackgroundJobDetail::from_job(job)))
 }

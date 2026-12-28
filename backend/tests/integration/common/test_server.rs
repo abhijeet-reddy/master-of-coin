@@ -79,6 +79,17 @@ pub async fn create_test_server() -> TestServer {
     TestServer::new(app).expect("Failed to create test server")
 }
 
+/// The router [`create_test_server`] serves, for tests that inspect its routes (#181).
+pub fn create_test_router() -> axum::Router {
+    let exchange_provider: Arc<dyn ExchangeRateProvider> =
+        Arc::new(MockExchangeRateProvider::new());
+    create_router(AppState::with_exchange_provider(
+        super::get_test_db_pool(),
+        create_test_config(),
+        exchange_provider,
+    ))
+}
+
 /// Like [`create_test_server`], but on a caller-built pool.
 ///
 /// For tests that need to observe the connections a request uses, e.g. a pool whose

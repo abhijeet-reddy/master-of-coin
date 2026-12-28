@@ -1,5 +1,5 @@
 import { CheckCircle2, FileUp } from 'lucide-react';
-import { useState, type DragEvent } from 'react';
+import { useMemo, useState, type DragEvent } from 'react';
 import { toApiError } from '@/api/client';
 import { usePreferences } from '@/lib/preferences';
 import {
@@ -14,6 +14,7 @@ import {
   Money,
   SignDisplay,
   Tone,
+  type SelectOption,
 } from '@/ui';
 import {
   IMPORT_STEPS,
@@ -22,10 +23,10 @@ import {
   type ImportApi,
   type ImportPreload,
 } from '../../hooks/useImport';
-import { useAccounts } from '../../hooks/useTxQueries';
+import { useAccounts, useCategories } from '../../hooks/useTxQueries';
 import { fromApiDateTime, localDay, toApiDateTime } from '../../lib/datetime';
 import { rowProblem } from '../../lib/importModel';
-import { accountOptions, spendingAccounts } from '../../lib/options';
+import { accountOptions, categoryOptions, spendingAccounts } from '../../lib/options';
 import { AlertKind } from '../alertKind';
 import { FormAlert } from '../FormAlert';
 import styles from './Dialogs.module.css';
@@ -203,6 +204,8 @@ function UploadStep({
 function PreviewStep({ imp }: { imp: ImportApi }) {
   const { prefs } = usePreferences();
   const accounts = useAccounts();
+  const { data: categories } = useCategories();
+  const categoryChoices = useMemo(() => categoryOptions(categories), [categories]);
   const account = accounts.data?.find((a) => a.id === imp.state.accountId);
   const currency = account ? String(account.currency) : prefs.default_currency;
   const s = imp.summary;
@@ -248,6 +251,7 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
           them to import.
         </FormAlert>
       ) : null}
+      <BulkCategory imp={imp} options={categoryChoices} />
       <div className={styles.tableWrap}>
         <table className={styles.preview}>
           <thead>
@@ -261,6 +265,7 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
               </th>
               <th scope="col">Date</th>
               <th scope="col">Title</th>
+              <th scope="col">Category</th>
               <th scope="col" className={styles.num}>
                 Amount
               </th>
@@ -308,6 +313,17 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
                     />
                     {on && problem ? <span className={styles.problem}>{problem}</span> : null}
                   </td>
+                  <td className={styles.category}>
+                    <Combobox
+                      aria-label={`Category, row ${n}`}
+                      value={r.category_id ?? null}
+                      onChange={(v) => imp.edit(r.temp_id, { category_id: v ?? undefined })}
+                      options={categoryChoices}
+                      placeholder="Uncategorised"
+                      searchPlaceholder="Search categories"
+                      clearable
+                    />
+                  </td>
                   <td className={styles.num}>
                     <input
                       aria-label={`Amount, row ${n}`}
@@ -343,6 +359,36 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
         </table>
       </div>
       {imp.commit.isError ? <FormAlert>{toApiError(imp.commit.error).message}</FormAlert> : null}
+    </div>
+  );
+}
+
+/** Sets one category on every ticked row, and says what it did. */
+function BulkCategory({ imp, options }: { imp: ImportApi; options: SelectOption[] }) {
+  const [done, setDone] = useState('');
+  const count = imp.summary.total;
+  const apply = (id: string | null) => {
+    imp.editSelected({ category_id: id ?? undefined });
+    const name = options.find((o) => o.value === id)?.label;
+    const rows = `${count} ${count === 1 ? 'row' : 'rows'}`;
+    setDone(name ? `${name} set on ${rows}.` : `Category cleared on ${rows}.`);
+  };
+  return (
+    <div className={styles.bulk}>
+      <Field label="Set category for selected rows" plain>
+        <Combobox
+          value={null}
+          onChange={apply}
+          options={options}
+          placeholder={count ? 'Pick a category' : 'Tick rows first'}
+          searchPlaceholder="Search categories"
+          clearable
+          disabled={count === 0}
+        />
+      </Field>
+      <p className={styles.hint} role="status">
+        {done}
+      </p>
     </div>
   );
 }

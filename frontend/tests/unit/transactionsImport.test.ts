@@ -6,6 +6,7 @@ import {
   applyEdits,
   buildBulkRequest,
   defaultSelection,
+  editSelected,
   importSummary,
   rowProblem,
 } from '@/features/transactions/lib/importModel';
@@ -63,6 +64,40 @@ describe('importSummary', () => {
   });
 });
 
+describe('editSelected (#182)', () => {
+  it('sets the category on the selected rows only', () => {
+    const edits = editSelected({ b: { category_id: 'pay' } }, new Set(['a', 'c']), {
+      category_id: 'food',
+    });
+    expect(applyEdits(rows, edits).map((r) => r.category_id)).toEqual([
+      'food',
+      'pay',
+      'food',
+      undefined,
+    ]);
+  });
+
+  it('keeps the other edits on a row and does not change the edits it was given', () => {
+    const before = { a: { title: 'Lunch', category_id: 'old' } };
+    expect(editSelected(before, new Set(['a']), { category_id: 'food' })).toEqual({
+      a: { title: 'Lunch', category_id: 'food' },
+    });
+    expect(before).toEqual({ a: { title: 'Lunch', category_id: 'old' } });
+  });
+
+  it('clears the category on the selected rows', () => {
+    const edits = editSelected(
+      { a: { category_id: 'x' }, b: { category_id: 'y' } },
+      new Set(['a']),
+      {
+        category_id: undefined,
+      }
+    );
+    const req = buildBulkRequest('acc', rows, edits, new Set(['a', 'b']));
+    expect(req.transactions.map((t) => t.category_id)).toEqual([undefined, 'y']);
+  });
+});
+
 describe('rowProblem', () => {
   it('names the first problem after editing', () => {
     expect(rowProblem(row('x', '1'))).toBeNull();
@@ -91,6 +126,24 @@ describe('buildBulkRequest', () => {
       { account_id: 'acc', title: 'Salary', amount: 250, date: '2026-09-20', notes: 'Sept' },
     ]);
     expect(req.bank_sync_metadata).toBeUndefined();
+  });
+
+  it('sends the category picked per row and leaves it out when empty (#182)', () => {
+    const req = buildBulkRequest(
+      'acc',
+      rows,
+      { a: { category_id: 'cat-food' }, c: { category_id: undefined } },
+      new Set(['a', 'b', 'c'])
+    );
+    expect(req.transactions[0]).toEqual({
+      account_id: 'acc',
+      title: 'Row a',
+      amount: -10,
+      date: '2026-09-20',
+      category_id: 'cat-food',
+    });
+    expect(req.transactions[1]).not.toHaveProperty('category_id');
+    expect(req.transactions[2]).not.toHaveProperty('category_id');
   });
 
   it('keeps bank sync metadata parallel to the chosen rows after editing', () => {
@@ -150,6 +203,15 @@ describe('bank sync import keeps every external id (#70)', () => {
       bank_provider_id: 'bp',
       external_transaction_ids: ['tl-1', 'tl-2', 'tl-3'],
     });
+  });
+
+  it('keeps the links when categories are set per row and in bulk (#182)', () => {
+    const p = bankImportPreload(report)!;
+    const picked = new Set(['tl-1', 'tl-3']);
+    const edits = editSelected({ 'tl-2': { category_id: 'fun' } }, picked, { category_id: 'food' });
+    const req = buildBulkRequest(p.accountId, p.rows, edits, defaultSelection(p.rows), p.metadata);
+    expect(req.transactions.map((t) => t.category_id)).toEqual(['food', 'fun', 'food']);
+    expect(req.bank_sync_metadata?.external_transaction_ids).toEqual(['tl-1', 'tl-2', 'tl-3']);
   });
 
   it('keeps the links when the title, amount and date are edited and a row is skipped', () => {

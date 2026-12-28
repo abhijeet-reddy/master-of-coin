@@ -15,7 +15,7 @@ export function Tooltip({ content, children, side = 'top' }: TooltipProps) {
     <RTooltip.Root>
       <RTooltip.Trigger asChild>{children}</RTooltip.Trigger>
       <RTooltip.Portal>
-        <RTooltip.Content className={styles.tip} side={side} sideOffset={6}>
+        <RTooltip.Content className={styles.tip} side={side} sideOffset={6} collisionPadding={8}>
           {content}
           <RTooltip.Arrow className={styles.arrow} />
         </RTooltip.Content>

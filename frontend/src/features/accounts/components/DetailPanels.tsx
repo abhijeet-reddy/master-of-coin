@@ -100,7 +100,12 @@ export function SummaryPanel({
             {archived ? <Badge tone={Tone.Warn}>Archived</Badge> : null}
           </div>
           <span className={styles.kicker}>{meta.liability ? 'Owed' : 'Balance'}</span>
-          <Money amount={account.balance} currency={cur} size={MoneySize.Large} />
+          <Money
+            amount={account.balance}
+            currency={cur}
+            size={MoneySize.Large}
+            converted={cur !== base && converted.value !== null ? null : undefined}
+          />
           {cur !== base && converted.value !== null ? (
             <span className={styles.eq}>
               approx. {fmt.money(converted.value, base)} at {(converted.rate ?? 0).toFixed(4)}

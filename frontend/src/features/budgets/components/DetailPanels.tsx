@@ -15,7 +15,9 @@ import {
   EmptyState,
   ErrorState,
   IconButton,
+  Money,
   Panel,
+  SignDisplay,
   Skeleton,
   Table,
   Td,
@@ -260,7 +262,13 @@ export function CountingList({ s }: { s: BudgetStats }) {
           <li key={t.id}>
             <span className={styles.micro}>{fmt.date(t.date, DateStyle.DayMonth)}</span>
             <span className={styles.txTitle}>{t.title}</span>
-            <span className={styles.txAmt}>{fmt.money(-spendOf(t), cur.get(t.account_id))}</span>
+            <span className={styles.txAmt}>
+              <Money
+                amount={-spendOf(t)}
+                currency={cur.get(t.account_id)}
+                sign={SignDisplay.Always}
+              />
+            </span>
           </li>
         ))}
       </ul>

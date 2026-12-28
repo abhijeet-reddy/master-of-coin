@@ -91,6 +91,7 @@ export function TxDetail({ tx, ctx }: { tx: Transaction; ctx: LedgerContext }) {
             currency={row.currency}
             sign={SignDisplay.Always}
             size={MoneySize.Large}
+            converted={null}
           />
         </div>
         {row.converted != null ? (

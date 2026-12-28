@@ -292,6 +292,11 @@
   width: 3px;
   background: var(--accent);
 }
+.lr .badges [data-foreign-money] {
+  position: relative;
+  z-index: 1;
+  cursor: pointer;
+}
 .lr .front {
   position: relative;
   z-index: 1;

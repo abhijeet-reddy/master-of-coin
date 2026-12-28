@@ -4,14 +4,17 @@ import { Badge, ControlSize, IconButton, Menu, MenuItem, MenuSeparator, Tone } f
 import { providerLabel } from '@/features/people/lib/splitLink';
 import { useSplitGroupDialogs } from '../hooks/splitGroupDialogs';
 import { useUnmapSplitGroup } from '../hooks/useSplitGroupMutations';
-import { memberSummary, unmappedMembers, waysLabel } from '../lib/splitGroupModel';
+import { useSplitProviders } from '../hooks/useSplitGroupQueries';
+import { memberSummary, unmappedMembers, waysLabel, wouldBlockSync } from '../lib/splitGroupModel';
 import styles from './SplitGroups.module.css';
 
 /** One group: who is in it, how many ways it splits, and where it files. */
 export function SplitGroupRow({ group }: { group: SplitGroup }) {
   const dialogs = useSplitGroupDialogs();
   const unmap = useUnmapSplitGroup(group);
-  const blocked = unmappedMembers(group);
+  const providers = useSplitProviders();
+  // With no provider connected nothing syncs, so an unlinked member is not a problem.
+  const syncs = !!group.config || (providers.data?.length ?? 0) > 0;
 
   return (
     <li className={styles.row} aria-labelledby={`split-group-${group.id}`}>
@@ -27,12 +30,10 @@ export function SplitGroupRow({ group }: { group: SplitGroup }) {
         </span>
       </div>
       <div className={styles.rowActions}>
-        {group.config ? (
-          <Badge tone={blocked.length > 0 ? Tone.Crit : Tone.Pos}>
-            {blocked.length > 0
-              ? `${blocked.length} unlinked`
-              : providerLabel(group.config.provider_type)}
-          </Badge>
+        {syncs && wouldBlockSync(group) ? (
+          <Badge tone={Tone.Crit}>{unmappedMembers(group).length} unlinked</Badge>
+        ) : group.config ? (
+          <Badge tone={Tone.Pos}>{providerLabel(group.config.provider_type)}</Badge>
         ) : (
           <Badge tone={Tone.Neutral}>Not linked</Badge>
         )}

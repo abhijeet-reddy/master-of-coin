@@ -107,9 +107,10 @@ pub struct SetSplitGroupMembersRequest {
 pub struct SplitGroupMemberResponse {
     pub person_id: Uuid,
     pub person_name: String,
-    /// Whether this person has a `person_split_configs` mapping for the group's
-    /// mapped provider. `false` means a push involving this group will be REFUSED,
-    /// so the UI can warn before the owner picks the group rather than after.
+    /// Whether this person has a `person_split_configs` mapping a push can use: one for
+    /// the group's mapped provider, or any mapping at all when the group has none.
+    /// `false` means a push of a split with this person will be REFUSED (#106), whether
+    /// or not the group is mapped, so the UI can warn before the save rather than after.
     pub has_provider_mapping: bool,
 }
 

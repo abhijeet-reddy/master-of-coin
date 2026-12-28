@@ -7,23 +7,18 @@ export function splitWays(group: Pick<SplitGroup, 'split_ways'>): number {
 }
 
 /**
- * Members who cannot be pushed to the group's mapped provider.
+ * Members whose split row the sync refuses.
  *
- * Empty when the group has no provider mapping at all, and that is correct rather than
- * optimistic: an unmapped group pushes ungrouped, exactly as a free-form split does,
- * so nothing is refused. The warning only applies to a group that IS mapped, where an
- * unmapped member genuinely blocks the sync.
+ * In a linked group: members not mapped to the group's provider. In an unlinked group:
+ * members mapped to no provider at all. An unlinked group pushes ungrouped, exactly as a
+ * free-form split does, but since #106 the backend refuses any split that names a person
+ * with no mapping, whatever the group's own mapping is.
  */
 export function unmappedMembers(group: SplitGroup): SplitGroupMember[] {
-  if (!group.config) return [];
   return group.members.filter((m) => !m.has_provider_mapping);
 }
 
-/**
- * Whether picking this group would currently produce a refused sync.
- *
- * False for an unmapped group, because an unmapped group does not refuse.
- */
+/** Whether a split across this whole group would not sync, linked group or not. */
 export function wouldBlockSync(group: SplitGroup): boolean {
   return unmappedMembers(group).length > 0;
 }

@@ -6,7 +6,7 @@
 // features reach into its internals.
 
 export { SplitGroupsPage } from './pages/SplitGroupsPage';
-export { useSplitGroups } from './hooks/useSplitGroupQueries';
+export { useSplitGroups, useSplitProviders } from './hooks/useSplitGroupQueries';
 export {
   groupOptions,
   memberSummary,

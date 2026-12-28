@@ -281,6 +281,7 @@ test_people::test_get_person_success
 test_people::test_get_person_unauthorized
 test_people::test_get_person_wrong_user
 test_people::test_list_people_empty
+test_people::test_list_people_includes_the_split_provider_mapping
 test_people::test_list_people_isolation
 test_people::test_list_people_unauthorized
 test_people::test_list_people_with_data

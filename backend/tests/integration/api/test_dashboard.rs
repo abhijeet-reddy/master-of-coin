@@ -1440,3 +1440,141 @@ async fn test_no_category_budget_spend_excludes_flagged_category() {
         "No-category budget should exclude the flagged category but keep uncategorised"
     );
 }
+
+// ============================================================================
+// Sections served on their own (#54)
+// ============================================================================
+
+/// Every section the dashboard page loads separately must report exactly what
+/// the combined `GET /dashboard` reports, including a
+/// future-dated row, spend from an earlier month and an excluded category.
+#[tokio::test]
+async fn test_dashboard_sections_match_the_combined_summary() {
+    let server = create_test_server().await;
+    let timestamp = Utc::now().timestamp_nanos_opt().unwrap();
+    let auth = register_test_user(
+        &server,
+        &format!("sections_{}", timestamp),
+        &format!("sections_{}@example.com", timestamp),
+        "SecurePass123!",
+        "Sections User",
+    )
+    .await;
+    let token = &auth.token;
+
+    let account = create_test_account(&server, token, "Checking", "CHECKING", 5000.0).await;
+    let account_id = account["id"].as_str().unwrap();
+    let food = create_test_category(&server, token, "Food").await;
+    let food_id = food["id"].as_str().unwrap();
+    let hidden = create_test_category(&server, token, "Hidden").await;
+    let hidden_id = hidden["id"].as_str().unwrap();
+    set_category_excluded(&server, token, hidden_id, true).await;
+    create_test_budget(&server, token, "Food", Some(food_id), 100.0).await;
+    create_test_budget(&server, token, "Everything", None, 1000.0).await;
+
+    let now = Utc::now();
+    for (amount, title, category, date) in [
+        (-90.0, "Dinner", Some(food_id), now),
+        (-30.0, "Uncategorised", None, now),
+        (-7.0, "Left out", Some(hidden_id), now),
+        (-400.0, "Long ago", Some(food_id), now - Duration::days(40)),
+        (-25.0, "Next week", Some(food_id), now + Duration::days(7)),
+        (1500.0, "Salary", None, now),
+    ] {
+        create_test_transaction(
+            &server,
+            token,
+            account_id,
+            amount,
+            title,
+            category,
+            Some(date),
+        )
+        .await;
+    }
+
+    let get = |path: &'static str| {
+        let server = &server;
+        async move {
+            let response = get_authenticated(server, path, token).await;
+            assert_status(&response, 200);
+            extract_json::<Value>(response)
+        }
+    };
+    let combined = get("/api/v1/dashboard?tz=Europe/Dublin").await;
+
+    // Net worth counts the future-dated row, which the history's last point does not.
+    let net_worth = get("/api/v1/analytics/net-worth").await;
+    assert_eq!(net_worth["total"], combined["net_worth"]);
+    assert_eq!(net_worth["currency"], combined["currency"]);
+    assert_eq!(
+        BigDecimal::from_str(net_worth["total"].as_str().unwrap()).unwrap(),
+        BigDecimal::from(5000 - 90 - 30 - 7 - 400 - 25 + 1500)
+    );
+
+    let spend = get("/api/v1/analytics/category-breakdown?tz=Europe/Dublin").await;
+    assert_eq!(spend["categories"], combined["category_breakdown"]);
+    assert_eq!(spend["currency"], combined["currency"]);
+    let names: Vec<Option<&str>> = spend["categories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["category_name"].as_str())
+        .collect();
+    assert_eq!(names, [Some("Food"), None]);
+
+    let recent = get("/api/v1/transactions?limit=10").await;
+    let ids = |rows: &Value| -> Vec<Value> {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].clone())
+            .collect()
+    };
+    assert_eq!(ids(&recent), ids(&combined["recent_transactions"]));
+
+    let budgets = get("/api/v1/budgets").await;
+    let statuses = combined["budget_statuses"].as_array().unwrap();
+    assert_eq!(statuses.len(), 2);
+    for status in statuses {
+        let budget = budgets
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["id"] == status["budget_id"])
+            .expect("every status has its budget in the list");
+        for field in [
+            "name",
+            "current_spending",
+            "remaining",
+            "percentage_used",
+            "status",
+            "days_left",
+            "currency",
+        ] {
+            assert_eq!(budget[field], status[field], "{field}");
+        }
+        let range = &budget["active_range"];
+        assert_eq!(range["limit_amount"], status["limit_amount"]);
+        assert_eq!(range["start_date"], status["period_start"]);
+        assert_eq!(range["end_date"], status["period_end"]);
+    }
+}
+
+/// The breakdown refuses an unknown time zone, like the combined summary.
+#[tokio::test]
+async fn test_category_breakdown_rejects_unknown_time_zone() {
+    let server = create_test_server().await;
+    let timestamp = Utc::now().timestamp_nanos_opt().unwrap();
+    let auth = register_test_user(
+        &server,
+        &format!("tzsection_{}", timestamp),
+        &format!("tzsection_{}@example.com", timestamp),
+        "SecurePass123!",
+        "Time Zone User",
+    )
+    .await;
+
+    let path = "/api/v1/analytics/category-breakdown?tz=Mars/Olympus";
+    assert_status(&get_authenticated(&server, path, &auth.token).await, 422);
+}

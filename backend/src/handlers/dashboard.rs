@@ -1,3 +1,4 @@
+use super::analytics::parse_tz;
 use crate::{
     AppState,
     auth::context::AuthContext,
@@ -9,7 +10,6 @@ use axum::{
     extract::{Extension, Query, State},
 };
 use chrono::Utc;
-use chrono_tz::Tz;
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -29,12 +29,7 @@ pub async fn get_summary(
     let user_id = auth_context.user_id();
     tracing::info!("Fetching dashboard summary for user {}", user_id);
 
-    let tz = match query.tz.as_deref() {
-        None => Tz::UTC,
-        Some(name) => name
-            .parse::<Tz>()
-            .map_err(|_| ApiError::Validation(format!("Unknown time zone: {}", name)))?,
-    };
+    let tz = parse_tz(query.tz.as_deref())?;
 
     let summary = analytics_service::get_dashboard_summary(
         &state.db,

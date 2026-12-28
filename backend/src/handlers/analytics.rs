@@ -1,11 +1,13 @@
-//! Analytics series for charts: net worth history, monthly income and spend,
-//! and daily spend. All totals are in the user's default currency.
+//! Analytics for charts and dashboard panels: net worth now and over time,
+//! monthly income and spend, daily spend, and this month's spend by category.
+//! All totals are in the user's default currency.
 
 use axum::{
     Json,
     extract::{Extension, Query, State},
 };
 use chrono::{Months, NaiveDate, Utc};
+use chrono_tz::Tz;
 use serde::Deserialize;
 
 use crate::{
@@ -13,7 +15,8 @@ use crate::{
     auth::context::AuthContext,
     errors::ApiError,
     services::analytics_service::{
-        self, HistoryInterval, MonthlyPoint, NetWorthPoint, SpendingTrendPoint,
+        self, CategorySpend, HistoryInterval, MonthlyPoint, NetWorthPoint, NetWorthTotal,
+        SpendingTrendPoint,
     },
 };
 
@@ -39,6 +42,54 @@ pub struct SpendingTrendQuery {
     pub from: Option<NaiveDate>,
     /// Default: today (UTC).
     pub to: Option<NaiveDate>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CategoryBreakdownQuery {
+    /// IANA time zone (e.g. `Europe/Dublin`) that defines the current
+    /// calendar month. Default: UTC.
+    pub tz: Option<String>,
+}
+
+/// The time zone named by a `tz` parameter; UTC when absent, 422 when unknown.
+pub(super) fn parse_tz(name: Option<&str>) -> Result<Tz, ApiError> {
+    match name {
+        None => Ok(Tz::UTC),
+        Some(name) => name
+            .parse::<Tz>()
+            .map_err(|_| ApiError::Validation(format!("Unknown time zone: {}", name))),
+    }
+}
+
+/// GET /analytics/net-worth
+pub async fn net_worth(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<NetWorthTotal>, ApiError> {
+    let total = analytics_service::get_net_worth_total(
+        &state.db,
+        auth.user_id(),
+        &*state.exchange_rate_provider,
+    )
+    .await?;
+    Ok(Json(total))
+}
+
+/// GET /analytics/category-breakdown?tz=Europe/Dublin
+pub async fn category_breakdown(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Query(query): Query<CategoryBreakdownQuery>,
+) -> Result<Json<CategorySpend>, ApiError> {
+    let spend = analytics_service::get_category_spend(
+        &state.db,
+        auth.user_id(),
+        Utc::now(),
+        parse_tz(query.tz.as_deref())?,
+        &*state.exchange_rate_provider,
+    )
+    .await?;
+    Ok(Json(spend))
 }
 
 /// GET /analytics/net-worth-history?from&to&interval=month|week

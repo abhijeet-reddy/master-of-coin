@@ -124,6 +124,8 @@ fn api_routes() -> RouteTable {
 
         // Dashboard and analytics
         .get("/dashboard", DASHBOARD_READ, handlers::dashboard::get_summary)
+        .get("/analytics/net-worth", TRANSACTIONS_READ, handlers::analytics::net_worth)
+        .get("/analytics/category-breakdown", TRANSACTIONS_READ, handlers::analytics::category_breakdown)
         .get("/analytics/net-worth-history", TRANSACTIONS_READ, handlers::analytics::net_worth_history)
         .get("/analytics/monthly", TRANSACTIONS_READ, handlers::analytics::monthly)
         .get("/analytics/spending-trend", TRANSACTIONS_READ, handlers::analytics::spending_trend)

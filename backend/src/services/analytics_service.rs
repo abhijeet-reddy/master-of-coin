@@ -52,6 +52,20 @@ pub struct CategoryBreakdown {
     pub percentage: f64,
 }
 
+/// `GET /analytics/net-worth`: the current total, in `currency`.
+#[derive(Debug, serde::Serialize)]
+pub struct NetWorthTotal {
+    pub total: String,
+    pub currency: CurrencyCode,
+}
+
+/// `GET /analytics/category-breakdown`: this month's spend, largest first, in `currency`.
+#[derive(Debug, serde::Serialize)]
+pub struct CategorySpend {
+    pub currency: CurrencyCode,
+    pub categories: Vec<CategoryBreakdown>,
+}
+
 /// Aggregate debt overview for the dashboard
 #[derive(Debug, serde::Serialize)]
 pub struct DebtOverview {
@@ -159,6 +173,20 @@ pub async fn calculate_net_worth(
 ) -> Result<NetWorth, ApiError> {
     let currency = preferences_service::user_primary_currency(pool, user_id).await;
     calculate_net_worth_in(pool, user_id, currency, exchange_provider).await
+}
+
+/// Current net worth with the currency it is expressed in.
+pub async fn get_net_worth_total(
+    pool: &DbPool,
+    user_id: Uuid,
+    exchange_provider: &dyn ExchangeRateProvider,
+) -> Result<NetWorthTotal, ApiError> {
+    let currency = preferences_service::user_primary_currency(pool, user_id).await;
+    let net_worth = calculate_net_worth_in(pool, user_id, currency, exchange_provider).await?;
+    Ok(NetWorthTotal {
+        total: net_worth.total,
+        currency,
+    })
 }
 
 async fn calculate_net_worth_in(
@@ -495,6 +523,31 @@ pub fn month_start(now: DateTime<Utc>, tz: Tz) -> DateTime<Utc> {
         })
         .map(|start| start.with_timezone(&Utc))
         .unwrap_or_else(|| start_of_day(first))
+}
+
+/// Spend by category for the current calendar month in `tz`, from its first
+/// instant to `now`, in the user's default currency.
+pub async fn get_category_spend(
+    pool: &DbPool,
+    user_id: Uuid,
+    now: DateTime<Utc>,
+    tz: Tz,
+    exchange_provider: &dyn ExchangeRateProvider,
+) -> Result<CategorySpend, ApiError> {
+    let currency = preferences_service::user_primary_currency(pool, user_id).await;
+    let categories = get_category_breakdown(
+        pool,
+        user_id,
+        month_start(now, tz),
+        now,
+        currency,
+        exchange_provider,
+    )
+    .await?;
+    Ok(CategorySpend {
+        currency,
+        categories,
+    })
 }
 
 /// Get dashboard summary with all key metrics, in the user's default currency.

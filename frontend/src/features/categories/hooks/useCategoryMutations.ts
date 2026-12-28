@@ -1,6 +1,6 @@
 /**
- * Category writes. A category shows up in the ledger, budgets, the dashboard
- * and analytics, so every write refreshes those too.
+ * Category writes. A category shows up in the ledger, budgets and
+ * analytics, so every write refreshes those too.
  */
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { createCategory, deleteCategory, updateCategory } from '@/api/categories';
@@ -14,7 +14,6 @@ function refresh(qc: QueryClient) {
     keys.categories.all,
     keys.transactions.all,
     keys.budgets.all,
-    keys.dashboard,
     keys.analytics.all,
   ])
     void qc.invalidateQueries({ queryKey: k });

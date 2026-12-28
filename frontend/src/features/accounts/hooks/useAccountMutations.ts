@@ -1,6 +1,6 @@
 /**
  * Account writes. Every write refreshes whatever reads account balances:
- * the accounts pages, the dashboard, analytics and the ledgers.
+ * the accounts pages, analytics, budget spending and the ledgers.
  */
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
@@ -41,8 +41,8 @@ import { rememberBankConnect } from '../lib/bankConnect';
 
 const ACCOUNT_ROOTS = [
   keys.accounts.all,
-  keys.dashboard,
   keys.analytics.all,
+  keys.budgets.all,
   keys.transactions.all,
 ];
 

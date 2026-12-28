@@ -22,7 +22,7 @@ import {
   useAccountList,
   useCategoryList,
   useRates,
-  useSummary,
+  useRecentTransactions,
 } from '../hooks/useDashboardQueries';
 import { combineQueries } from '@/lib/panelQuery';
 import { activityRows, type ActivityRow } from '../lib/dashboardModel';
@@ -34,7 +34,7 @@ import styles from './Dashboard.module.css';
 
 /** The latest transactions; each title opens the transaction. */
 export function RecentActivityPanel() {
-  const query = combineQueries(useSummary(), useAccountList(), useCategoryList());
+  const query = combineQueries(useRecentTransactions(), useAccountList(), useCategoryList());
   const people = usePeople();
   const { prefs } = usePreferences();
   const base = prefs.default_currency;
@@ -60,8 +60,8 @@ export function RecentActivityPanel() {
             <Skeleton lines={8} height={14} />
           </div>
         }
-        empty={([s]) =>
-          s.recent_transactions.length === 0 ? (
+        empty={([recent]) =>
+          recent.length === 0 ? (
             <EmptyState
               compact
               title="No transactions yet"
@@ -77,9 +77,9 @@ export function RecentActivityPanel() {
           ) : null
         }
       >
-        {([s, accounts, categories]) => (
+        {([recent, accounts, categories]) => (
           <ActivityTable
-            rows={activityRows(s.recent_transactions, accounts, categories, byId(people.data))}
+            rows={activityRows(recent, accounts, categories, byId(people.data))}
             rates={table}
           />
         )}

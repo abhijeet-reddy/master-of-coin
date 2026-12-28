@@ -2,26 +2,26 @@ import type { CSSProperties } from 'react';
 import { SignDisplay } from '@/lib/format';
 import { usePreferences } from '@/lib/preferences';
 import { EmptyState, Money, Panel, Skeleton } from '@/ui';
-import { useSummary } from '../hooks/useDashboardQueries';
+import { useCategorySpend } from '../hooks/useDashboardQueries';
 import { topSpend, type RankRow } from '../lib/dashboardModel';
 import { PanelState } from '@/ui/PanelState';
 import styles from './Dashboard.module.css';
 
 /** The five biggest categories this calendar month, ranked, bars scaled to the top one. */
 export function TopSpendPanel() {
-  const summary = useSummary();
+  const spend = useCategorySpend();
   return (
     <Panel title="Top spend" actions={<span className={styles.meta}>This month</span>}>
       <PanelState
-        query={summary}
+        query={spend}
         skeleton={<Skeleton lines={5} height={14} />}
         empty={(s) =>
-          topSpend(s.category_breakdown).length === 0 ? (
+          topSpend(s.categories).length === 0 ? (
             <EmptyState compact title="Nothing spent yet" />
           ) : null
         }
       >
-        {(s) => <Ranked rows={topSpend(s.category_breakdown)} />}
+        {(s) => <Ranked rows={topSpend(s.categories)} />}
       </PanelState>
     </Panel>
   );

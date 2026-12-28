@@ -10,14 +10,13 @@ import {
   AccountType,
   BudgetHealth,
   type Account,
+  type Budget,
   type Category,
-  type CategoryBreakdownItem,
-  type DashboardBudgetStatus,
   type Person,
   type Transaction,
 } from '@/api/types';
 import { splitPersonName } from '@/features/transactions/lib/ledger';
-import type { MonthlyTotals, NetWorthPoint } from '@/api/types/analytics';
+import type { CategoryBreakdownItem, MonthlyTotals, NetWorthPoint } from '@/api/types/analytics';
 import type { PersonWithBalance } from '@/lib/debtCurrency';
 
 const num = (v: string | number | null | undefined) => {
@@ -203,26 +202,25 @@ export interface BudgetRow {
   daysLeft: number;
 }
 
-/** Most-used budgets first. */
-export function budgetRows(
-  statuses: readonly DashboardBudgetStatus[],
-  today: Date,
-  limit = 4
-): BudgetRow[] {
-  return [...statuses]
-    .sort((a, b) => b.percentage_used - a.percentage_used)
-    .slice(0, limit)
-    .map((s) => ({
-      id: s.budget_id,
-      name: s.name,
-      percent: s.percentage_used,
-      pace: periodElapsed(s.period_start, s.period_end, today),
-      health: s.status,
-      spent: s.current_spending,
-      limit: s.limit_amount,
-      currency: s.currency,
-      daysLeft: s.days_left,
-    }));
+/** Budgets with a limit running today, most used first. The rest have nothing to pace. */
+export function budgetRows(budgets: readonly Budget[], today: Date): BudgetRow[] {
+  return budgets
+    .flatMap((b) => {
+      const range = b.active_range;
+      if (!range || !b.status) return [];
+      return {
+        id: b.id,
+        name: b.name,
+        percent: b.percentage_used ?? 0,
+        pace: range.end_date ? periodElapsed(range.start_date, range.end_date, today) : null,
+        health: b.status,
+        spent: b.current_spending ?? '0',
+        limit: range.limit_amount,
+        currency: b.currency ?? '',
+        daysLeft: b.days_left ?? 0,
+      };
+    })
+    .sort((a, b) => b.percent - a.percent);
 }
 
 /* ---------------------------------------------------------------- categories */

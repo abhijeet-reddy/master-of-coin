@@ -2,26 +2,26 @@ import { CellAlign, EmptyState, Money, MoneySize, Panel, Skeleton, Table, Td, Th
 import { usePreferences } from '@/lib/preferences';
 import { SignDisplay } from '@/lib/format';
 import { shareSummary } from '@/charts';
-import { useSummary } from '../hooks/useDashboardQueries';
+import { useCategorySpend } from '../hooks/useDashboardQueries';
 import { categoryShares, type CategoryShare } from '../lib/dashboardModel';
 import { PanelState } from '@/ui/PanelState';
 import styles from './Dashboard.module.css';
 
 /** Spend so far this calendar month split by category: a share tape and the table behind it. */
 export function CategoryPanel() {
-  const summary = useSummary();
+  const spend = useCategorySpend();
   return (
     <Panel title="Spend by category" actions={<span className={styles.meta}>This month</span>}>
       <PanelState
-        query={summary}
+        query={spend}
         skeleton={<Skeleton lines={8} height={12} />}
         empty={(s) =>
-          categoryShares(s.category_breakdown).slices.length === 0 ? (
+          categoryShares(s.categories).slices.length === 0 ? (
             <EmptyState compact title="No spending this month yet" />
           ) : null
         }
       >
-        {(s) => <Shares share={categoryShares(s.category_breakdown)} />}
+        {(s) => <Shares share={categoryShares(s.categories)} />}
       </PanelState>
     </Panel>
   );

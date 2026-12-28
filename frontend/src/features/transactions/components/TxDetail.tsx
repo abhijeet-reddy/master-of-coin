@@ -1,17 +1,28 @@
 import { ArrowDownLeft, ArrowUpRight, RotateCcw } from 'lucide-react';
 import type { CSSProperties, ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import type { Transaction } from '@/api/types';
+import type { Transaction, TransferInfo } from '@/api/types';
 import { DateStyle } from '@/lib/format';
 import { rateBetween } from '@/lib/fx';
 import { usePreferences } from '@/lib/preferences';
-import { Badge, Button, ControlSize, cx, Money, MoneySize, SignDisplay, Tone } from '@/ui';
+import { useAccountCurrencies } from '@/lib/useAccountCurrencies';
+import {
+  AccountMoney,
+  Badge,
+  Button,
+  ControlSize,
+  cx,
+  Money,
+  MoneySize,
+  SignDisplay,
+  Tone,
+} from '@/ui';
 import { useRestore } from '../hooks/useTxMutations';
 import {
   ledgerRow,
+  otherLeg,
   round2,
   splitPersonName,
-  transferDelta,
   userShare,
   type LedgerContext,
 } from '../lib/ledger';
@@ -45,7 +56,6 @@ export function TxDetail({ tx, ctx }: { tx: Transaction; ctx: LedgerContext }) {
         splits.map((s) => s.amount)
       )
     : 0;
-  const delta = tx.transfer_info ? transferDelta(tx.amount, tx.transfer_info.linked_amount) : null;
   const participants = tx.debt_metadata?.expense_participants ?? [];
 
   return (
@@ -132,15 +142,7 @@ export function TxDetail({ tx, ctx }: { tx: Transaction; ctx: LedgerContext }) {
                 {tx.transfer_info.linked_account_name}
               </Link>
             </dd>
-            {delta != null ? (
-              <>
-                <dt>Other leg</dt>
-                <dd>
-                  <Money amount={tx.transfer_info.linked_amount} sign={SignDisplay.Always} />
-                  <Badge tone={Tone.Warn}>{delta > 0 ? 'Less arrived' : 'More arrived'}</Badge>
-                </dd>
-              </>
-            ) : null}
+            <OtherLeg tx={tx} info={tx.transfer_info} />
           </>
         ) : null}
         {tx.debt_metadata ? (
@@ -241,6 +243,36 @@ export function TxDetail({ tx, ctx }: { tx: Transaction; ctx: LedgerContext }) {
         </p>
       </section>
     </article>
+  );
+}
+
+/** The amount on the transfer's other side, in that account's currency. */
+function OtherLeg({ tx, info }: { tx: Transaction; info: TransferInfo }) {
+  const currencies = useAccountCurrencies();
+  const own = currencies.currencyOf(tx.account_id);
+  const linked = currencies.currencyOf(info.linked_account_id);
+  // Which row to show depends on both currencies, so wait rather than show one and take it back.
+  if (currencies.pending && !(own && linked)) return null;
+  const leg = otherLeg(
+    { amount: tx.amount, currency: own },
+    { amount: info.linked_amount, currency: linked }
+  );
+  if (!leg) return null;
+  return (
+    <>
+      <dt>Other leg</dt>
+      <dd>
+        <AccountMoney
+          amount={info.linked_amount}
+          accountId={info.linked_account_id}
+          currencies={currencies}
+          sign={SignDisplay.Always}
+        />
+        {leg.delta !== null ? (
+          <Badge tone={Tone.Warn}>{leg.delta > 0 ? 'Less arrived' : 'More arrived'}</Badge>
+        ) : null}
+      </dd>
+    </>
   );
 }
 

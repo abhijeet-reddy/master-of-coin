@@ -5,10 +5,11 @@ import {
   type PortfolioSyncReport,
   type SyncItemResult,
 } from '@/api/types';
+import { useAccountCurrencies } from '@/lib/useAccountCurrencies';
 import {
+  AccountMoney,
   Badge,
   CellAlign,
-  Money,
   Panel,
   SignDisplay,
   Stat,
@@ -98,6 +99,7 @@ const PORTFOLIO_STATUS: Record<string, { label: string; tone: Tone }> = {
 
 /** Portfolio sync result: one row per investment account. */
 export function PortfolioReportPanel({ report }: { report: PortfolioSyncReport }) {
+  const currencies = useAccountCurrencies();
   return (
     <Panel title="Portfolio result" flush>
       <StatGroup label="Portfolio summary">
@@ -121,6 +123,7 @@ export function PortfolioReportPanel({ report }: { report: PortfolioSyncReport }
           <tbody>
             {report.synced_accounts.map((a) => {
               const st = PORTFOLIO_STATUS[a.status] ?? { label: a.status, tone: Tone.Neutral };
+              const figure = { accountId: a.account_id, currencies };
               return (
                 <Tr key={a.account_id}>
                   <Td>
@@ -128,13 +131,17 @@ export function PortfolioReportPanel({ report }: { report: PortfolioSyncReport }
                     {a.error ? <div className={styles.summaryErr}>{a.error}</div> : null}
                   </Td>
                   <Td align={CellAlign.End}>
-                    <Money amount={a.previous_balance} />
+                    <AccountMoney {...figure} amount={a.previous_balance} />
                   </Td>
                   <Td align={CellAlign.End}>
-                    <Money amount={a.new_value} />
+                    <AccountMoney {...figure} amount={a.new_value} />
                   </Td>
                   <Td align={CellAlign.End}>
-                    <Money amount={a.adjustment_amount} sign={SignDisplay.Always} />
+                    <AccountMoney
+                      {...figure}
+                      amount={a.adjustment_amount}
+                      sign={SignDisplay.Always}
+                    />
                   </Td>
                   <Td>
                     <Badge tone={st.tone}>{st.label}</Badge>

@@ -9,6 +9,7 @@ import {
   editSelected,
   importSummary,
   rowProblem,
+  submittedRowName,
 } from '@/features/transactions/lib/importModel';
 
 const row = (
@@ -167,6 +168,24 @@ describe('buildBulkRequest', () => {
     expect(() => buildBulkRequest('acc', rows, {}, new Set(['a', 'b']), partial)).toThrow(
       /"Row b" lost its bank link/
     );
+  });
+});
+
+describe('submittedRowName (#189)', () => {
+  it('points at the review row the request sent at that index', () => {
+    const edits = { d: { title: ' Rent ', amount: '-900' } };
+    const picked = new Set(['d', 'b']);
+    const sent = buildBulkRequest('acc', rows, edits, picked).transactions.map((t) => t.title);
+    expect(sent).toEqual(['Row b', 'Rent']);
+    const view = applyEdits(rows, edits);
+    expect(sent.map((_, i) => submittedRowName(view, picked, i))).toEqual([
+      'Row 2, Row b',
+      'Row 4, Rent',
+    ]);
+  });
+
+  it('does not name a row for an index that was never sent', () => {
+    expect(submittedRowName(rows, new Set(['a']), 1)).toBe('A row');
   });
 });
 

@@ -155,6 +155,23 @@ export function rowProblem(r: ParsedTransaction): string | null {
   return null;
 }
 
+/** The rows the request creates, in the order it sends them. */
+const submittedRows = (rows: readonly ParsedTransaction[], selected: ReadonlySet<string>) =>
+  rows.filter((r) => selected.has(r.temp_id));
+
+/**
+ * Names a row the server answered about. `index` counts the submitted rows only, so it is not
+ * the row's place in the review once a row was left out (#189).
+ */
+export function submittedRowName(
+  rows: readonly ParsedTransaction[],
+  selected: ReadonlySet<string>,
+  index: number
+): string {
+  const row = submittedRows(rows, selected)[index];
+  return row ? `Row ${rows.indexOf(row) + 1}, ${row.title.trim()}` : 'A row';
+}
+
 /**
  * The bulk-create request for the selected rows, in their original order.
  * `bank_sync_metadata.external_transaction_ids` must stay parallel to
@@ -179,7 +196,7 @@ export function buildBulkRequest(
       if (ext) externalByTemp.set(r.temp_id, ext);
     });
   }
-  const chosen = applyEdits(original, edits).filter((r) => selected.has(r.temp_id));
+  const chosen = submittedRows(applyEdits(original, edits), selected);
   const request: BulkCreateRequest = {
     account_id: accountId,
     transactions: chosen.map((r) => ({

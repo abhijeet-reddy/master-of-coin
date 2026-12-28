@@ -31,6 +31,7 @@ import {
   linkedRows,
   MatchAction,
   rowProblem,
+  submittedRowName,
 } from '../../lib/importModel';
 import { accountOptions, categoryOptions, spendingAccounts } from '../../lib/options';
 import { AlertKind } from '../alertKind';
@@ -503,7 +504,7 @@ function DoneStep({ imp }: { imp: ImportApi }) {
         <ul className={styles.hint}>
           {r.errors.map((e) => (
             <li key={e.index}>
-              Row {e.index + 1}: {e.error}
+              {submittedRowName(imp.rows, imp.state.selected, e.index)}: {e.error}
             </li>
           ))}
         </ul>

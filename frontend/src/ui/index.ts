@@ -19,6 +19,7 @@ export { Table, Th, Td, Tr } from './Table';
 export { Badge, Chip, type BadgeProps, type ChipProps } from './Badge';
 export { Meter, type MeterProps } from './Meter';
 export { meterTone } from './meterTone';
+export { AccountMoney, type AccountMoneyProps } from './AccountMoney';
 export { Money, type MoneyProps } from './Money';
 export { Stat, StatGroup, type StatProps } from './Stat';
 export { Skeleton } from './Skeleton';

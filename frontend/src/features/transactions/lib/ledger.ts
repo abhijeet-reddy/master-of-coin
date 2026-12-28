@@ -186,6 +186,23 @@ export function transferDelta(own: string, linked: string): number | null {
   return Math.abs(d) >= 0.005 ? d : null;
 }
 
+interface TransferLeg {
+  amount: string;
+  /** Undefined when the leg's account is not known. */
+  currency: string | undefined;
+}
+
+/**
+ * Whether a transfer's other leg says anything the transaction itself does not. Null when both
+ * legs are the same money. `delta` compares the amounts, so it is only set when the legs share a
+ * currency: two currencies always differ, and that is not money lost or gained.
+ */
+export function otherLeg(own: TransferLeg, linked: TransferLeg): { delta: number | null } | null {
+  if (!own.currency || own.currency !== linked.currency) return { delta: null };
+  const delta = transferDelta(own.amount, linked.amount);
+  return delta === null ? null : { delta };
+}
+
 export interface AccountFlows {
   in: number;
   /** Negative (or zero). */

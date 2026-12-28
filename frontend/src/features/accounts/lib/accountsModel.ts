@@ -40,6 +40,42 @@ export function convertBalance(
   return { value: one === null ? null : num(a.balance) * one, rate: one };
 }
 
+export const ACCOUNT_SORTS = ['balance', 'created', 'name'] as const;
+export type AccountSort = (typeof ACCOUNT_SORTS)[number];
+
+/**
+ * `balance`: largest first, compared in the base currency so mixed currencies
+ * rank by what they are worth. For liability types "largest" is the most owed.
+ * Accounts without a rate cannot be ranked and go last.
+ * `created`: newest first. Ties fall back to the name.
+ */
+export function sortAccounts(
+  list: readonly Account[],
+  by: AccountSort,
+  base: string,
+  rates: RateTable | null
+): Account[] {
+  const byName = (a: Account, b: Account) => a.name.localeCompare(b.name);
+  if (by === 'name') return [...list].sort(byName);
+  if (by === 'created')
+    return [...list].sort(
+      (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || byName(a, b)
+    );
+  const size = (a: Account) => {
+    const v = convertBalance(a, base, rates).value;
+    if (v === null) return null;
+    return typeMeta(a.account_type).liability ? -v : v;
+  };
+  return list
+    .map((account) => ({ account, size: size(account) }))
+    .sort((a, b) => {
+      if (a.size === null || b.size === null)
+        return Number(a.size === null) - Number(b.size === null) || byName(a.account, b.account);
+      return b.size - a.size || byName(a.account, b.account);
+    })
+    .map((x) => x.account);
+}
+
 export interface AccountGroup {
   type: string;
   label: string;
@@ -71,16 +107,17 @@ const rank = (t: string) => {
 
 /**
  * Active accounts grouped by type (assets first, then liabilities, in a fixed
- * order); archived ones apart. Totals include archived accounts, because the
+ * order), sorted inside each group; archived ones apart. Totals include archived accounts, because the
  * server still counts them in net worth.
  */
 export function accountsOverview(
   accounts: readonly Account[],
   base: string,
-  rates: RateTable | null
+  rates: RateTable | null,
+  sort: AccountSort = 'balance'
 ): AccountsOverview {
   const active = accounts.filter((a) => !isArchived(a));
-  const archived = accounts.filter(isArchived).sort((a, b) => a.name.localeCompare(b.name));
+  const archived = sortAccounts(accounts.filter(isArchived), sort, base, rates);
   const byType = new Map<string, Account[]>();
   for (const a of active) byType.set(a.account_type, [...(byType.get(a.account_type) ?? []), a]);
 
@@ -106,7 +143,7 @@ export function accountsOverview(
         label: meta.label,
         tag: meta.tag,
         liability: meta.liability,
-        accounts: [...list].sort((a, b) => a.name.localeCompare(b.name)),
+        accounts: sortAccounts(list, sort, base, rates),
         total,
         missing: miss,
       };

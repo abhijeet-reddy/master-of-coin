@@ -101,6 +101,7 @@ pub struct AccountResponse {
     /// Derived: `archived_at IS NULL`.
     pub is_active: bool,
     pub archived_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
     pub notes: Option<String>,
 }
 

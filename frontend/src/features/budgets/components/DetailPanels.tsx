@@ -26,7 +26,12 @@ import {
   Tr,
 } from '@/ui';
 import { useBudgetDialogs } from '../hooks/budgetDialogs';
-import { useAccounts, useBudgetRanges, usePeriodSpend } from '../hooks/useBudgetQueries';
+import {
+  useAccounts,
+  useBudgetRanges,
+  useCountedScope,
+  usePeriodSpend,
+} from '../hooks/useBudgetQueries';
 import {
   currentRange,
   PERIOD_LABEL,
@@ -35,14 +40,22 @@ import {
   spendOf,
   type BudgetStats,
 } from '../lib/budgetsModel';
+import { scopeOf } from '../lib/budgetScope';
 import styles from './Budgets.module.css';
 
 const windowOf = (s: BudgetStats) =>
   s.active && s.start && s.end ? { start: s.start, end: s.end } : null;
 
+const deletedText = (budget: Budget) =>
+  scopeOf(budget.filters).categoryIds.length > 1
+    ? 'Its categories were deleted, so nothing is counted.'
+    : 'Its category was deleted, so nothing is counted.';
+
 /** Cumulative spend in the current period against the straight line to the limit. */
 export function PacePanel({ s }: { s: BudgetStats }) {
   const { fmt } = usePreferences();
+  const dialogs = useBudgetDialogs();
+  const { categoryDeleted } = useCountedScope(s.budget.filters);
   const txs = usePeriodSpend(windowOf(s), s.budget.filters);
   const series = useMemo(
     () =>
@@ -56,6 +69,21 @@ export function PacePanel({ s }: { s: BudgetStats }) {
     [series.days, fmt]
   );
   const title = 'Pace this period';
+  if (categoryDeleted)
+    return (
+      <Panel title={title}>
+        <EmptyState
+          compact
+          title="Nothing to count"
+          description={`${deletedText(s.budget)} Edit the budget to pick another category.`}
+          action={
+            <Button icon={<Pencil aria-hidden />} onClick={() => dialogs.openEdit(s.budget)}>
+              Edit budget
+            </Button>
+          }
+        />
+      </Panel>
+    );
   if (!s.active)
     return (
       <Panel title={title}>
@@ -238,6 +266,7 @@ export function RangeHistoryPanel({ budget }: { budget: Budget }) {
 /** The latest few transactions counting toward the budget, for the list page's side panel. */
 export function CountingList({ s }: { s: BudgetStats }) {
   const { fmt } = usePreferences();
+  const { categoryDeleted } = useCountedScope(s.budget.filters);
   const txs = usePeriodSpend(windowOf(s), s.budget.filters);
   const accounts = useAccounts();
   const cur = useMemo(
@@ -245,6 +274,7 @@ export function CountingList({ s }: { s: BudgetStats }) {
     [accounts.data]
   );
   if (!s.active) return null;
+  if (categoryDeleted) return <p className={styles.micro}>{deletedText(s.budget)}</p>;
   if (txs.error) return <ErrorState compact error={txs.error} onRetry={() => void txs.refetch()} />;
   if (!txs.data)
     return (

@@ -4,7 +4,7 @@ import type { Transaction } from '@/api/types';
 import { Button, ButtonVariant, Dialog } from '@/ui';
 import {
   buildConvertRequest,
-  createsCounterpart,
+  counterpartReady,
   emptyCounterpart,
   type CounterpartDraft,
 } from '../../forms/transferForm';
@@ -28,7 +28,6 @@ export function ConvertDialog({ open, onOpenChange, tx }: Props) {
   const [draft, setDraft] = useState<CounterpartDraft>(emptyCounterpart);
   const [error, setError] = useState<string | null>(null);
   const linking = !draft.createNew && !!draft.candidateId;
-  const canSubmit = !!draft.accountId && (linking || createsCounterpart(draft));
 
   const submit = async () => {
     setError(null);
@@ -58,7 +57,7 @@ export function ConvertDialog({ open, onOpenChange, tx }: Props) {
           <Button
             variant={ButtonVariant.Primary}
             onClick={() => void submit()}
-            disabled={!canSubmit}
+            disabled={!counterpartReady(draft)}
             loading={convert.isPending}
           >
             {linking ? 'Link transactions' : 'Convert'}

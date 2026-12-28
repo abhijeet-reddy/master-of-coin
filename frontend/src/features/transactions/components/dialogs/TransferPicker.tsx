@@ -67,7 +67,6 @@ export function TransferPicker({ imp, row, n }: Props) {
         value={draft}
         onChange={onChange}
         taken={taken}
-        amountRequired
       />
     </div>
   );

@@ -6,4 +6,4 @@
 - [x] `sortAccounts` and its unit tests (mixed currencies, liabilities, missing rate, ties)
 - [x] `SortBar` and the `?sort=` URL param
 - [x] E2E test for the default and for each option
-- [ ] Owner confirms the mixed-currency rule
+- [x] Owner confirms the mixed-currency rule

@@ -27,6 +27,10 @@ type Known = ReadonlyArray<{ id: string }> | undefined;
 export const missingIds = (ids: string[], known: Known) =>
   known ? ids.filter((id) => !known.some((k) => k.id === id)) : [];
 
+/** True when ids were picked and none of them exists any more. */
+export const allDeleted = (ids: string[], known: Known) =>
+  ids.length > 0 && missingIds(ids, known).length === ids.length;
+
 /** Drops ids that no longer exist, unless that leaves none: no ids would mean everything. */
 export function dropDeleted(ids: string[], known: Known): string[] {
   const gone = missingIds(ids, known);

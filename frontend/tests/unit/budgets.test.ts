@@ -8,7 +8,7 @@ import {
   buildRangeFromBudget,
   rangeChanged,
 } from '@/features/budgets/forms/budgetForm';
-import { dropDeleted, scopeOf } from '@/features/budgets/lib/budgetScope';
+import { allDeleted, dropDeleted, scopeOf } from '@/features/budgets/lib/budgetScope';
 import { buildRangeRequest, rangeSchema } from '@/features/budgets/forms/rangeForm';
 import {
   budgetStats,
@@ -355,6 +355,16 @@ describe('budget scope', () => {
     expect(dropDeleted(['gone'], known)).toEqual(['gone']);
     expect(dropDeleted(['gone', 'gone2'], known)).toEqual(['gone', 'gone2']);
     expect(dropDeleted(['c1', 'gone'], undefined)).toEqual(['c1', 'gone']);
+  });
+
+  it('tells when every picked id is gone', () => {
+    const known = [{ id: 'c1' }];
+    expect(allDeleted(['gone'], known)).toBe(true);
+    expect(allDeleted(['gone', 'gone2'], known)).toBe(true);
+    expect(allDeleted(['c1', 'gone'], known)).toBe(false);
+    // No ids means everything, and an unloaded list says nothing yet.
+    expect(allDeleted([], known)).toBe(false);
+    expect(allDeleted(['gone'], undefined)).toBe(false);
   });
 });
 

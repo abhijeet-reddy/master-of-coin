@@ -31,6 +31,7 @@ function serve(read: (call: number) => Transaction[]) {
     url: string,
     config?: { params: QueryParams }
   ) => {
+    if (url === '/categories') return { data: [{ id: 'c1', name: 'Groceries' }], headers: {} };
     if (url !== '/transactions') return { data: [{ id: 'acc', currency: 'EUR' }], headers: {} };
     const params = config!.params;
     const limit = Number(params.limit);

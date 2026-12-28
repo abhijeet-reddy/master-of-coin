@@ -4,6 +4,7 @@ import {
   expectNoConsoleErrors,
 } from "../../helpers/assertions";
 import { createAccount, removeAccount, uniqueName } from "../../helpers/accounts";
+import { createCategory, removeCategory } from "../../helpers/categories";
 import { createTx, ledger } from "../../helpers/transactions";
 import {
   addRange,
@@ -13,6 +14,7 @@ import {
   monthStartUtc,
   openBudget,
   openBudgets,
+  pick,
   removeBudget,
 } from "../../helpers/budgets";
 
@@ -54,6 +56,43 @@ test.describe("Budget detail", () => {
     expectNoConsoleErrors(errors);
 
     await removeBudget(page, b.id);
+    await removeAccount(page, acc.id);
+  });
+
+  test("says when its only category was deleted and offers to edit", async ({
+    authenticatedPage: page,
+  }) => {
+    const errors = collectConsoleErrors(page);
+    const gone = await createCategory(page, uniqueName("E2E Gone Cat"));
+    const kept = await createCategory(page, uniqueName("E2E Kept Cat"));
+    const acc = await createAccount(page, uniqueName("E2E Gone Acc"), { type: "CASH" });
+    const title = uniqueName("E2E Kept Spend");
+    await createTx(page, title, -7.5, { account_id: acc.id, category_id: kept.id });
+    const name = uniqueName("E2E Gone");
+    const b = await createBudget(page, name, { categoryId: gone.id });
+    await removeCategory(page, gone.id);
+
+    await openBudget(page, b.id, name);
+    const pace = region(page, "Pace this period");
+    await expect(pace).toContainText("Its category was deleted, so nothing is counted.");
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await expect(region(page, "Transactions this period")).toHaveCount(0);
+
+    await pace.getByRole("button", { name: "Edit budget" }).click();
+    const dialog = page.getByRole("dialog", { name: "Edit budget" });
+    await pick(page, "Categories", kept.name);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("option")).toHaveCount(0);
+    await dialog.getByRole("button", { name: "Save changes" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(pace).not.toContainText("deleted");
+    await expect(
+      region(page, "Transactions this period").getByRole("button", { name: title, exact: true }),
+    ).toBeVisible();
+    expectNoConsoleErrors(errors);
+
+    await removeBudget(page, b.id);
+    await removeCategory(page, kept.id);
     await removeAccount(page, acc.id);
   });
 

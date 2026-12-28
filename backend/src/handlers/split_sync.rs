@@ -3,16 +3,60 @@ use crate::{
     auth::context::AuthContext,
     errors::ApiError,
     models::split_sync_record::{
-        ResolveMismatchRequest, SplitSyncStatusResponse, SyncExternalExpenseRequest,
+        ResolveMismatchRequest, SplitSyncRecord, SplitSyncStatusResponse,
+        SyncExternalExpenseRequest,
     },
     repositories,
     repositories::split_sync_record::SplitSyncRecordRepository,
+    services::split_provider,
 };
 use axum::{
     Json,
     extract::{Extension, Path, State},
 };
+use std::collections::HashMap;
 use uuid::Uuid;
+
+/// Describe sync records to the client, each with its own provider's type and link (#178).
+async fn status_responses(
+    state: &AppState,
+    records: Vec<SplitSyncRecord>,
+) -> Result<Vec<SplitSyncStatusResponse>, ApiError> {
+    let provider_ids = records.iter().map(|r| r.split_provider_id).collect();
+    let providers: HashMap<Uuid, _> =
+        repositories::split_provider::find_by_ids(&state.db, provider_ids)
+            .await?
+            .into_iter()
+            .map(|provider| (provider.id, provider))
+            .collect();
+
+    records
+        .into_iter()
+        .map(|record| {
+            // The foreign key makes this unreachable, short of a disconnect racing the read.
+            let provider = providers
+                .get(&record.split_provider_id)
+                .ok_or_else(|| ApiError::NotFound("Split provider not found".to_string()))?;
+            let external_url = record
+                .external_expense_id
+                .as_deref()
+                .and_then(|id| split_provider::expense_url(provider, id));
+
+            Ok(SplitSyncStatusResponse {
+                id: record.id,
+                transaction_split_id: record.transaction_split_id,
+                split_provider_id: record.split_provider_id,
+                provider_type: provider.provider_type,
+                sync_status: record.status(),
+                external_expense_id: record.external_expense_id,
+                last_sync_at: record.last_sync_at,
+                last_error: record.last_error,
+                retry_count: record.retry_count,
+                external_url,
+            })
+        })
+        .collect()
+}
 
 /// Get sync status for a transaction split
 /// GET /splits/:id/sync-status
@@ -25,31 +69,7 @@ pub async fn get_sync_status(
 
     let records = SplitSyncRecordRepository::find_by_split_id(&state.db, split_id)?;
 
-    let responses: Vec<SplitSyncStatusResponse> = records
-        .into_iter()
-        .map(|record| {
-            let status = record.status();
-            let external_url = record
-                .external_expense_id
-                .as_ref()
-                .map(|id| format!("https://www.splitwise.com/expenses/{}", id));
-
-            SplitSyncStatusResponse {
-                id: record.id,
-                transaction_split_id: record.transaction_split_id,
-                split_provider_id: record.split_provider_id,
-                provider_type: crate::types::SplitProviderType::default(),
-                external_expense_id: record.external_expense_id,
-                sync_status: status,
-                last_sync_at: record.last_sync_at,
-                last_error: record.last_error,
-                retry_count: record.retry_count,
-                external_url,
-            }
-        })
-        .collect();
-
-    Ok(Json(responses))
+    Ok(Json(status_responses(&state, records).await?))
 }
 
 /// Retry a failed sync for a transaction split
@@ -68,24 +88,10 @@ pub async fn retry_sync(
 
     let record = sync_service.retry_failed_sync(sync_record_id).await?;
 
-    let status = record.status();
-    let external_url = record
-        .external_expense_id
-        .as_ref()
-        .map(|id| format!("https://www.splitwise.com/expenses/{}", id));
-
-    let response = SplitSyncStatusResponse {
-        id: record.id,
-        transaction_split_id: record.transaction_split_id,
-        split_provider_id: record.split_provider_id,
-        provider_type: crate::types::SplitProviderType::default(),
-        external_expense_id: record.external_expense_id,
-        sync_status: status,
-        last_sync_at: record.last_sync_at,
-        last_error: record.last_error,
-        retry_count: record.retry_count,
-        external_url,
-    };
+    let response = status_responses(&state, vec![record])
+        .await?
+        .pop()
+        .ok_or(ApiError::Internal)?;
 
     Ok(Json(response))
 }

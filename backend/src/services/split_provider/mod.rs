@@ -19,8 +19,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::Value;
 
+use crate::models::SplitProvider as SplitProviderModel;
 use crate::services::http_clients::ProviderClients;
 use crate::types::SplitProviderType;
+use crate::utils::encryption;
 
 /// Build the canonical registry of **all** split-provider implementations.
 ///
@@ -44,6 +46,30 @@ pub fn all_providers(
     providers.insert(splitpro.provider_type(), splitpro);
 
     providers
+}
+
+/// Web link to an expense on the provider it was synced to, or `None` when it can't be
+/// built. SplitPro is self-hosted, so its address lives in the stored credentials.
+pub fn expense_url(provider: &SplitProviderModel, external_expense_id: &str) -> Option<String> {
+    match provider.provider_type {
+        SplitProviderType::Splitwise => Some(format!(
+            "https://www.splitwise.com/expenses/{}",
+            external_expense_id
+        )),
+        SplitProviderType::SplitPro => {
+            let encrypted = provider.credentials.get("encrypted")?.as_str()?;
+            let credentials = encryption::decrypt_credentials(encrypted)
+                .inspect_err(|e| {
+                    tracing::warn!("No expense link for provider {}: {}", provider.id, e);
+                })
+                .ok()?;
+            let base_url = SplitProProvider::get_base_url(&credentials).ok()?;
+            Some(SplitProProvider::expense_url(
+                &base_url,
+                external_expense_id,
+            ))
+        }
+    }
 }
 
 /// Trait for split provider implementations (Splitwise, SplitPro, etc.)

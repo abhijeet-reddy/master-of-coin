@@ -29,7 +29,7 @@ impl SplitProProvider {
     }
 
     /// Extract base URL from credentials
-    fn get_base_url(credentials: &Value) -> Result<String, SplitProviderError> {
+    pub(super) fn get_base_url(credentials: &Value) -> Result<String, SplitProviderError> {
         credentials
             .get("base_url")
             .and_then(|v| v.as_str())
@@ -64,6 +64,11 @@ impl SplitProProvider {
                     "Missing splitpro_user_id in credentials".to_string(),
                 )
             })
+    }
+
+    /// Build the web link to an expense
+    pub(super) fn expense_url(base_url: &str, expense_id: &str) -> String {
+        format!("{}/expenses/{}", base_url, expense_id)
     }
 
     /// Build a tRPC endpoint URL
@@ -519,7 +524,7 @@ impl SplitProvider for SplitProProvider {
 
         Ok(ExternalExpenseResult {
             external_expense_id: expense_id.clone(),
-            external_url: Some(format!("{}/expenses/{}", base_url, expense_id)),
+            external_url: Some(Self::expense_url(&base_url, &expense_id)),
         })
     }
 
@@ -630,7 +635,7 @@ impl SplitProvider for SplitProProvider {
 
         Ok(ExternalExpenseResult {
             external_expense_id: external_expense_id.to_string(),
-            external_url: Some(format!("{}/expenses/{}", base_url, external_expense_id)),
+            external_url: Some(Self::expense_url(&base_url, external_expense_id)),
         })
     }
 

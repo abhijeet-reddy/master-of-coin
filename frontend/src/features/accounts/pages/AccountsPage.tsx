@@ -16,6 +16,7 @@ import { AccountDialogsProvider } from '../components/AccountDialogsProvider';
 import { AccountGroupSection, ArchivedGroup, type CardContext } from '../components/AccountGroups';
 import { ExposurePanel, TotalPanel } from '../components/OverviewPanels';
 import { ReconnectBanner } from '../components/ReconnectBanner';
+import { SortBar } from '../components/SortBar';
 import { useAccountDialogs } from '../hooks/accountDialogs';
 import {
   useAllAccounts,
@@ -87,7 +88,7 @@ function AccountsView() {
         }
       >
         {([list, banks, investments]) => {
-          const o = accountsOverview(list, fx.base, fx.table);
+          const o = accountsOverview(list, fx.base, fx.table, params.sort);
           const ctx: CardContext = { base: fx.base, rates: fx.table, banks, investments };
           return (
             <>
@@ -99,6 +100,11 @@ function AccountsView() {
                   <ExposurePanel o={o} base={fx.base} />
                 </GridCell>
               </PanelGrid>
+              <SortBar
+                sort={params.sort}
+                onSort={(sort) => setParams({ sort })}
+                convertedTo={o.currencies.length > 1 ? fx.base : null}
+              />
               {o.groups.map((g) => (
                 <AccountGroupSection key={g.type} group={g} ctx={ctx} />
               ))}

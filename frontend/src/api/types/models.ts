@@ -24,6 +24,7 @@ export interface Account {
   is_active: boolean;
   /** Set when archived: hidden from pickers, still counted in net worth. */
   archived_at?: string | null;
+  created_at: string;
   notes?: string;
 }
 

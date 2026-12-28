@@ -133,6 +133,41 @@ test.describe("Accounts page", () => {
     await removeAccount(page, acc.id);
   });
 
+  test("sorts by balance by default, then by newest and by name", async ({
+    authenticatedPage: page,
+  }) => {
+    const tag = uniqueName("Sort");
+    const made = [
+      await createAccount(page, `B ${tag}`, { type: "GIFT_CARD", balance: 10 }),
+      await createAccount(page, `A ${tag}`, { type: "GIFT_CARD", balance: 30 }),
+      await createAccount(page, `C ${tag}`, { type: "GIFT_CARD", balance: 20 }),
+    ];
+    const names = page
+      .getByRole("article")
+      .getByRole("heading", { level: 3 })
+      .filter({ hasText: tag });
+    const sortBy = async (option: string) => {
+      await page.getByRole("combobox", { name: "Sort" }).click();
+      await page.getByRole("option", { name: option, exact: true }).click();
+    };
+
+    await openAccounts(page);
+    await expect(names).toHaveText([`A ${tag}`, `C ${tag}`, `B ${tag}`]);
+    await sortBy("Newest first");
+    await expect(page).toHaveURL(/sort=created/);
+    await expect(names).toHaveText([`C ${tag}`, `A ${tag}`, `B ${tag}`]);
+    await sortBy("Name");
+    await expect(names).toHaveText([`A ${tag}`, `B ${tag}`, `C ${tag}`]);
+
+    // The choice lives in the URL, so a reload keeps it.
+    await page.reload();
+    await expect(names).toHaveText([`A ${tag}`, `B ${tag}`, `C ${tag}`]);
+    await sortBy("Largest balance");
+    await expect(page).not.toHaveURL(/sort=/);
+
+    for (const acc of made) await removeAccount(page, acc.id);
+  });
+
   test("deletes an account with no transactions", async ({
     authenticatedPage: page,
   }) => {

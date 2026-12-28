@@ -358,6 +358,7 @@ pub fn to_response(account: Account, balance: &BigDecimal) -> Result<AccountResp
     Ok(AccountResponse {
         is_active: account.is_active(),
         archived_at: account.archived_at,
+        created_at: account.created_at,
         id: account.id,
         user_id: account.user_id,
         name: account.name,

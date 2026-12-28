@@ -96,6 +96,23 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* ---------- sort ---------- */
+.sortBar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: flex-end;
+  gap: 10px;
+}
+.sortBar .note {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0;
+}
+.sort {
+  width: 200px;
+}
+
 /* ---------- groups ---------- */
 .group {
   display: grid;

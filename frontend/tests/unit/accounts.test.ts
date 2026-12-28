@@ -20,11 +20,14 @@ import {
   exposure,
   portfolioDrift,
   providerState,
+  sortAccounts,
   ProviderKind,
   ReconnectReason,
   SyncAction,
 } from '@/features/accounts/lib/accountsModel';
 import { bankReturnPath, BankReturn, readBankReturn } from '@/features/accounts/lib/bankConnect';
+import { listSchema } from '@/features/accounts/lib/listParams';
+import { parseSearch } from '@/lib/urlState';
 import { accountFlows } from '@/features/transactions/lib/ledger';
 
 const acct = (
@@ -39,6 +42,7 @@ const acct = (
   currency: 'EUR' as Account['currency'],
   balance,
   is_active: true,
+  created_at: '2026-01-01T00:00:00Z',
   ...extra,
 });
 const rates = { base: 'EUR', rates: { GBP: 0.85, USD: 1.1 } };
@@ -67,14 +71,16 @@ describe('accountsOverview', () => {
     acct('old', AccountType.SAVINGS, 10, { archived_at: '2026-01-01T00:00:00Z' }),
   ];
 
-  it('groups active accounts, assets before liabilities, names sorted', () => {
+  it('groups active accounts, assets before liabilities, largest balance first', () => {
     const o = accountsOverview(list, 'EUR', rates);
     expect(o.groups.map((g) => g.type)).toEqual([
       AccountType.CHECKING,
       AccountType.SAVINGS,
       AccountType.CREDIT_CARD,
     ]);
-    expect(o.groups[0].accounts.map((a) => a.id)).toEqual(['a', 'b']);
+    expect(o.groups[0].accounts.map((a) => a.id)).toEqual(['b', 'a']);
+    const named = accountsOverview(list, 'EUR', rates, 'name');
+    expect(named.groups[0].accounts.map((a) => a.id)).toEqual(['a', 'b']);
     expect(o.groups[1].total).toBeCloseTo(100);
     expect(o.archived.map((a) => a.id)).toEqual(['old']);
   });
@@ -111,6 +117,62 @@ describe('accountsOverview', () => {
       rate: null,
     });
     expect(convertBalance(uk, 'EUR', null).value).toBeNull();
+  });
+});
+
+describe('sortAccounts (#93)', () => {
+  const cur = (c: string) => ({ currency: c as Account['currency'] });
+  const ids = (list: Account[]) => list.map((a) => a.id);
+
+  it('ranks mixed currencies by converted balance, not by the raw number', () => {
+    const withInr = { base: 'EUR', rates: { GBP: 0.85, INR: 100 } };
+    const list = [
+      acct('inr', AccountType.SAVINGS, 9000, cur('INR')), // 90 EUR
+      acct('eur', AccountType.SAVINGS, 95),
+      acct('gbp', AccountType.SAVINGS, 85, cur('GBP')), // 100 EUR
+      acct('overdrawn', AccountType.SAVINGS, -500),
+    ];
+    expect(ids(sortAccounts(list, 'balance', 'EUR', withInr))).toEqual([
+      'gbp',
+      'eur',
+      'inr',
+      'overdrawn',
+    ]);
+  });
+
+  it('puts the most owed first for liabilities', () => {
+    const list = [
+      acct('in credit', AccountType.CREDIT_CARD, 20),
+      acct('small', AccountType.CREDIT_CARD, -10),
+      acct('big', AccountType.CREDIT_CARD, -900),
+    ];
+    expect(ids(sortAccounts(list, 'balance', 'EUR', rates))).toEqual(['big', 'small', 'in credit']);
+  });
+
+  it('puts accounts without a rate last, by name', () => {
+    const list = [
+      acct('z', AccountType.SAVINGS, 1e6, cur('INR')),
+      acct('y', AccountType.SAVINGS, 5e6, cur('INR')),
+      acct('minus', AccountType.SAVINGS, -5),
+      acct('plus', AccountType.SAVINGS, 5),
+    ];
+    expect(ids(sortAccounts(list, 'balance', 'EUR', rates))).toEqual(['plus', 'minus', 'y', 'z']);
+  });
+
+  it('sorts by creation date newest first, and by name on ties', () => {
+    const at = (created_at: string) => ({ created_at });
+    const list = [
+      acct('old', AccountType.SAVINGS, 1, at('2025-01-01T00:00:00Z')),
+      acct('b', AccountType.SAVINGS, 2, at('2026-05-01T00:00:00Z')),
+      acct('a', AccountType.SAVINGS, 3, at('2026-05-01T00:00:00Z')),
+    ];
+    expect(ids(sortAccounts(list, 'created', 'EUR', rates))).toEqual(['a', 'b', 'old']);
+  });
+
+  it('defaults to balance in the URL, also for an unknown value', () => {
+    expect(parseSearch(listSchema, new URLSearchParams()).sort).toBe('balance');
+    expect(parseSearch(listSchema, new URLSearchParams('sort=size')).sort).toBe('balance');
+    expect(parseSearch(listSchema, new URLSearchParams('sort=created')).sort).toBe('created');
   });
 });
 

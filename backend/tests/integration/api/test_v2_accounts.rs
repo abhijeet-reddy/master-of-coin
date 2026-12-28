@@ -34,6 +34,10 @@ async fn test_archive_and_unarchive_account() {
     let id = str_of(&account, "id").to_string();
     assert_eq!(account["is_active"], json!(true));
     assert!(account["archived_at"].is_null());
+    assert!(
+        account["created_at"].is_string(),
+        "the accounts list sorts by creation date"
+    );
 
     let response = archive(&server, user.token(), &id).await;
     assert_status(&response, 200);

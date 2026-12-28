@@ -147,7 +147,8 @@ pub struct PersonResponse {
     pub debt_summary: Option<DebtSummaryResponse>,
     /// Number of transactions involving this person
     pub transaction_count: i64,
-    /// Optional split provider configuration
+    /// The person's split provider mapping. Only `GET /people` fills it in; absent there
+    /// means the person has no mapping.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub split_config: Option<PersonSplitConfigInfo>,
 }

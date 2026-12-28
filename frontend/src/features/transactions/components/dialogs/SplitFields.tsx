@@ -15,7 +15,12 @@ import {
 } from '@/ui';
 import type { TxFormValues } from '../../forms/transactionForm';
 import { usePeople } from '../../hooks/useTxQueries';
-import { groupOptions, useSplitGroups, wouldBlockSync } from '@/features/split-groups';
+import {
+  groupOptions,
+  unmappedMembers,
+  useSplitGroups,
+  useSplitProviders,
+} from '@/features/split-groups';
 // ⛔ `payerShare` is deliberately NOT imported any more. It has no production caller: the
 // dialog shows `mine`, derived from the rows. It survives in `lib/ledger.ts` as the oracle the
 // shared vector asserts against (`splitVector.test.ts`), the same arrangement as
@@ -23,6 +28,8 @@ import { groupOptions, useSplitGroups, wouldBlockSync } from '@/features/split-g
 // reason written down so nobody deletes it as dead or re-wires a component to it.
 import { equalGroupShares, equalSplits, round2 } from '../../lib/ledger';
 import { personOptions } from '../../lib/options';
+import { unlinkedPeople, unlinkedWarning } from '../../lib/splitLinks';
+import { AlertKind } from '../alertKind';
 import { FormAlert } from '../FormAlert';
 import styles from './Dialogs.module.css';
 
@@ -42,6 +49,7 @@ export function SplitFields({ currency }: { currency: string }) {
   const { fields, append, remove, replace } = useFieldArray({ control, name: 'splits' });
   const people = usePeople();
   const groups = useSplitGroups();
+  const providers = useSplitProviders();
   const [amount, splits, splitGroupId] = useWatch({
     control,
     name: ['amount', 'splits', 'split_group_id'],
@@ -54,6 +62,20 @@ export function SplitFields({ currency }: { currency: string }) {
   const options = personOptions(people.data);
   const groupChoices = groupOptions(groups.data);
   const pickedGroup = groups.data?.find((g) => g.id === splitGroupId);
+
+  // What the sync will refuse, said before the save (#147). It judges the ROWS, not the
+  // group's member list, because the rows are what the backend checks: removing an unlinked
+  // member's row clears the warning. With no provider connected nothing syncs at all.
+  const syncs = (providers.data?.length ?? 0) > 0;
+  const personIds = splits.map((s) => s.person_id);
+  const unlinked = syncs ? unlinkedPeople(personIds, people.data) : [];
+  // Linked, but not to the provider this group files under. People with no link at all are
+  // named by the warning above instead.
+  const onOtherProvider =
+    !!pickedGroup?.config &&
+    unmappedMembers(pickedGroup).some(
+      (m) => personIds.includes(m.person_id) && !unlinked.some((p) => p.id === m.person_id)
+    );
 
   // ⛔ EXPLICIT MODE, SET BY USER ACTIONS. NEVER INFERRED FROM A DIFF.
   //
@@ -222,7 +244,7 @@ export function SplitFields({ currency }: { currency: string }) {
           in it are members. Add people to the group, or pick a different one.
         </FormAlert>
       ) : null}
-      {pickedGroup && wouldBlockSync(pickedGroup) ? (
+      {onOtherProvider ? (
         <FormAlert>
           Some members of {pickedGroup.name} are not linked to the split provider, so syncing this
           transaction will be refused until they are.
@@ -303,6 +325,9 @@ export function SplitFields({ currency }: { currency: string }) {
           </div>
         </div>
       ))}
+      {unlinked.length > 0 ? (
+        <FormAlert kind={AlertKind.Warn}>{unlinkedWarning(unlinked)}</FormAlert>
+      ) : null}
       <div className={styles.sectionHead}>
         <Button
           size={ControlSize.Sm}

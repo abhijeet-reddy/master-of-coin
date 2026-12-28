@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bigdecimal::BigDecimal;
 use uuid::Uuid;
@@ -9,8 +9,8 @@ use crate::{
     errors::ApiError,
     models::{
         CreatePersonRequest, DebtSummaryResponse, NewPerson, NewPersonSplitConfig, PersonResponse,
-        PersonSplitConfigResponse, SetPersonSplitConfigRequest, TransactionSplit, UpdatePerson,
-        UpdatePersonRequest,
+        PersonSplitConfigInfo, PersonSplitConfigResponse, SetPersonSplitConfigRequest,
+        TransactionSplit, UpdatePerson, UpdatePersonRequest,
     },
     repositories, services,
 };
@@ -42,6 +42,7 @@ pub async fn list(
 
     // Batch-fetch all splits for all people (2 queries total, no N+1)
     let person_ids: Vec<Uuid> = people.iter().map(|p| p.id).collect();
+    let mut split_configs = split_configs_by_person(&state, person_ids.clone()).await?;
     let all_splits = repositories::person::list_splits_for_people(&state.db, person_ids).await?;
 
     // Group splits by person_id
@@ -66,11 +67,47 @@ pub async fn list(
             let (debt_summary, transaction_count) = calculate_debt_summary(&splits);
             response.debt_summary = Some(debt_summary);
             response.transaction_count = transaction_count;
+            response.split_config = split_configs.remove(&person_id);
             response
         })
         .collect();
 
     Ok(Json(responses))
+}
+
+/// Each person's split provider mapping, for the people who have one (2 queries, no N+1).
+///
+/// The split editor reads this to warn before a save about a person with no mapping,
+/// whose split row makes the sync refuse the whole transaction (#147).
+async fn split_configs_by_person(
+    state: &AppState,
+    person_ids: Vec<Uuid>,
+) -> Result<HashMap<Uuid, PersonSplitConfigInfo>, ApiError> {
+    let configs =
+        repositories::person_split_config::find_by_person_ids(&state.db, person_ids).await?;
+
+    let provider_ids: HashSet<Uuid> = configs.iter().map(|c| c.split_provider_id).collect();
+    let provider_types: HashMap<Uuid, _> =
+        repositories::split_provider::find_by_ids(&state.db, provider_ids.into_iter().collect())
+            .await?
+            .into_iter()
+            .map(|provider| (provider.id, provider.provider_type))
+            .collect();
+
+    Ok(configs
+        .into_iter()
+        .filter_map(|config| {
+            let provider_type = *provider_types.get(&config.split_provider_id)?;
+            Some((
+                config.person_id,
+                PersonSplitConfigInfo {
+                    split_provider_id: config.split_provider_id,
+                    provider_type,
+                    external_user_id: config.external_user_id,
+                },
+            ))
+        })
+        .collect())
 }
 
 /// Create a new person

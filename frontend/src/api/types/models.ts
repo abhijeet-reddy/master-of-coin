@@ -1,6 +1,7 @@
 // Domain model types
 
 import type { CurrencyCode } from './currency';
+import type { SplitProviderType } from './splitIntegration';
 
 // Account types
 export enum AccountType {
@@ -47,6 +48,18 @@ export interface Person {
   notes?: string | null;
   debt_summary?: DebtSummary;
   transaction_count: number;
+  /**
+   * The person's split provider mapping. Only the list (GET /people) sends it; there,
+   * absent means the person is not linked and a split naming them will not sync.
+   */
+  split_config?: PersonSplitConfigInfo;
+}
+
+/** A person's split provider mapping, inlined into GET /people. */
+export interface PersonSplitConfigInfo {
+  split_provider_id: string;
+  provider_type: SplitProviderType;
+  external_user_id: string;
 }
 
 export interface DebtSummary {

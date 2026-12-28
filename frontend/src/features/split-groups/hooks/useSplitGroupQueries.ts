@@ -41,9 +41,10 @@ export const useSplitGroup = (id: string) =>
 
 export const usePeople = () => useQuery({ queryKey: keys.people.all, queryFn: getPeople });
 
+/** Connected providers. Shares its key with Settings, so connecting one refreshes this. */
 export const useSplitProviders = () =>
   useQuery({
-    queryKey: ['split-providers'],
+    queryKey: [...keys.integrations, 'providers'],
     queryFn: listProviders,
     staleTime: 5 * MINUTE,
   });

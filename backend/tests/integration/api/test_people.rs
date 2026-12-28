@@ -13,7 +13,13 @@
 
 use crate::common::*;
 use chrono::Utc;
-use master_of_coin_backend::{models::PersonResponse, services::debt_service::PersonDebt};
+use diesel::prelude::*;
+use master_of_coin_backend::{
+    models::{NewSplitProvider, PersonResponse, SplitProvider},
+    schema::split_providers,
+    services::debt_service::PersonDebt,
+    types::SplitProviderType,
+};
 use serde_json::json;
 
 // ============================================================================
@@ -104,6 +110,81 @@ async fn test_list_people_with_data() {
     assert_eq!(jane.email, Some("jane@example.com".to_string()));
     assert_eq!(jane.phone, None);
     assert_eq!(jane.notes, None);
+}
+
+/// `GET /people` carries each person's split provider mapping, and nothing for a person
+/// without one, so the split editor can warn before a save the sync will refuse (#147).
+#[tokio::test]
+async fn test_list_people_includes_the_split_provider_mapping() {
+    let server = create_test_server().await;
+    let timestamp = Utc::now().timestamp_nanos_opt().unwrap();
+    let auth = register_test_user(
+        &server,
+        &format!("listmapping_{}", timestamp),
+        &format!("listmapping_{}@example.com", timestamp),
+        "SecurePass123!",
+        "List Mapping User",
+    )
+    .await;
+
+    let provider_id = {
+        let mut conn = get_test_db_pool()
+            .get()
+            .expect("Failed to get DB connection");
+        diesel::insert_into(split_providers::table)
+            .values(&NewSplitProvider {
+                user_id: auth.user.id,
+                provider_type: SplitProviderType::Splitwise,
+                credentials: json!({"encrypted": "unused by the list endpoint"}),
+                is_active: true,
+            })
+            .get_result::<SplitProvider>(&mut conn)
+            .expect("Failed to create split provider")
+            .id
+    };
+
+    let mut ids = Vec::new();
+    for name in ["Linked", "Unlinked"] {
+        let created = post_authenticated(
+            &server,
+            "/api/v1/people",
+            &auth.token,
+            &json!({"name": name}),
+        )
+        .await;
+        assert_status(&created, 201);
+        ids.push(extract_json::<PersonResponse>(created).id);
+    }
+    let linked = put_authenticated(
+        &server,
+        &format!("/api/v1/people/{}/split-config", ids[0]),
+        &auth.token,
+        &json!({"split_provider_id": provider_id, "external_user_id": "900002"}),
+    )
+    .await;
+    assert_status(&linked, 200);
+
+    let response = get_authenticated(&server, "/api/v1/people", &auth.token).await;
+    assert_status(&response, 200);
+    let people: Vec<PersonResponse> = extract_json(response);
+    assert_eq!(people.len(), 2);
+    let config_of = |id| {
+        people
+            .iter()
+            .find(|p| p.id == id)
+            .expect("person is listed")
+            .split_config
+            .as_ref()
+    };
+
+    let config = config_of(ids[0]).expect("the linked person carries their mapping");
+    assert_eq!(config.split_provider_id, provider_id);
+    assert_eq!(config.provider_type, SplitProviderType::Splitwise);
+    assert_eq!(config.external_user_id, "900002");
+    assert!(
+        config_of(ids[1]).is_none(),
+        "a person with no mapping must read as unlinked"
+    );
 }
 
 /// Test that listing people without authentication fails.

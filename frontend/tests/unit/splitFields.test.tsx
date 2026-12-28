@@ -40,11 +40,17 @@ if (!Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = function scrollIntoView() {};
 }
 
+const linkedTo = (split_provider_id: string) => ({
+  split_config: { split_provider_id, provider_type: 'splitwise', external_user_id: '1' },
+});
 const PEOPLE = [
-  { id: 'p1', name: 'Ann' },
+  { id: 'p1', name: 'Ann', ...linkedTo('sw') },
   { id: 'p2', name: 'Bob' },
   { id: 'p3', name: 'Cal' },
+  { id: 'p4', name: 'Dee', ...linkedTo('sp') },
 ];
+/** What GET /integrations/providers returns; a test empties it for "nothing connected". */
+let providers: { id: string }[] = [{ id: 'sw' }];
 
 const GROUPS = [
   {
@@ -54,17 +60,32 @@ const GROUPS = [
     members: [{ person_id: 'p1' }, { person_id: 'p2' }, { person_id: 'p3' }],
   },
   { id: 'gEmpty', name: 'Nobody yet', split_ways: 1, members: [] },
+  {
+    id: 'gLinked',
+    name: 'Flat',
+    split_ways: 3,
+    members: [
+      { person_id: 'p1', has_provider_mapping: true },
+      { person_id: 'p4', has_provider_mapping: false },
+    ],
+    config: { split_provider_id: 'sw', provider_type: 'splitwise', external_group_id: '7' },
+  },
 ];
 
 vi.mock('@/features/transactions/hooks/useTxQueries', () => ({
   usePeople: () => ({ data: PEOPLE }),
 }));
 
-vi.mock('@/features/split-groups', () => ({
+vi.mock('@/features/split-groups', async () => ({
   useSplitGroups: () => ({ data: GROUPS }),
   groupOptions: (groups: { id: string; name: string }[] | undefined) =>
     (groups ?? []).map((g) => ({ value: g.id, label: g.name })),
-  wouldBlockSync: () => false,
+  useSplitProviders: () => ({ data: providers }),
+  unmappedMembers: (
+    await vi.importActual<typeof import('@/features/split-groups/lib/splitGroupModel')>(
+      '@/features/split-groups/lib/splitGroupModel'
+    )
+  ).unmappedMembers,
 }));
 
 const { SplitFields } = await import('@/features/transactions/components/dialogs/SplitFields');
@@ -356,5 +377,73 @@ describe('SplitFields, mounted', () => {
     ).toContain(rowTotal);
     // And the payer's figure, which is the one the corrected sentence shows.
     expect(shown, `⛔ the payer share must be 15.00; rendered: ${totals}`).toContain(15);
+  });
+});
+
+/**
+ * #147: since #106 the backend refuses to sync a split that names a person with no provider
+ * mapping. The editor used to say nothing, so the owner found out from a red "Failed" badge.
+ */
+describe('SplitFields, unlinked people (#147)', () => {
+  afterEach(() => {
+    providers = [{ id: 'sw' }];
+  });
+  const free = (...ids: string[]) => ({
+    amount: '90.00',
+    split_group_id: '',
+    splits: ids.map((person_id) => ({ person_id, amount: '10.00' })),
+  });
+
+  // By tag as well as role: the harness's own <output> elements are role=status too.
+  const warning = () => document.querySelector('p[role="status"]')?.textContent ?? null;
+
+  it('names the unlinked person in a free-form split before it is saved', () => {
+    mountWith(free('p1', 'p2'));
+    expect(warning()).toBe(
+      'Bob is not linked to a split provider, so this transaction will save but not sync. ' +
+        'Link them on the People page, or remove them from this split.'
+    );
+  });
+
+  it('names everyone unlinked, and clears once their rows are gone', async () => {
+    const { getByLabelText } = mountWith(free('p1', 'p2', 'p3'));
+    expect(warning()).toContain('Bob and Cal are not linked');
+
+    fireEvent.click(getByLabelText('Remove person 3'));
+    await waitFor(() => expect(warning()).toContain('Bob is not linked'));
+    fireEvent.click(getByLabelText('Remove person 2'));
+    await waitFor(() => expect(warning()).toBeNull());
+  });
+
+  it('warns when an unlinked group brings in unlinked members', async () => {
+    const { getAllByRole, getByText } = mountWith(free());
+    expect(warning()).toBeNull();
+    fireEvent.click(getAllByRole('combobox')[0]);
+    fireEvent.click(getByText('Trip'));
+    await waitFor(() => expect(warning()).toContain('Bob and Cal are not linked'));
+  });
+
+  it('says nothing when everyone is linked, or for a row with nobody picked', () => {
+    mountWith(free('p1', ''));
+    expect(warning()).toBeNull();
+  });
+
+  it('says nothing when no split provider is connected: nothing would sync anyway', () => {
+    providers = [];
+    mountWith(free('p2'));
+    expect(warning()).toBeNull();
+  });
+
+  it('still refuses a member on another provider than the linked group, only while in the split', async () => {
+    const { container, getByLabelText } = mountWith({
+      ...free('p1', 'p4'),
+      split_group_id: 'gLinked',
+    });
+    // Dee has a link, so the "not linked" warning would be false; the group one is right.
+    expect(warning()).toBeNull();
+    expect(container.textContent).toContain('Some members of Flat are not linked');
+
+    fireEvent.click(getByLabelText('Remove person 2'));
+    await waitFor(() => expect(container.textContent).not.toContain('Some members of Flat'));
   });
 });

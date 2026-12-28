@@ -5960,11 +5960,10 @@ fn assert_counted_group(group: &serde_json::Value, splitwise_id: Uuid) {
         assert_eq!(flags, expected, "{}: per-member provider mapping", name);
     } else {
         assert!(group["config"].is_null(), "{}: unmapped group", name);
-        assert!(
-            flags.iter().all(|flag| !flag),
-            "{}: no mapping without a group config",
-            name
-        );
+        // Any mapping counts here: only member 2 is on nothing, and only that member's
+        // split row is refused when the group has no config (#106, #147).
+        let expected: Vec<bool> = (0..members.len()).map(|member| member < 2).collect();
+        assert_eq!(flags, expected, "{}: mapped to any provider", name);
     }
 }
 
@@ -6049,6 +6048,14 @@ async fn test_list_split_groups_query_count_is_constant() {
     large
         .iter()
         .for_each(|group| assert_counted_group(group, splitwise_id));
+
+    // The single-group endpoint has its own code path: it must say the same thing.
+    for listed in &large {
+        let path = format!("/api/v1/split-groups/{}", listed["id"].as_str().unwrap());
+        let one: serde_json::Value =
+            extract_json(get_authenticated(&shared, &path, &auth.token).await);
+        assert_eq!(one["members"], listed["members"], "{}", listed["name"]);
+    }
 
     assert_eq!(
         large_queries, small_queries,

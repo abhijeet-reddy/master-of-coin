@@ -55,6 +55,22 @@ async fn owned_group(
     Ok(group)
 }
 
+/// Whether a member's split row can be pushed, given the provider the member is mapped to.
+///
+/// With a group mapping the member must be on that provider. Without one the group pushes
+/// ungrouped, but a member mapped to no provider at all is still refused (#106), so any
+/// mapping will do and none will not.
+fn can_push_member(
+    person_provider_id: Option<Uuid>,
+    group_config: Option<&SplitGroupConfigInfo>,
+) -> bool {
+    match (person_provider_id, group_config) {
+        (Some(provider_id), Some(config)) => provider_id == config.split_provider_id,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
 /// Build the full response for one group: members, mapping, and usage count.
 async fn build_group_response(
     state: &AppState,
@@ -89,20 +105,14 @@ async fn build_group_response(
     let mut member_responses = Vec::with_capacity(members.len());
     for member in &members {
         let person = repositories::person::find_by_id(&state.db, member.person_id).await?;
-        // Whether this person could actually be pushed to the mapped provider. A
-        // missing mapping means a push will be REFUSED, so the UI can warn before
-        // the group is picked rather than after the sync fails.
-        let has_provider_mapping = match &config {
-            Some(config) => {
-                repositories::person_split_config::find_by_person_id(&state.db, member.person_id)
-                    .await?
-                    .map(|person_config| {
-                        person_config.split_provider_id == config.split_provider_id
-                    })
-                    .unwrap_or(false)
-            }
-            None => false,
-        };
+        // Whether this person could actually be pushed. A missing mapping means a push
+        // will be REFUSED, so the UI can warn before the group is picked rather than
+        // after the sync fails.
+        let person_provider_id =
+            repositories::person_split_config::find_by_person_id(&state.db, member.person_id)
+                .await?
+                .map(|person_config| person_config.split_provider_id);
+        let has_provider_mapping = can_push_member(person_provider_id, config.as_ref());
         member_responses.push(SplitGroupMemberResponse {
             person_id: member.person_id,
             person_name: person.name,
@@ -294,12 +304,8 @@ pub async fn list(
 
         let mut member_responses = Vec::with_capacity(member_ids.len());
         for person_id in member_ids {
-            let has_provider_mapping = match &config {
-                Some(config) => person_provider
-                    .get(&person_id)
-                    .is_some_and(|provider_id| *provider_id == config.split_provider_id),
-                None => false,
-            };
+            let has_provider_mapping =
+                can_push_member(person_provider.get(&person_id).copied(), config.as_ref());
             member_responses.push(SplitGroupMemberResponse {
                 person_id,
                 person_name: names

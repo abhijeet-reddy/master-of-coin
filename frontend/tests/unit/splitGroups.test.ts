@@ -80,13 +80,21 @@ describe('splitGroupForm', () => {
 });
 
 describe('splitGroupModel', () => {
-  it('reports unmapped members only once a provider group is linked', () => {
+  it('reports unmapped members whether or not the group is linked (#147)', () => {
     const unlinkedGroup = group({
-      members: [{ person_id: 'p1', person_name: 'Anaswara', has_provider_mapping: false }],
+      members: [
+        { person_id: 'p1', person_name: 'Anaswara', has_provider_mapping: false },
+        { person_id: 'p2', person_name: 'Nikil', has_provider_mapping: true },
+      ],
     });
-    // No provider mapping on the group: nothing will be pushed, so nothing is blocked.
-    expect(unmappedMembers(unlinkedGroup)).toEqual([]);
-    expect(wouldBlockSync(unlinkedGroup)).toBe(false);
+    // The group pushes ungrouped, but the backend still refuses the unmapped person (#106).
+    expect(unmappedMembers(unlinkedGroup).map((m) => m.person_name)).toEqual(['Anaswara']);
+    expect(wouldBlockSync(unlinkedGroup)).toBe(true);
+
+    const allMapped = group({
+      members: [{ person_id: 'p2', person_name: 'Nikil', has_provider_mapping: true }],
+    });
+    expect(wouldBlockSync(allMapped)).toBe(false);
 
     const linked = group({
       members: [{ person_id: 'p1', person_name: 'Anaswara', has_provider_mapping: false }],

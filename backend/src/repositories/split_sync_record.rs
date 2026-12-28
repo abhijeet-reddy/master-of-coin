@@ -100,7 +100,9 @@ impl SplitSyncRecordRepository {
         Ok(record)
     }
 
-    /// Update a sync record
+    /// Update a sync record. Fields left `None` keep their stored value, except
+    /// `last_error`: it describes the status, so a write that sets `sync_status` writes
+    /// it as given and `None` clears the reason of an earlier failure (#146).
     pub fn update(
         pool: &DbPool,
         id: Uuid,
@@ -110,6 +112,8 @@ impl SplitSyncRecordRepository {
             tracing::error!("Failed to get DB connection: {}", e);
             ApiError::Internal
         })?;
+
+        let writes_error = update.sync_status.is_some() || update.last_error.is_some();
 
         let record = diesel::update(split_sync_records::table.find(id))
             .set((
@@ -122,9 +126,7 @@ impl SplitSyncRecordRepository {
                 update
                     .last_sync_at
                     .map(|v| split_sync_records::last_sync_at.eq(v)),
-                update
-                    .last_error
-                    .map(|v| split_sync_records::last_error.eq(v)),
+                writes_error.then(|| split_sync_records::last_error.eq(update.last_error)),
                 update
                     .retry_count
                     .map(|v| split_sync_records::retry_count.eq(v)),

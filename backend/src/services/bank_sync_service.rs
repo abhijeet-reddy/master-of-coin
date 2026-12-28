@@ -661,6 +661,7 @@ pub async fn import_transactions(
         rows.push(LinkedImportRow {
             external_id: txn.external_id.clone(),
             transaction: new_txn,
+            transfer: None,
         });
     }
 

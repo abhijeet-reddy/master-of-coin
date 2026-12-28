@@ -48,7 +48,7 @@ export async function convertToTransfer(
  *   credit and vice versa), computed here from `referenceAmount`.
  * - `closest_to` is the reference's absolute amount, so results are ranked by
  *   closeness to it (server orders in SQL, before the cap).
- * - `exclude_id`, `in_transfer=false`, `has_splits=false`, `is_deleted=false`
+ * - `exclude_id` (when the reference is saved already), `in_transfer=false`, `has_splits=false`, `is_deleted=false`
  *   apply the exclusions.
  * - Without `search`: a plus/minus one day window around the reference date
  *   (suggestions). With `search`: the whole account, no window.
@@ -57,7 +57,7 @@ export async function convertToTransfer(
  * can show "Showing 5 of 12" even though the list itself is capped.
  */
 export async function getConvertCandidates(
-  referenceId: string,
+  referenceId: string | undefined,
   referenceAmount: string,
   referenceDate: string,
   accountId: string,
@@ -69,7 +69,7 @@ export async function getConvertCandidates(
   const oppositeSign = refAmount < 0 ? 'positive' : 'negative';
   const params: Record<string, string | number | boolean> = {
     account_id: accountId,
-    exclude_id: referenceId,
+    ...(referenceId ? { exclude_id: referenceId } : {}),
     sign: oppositeSign,
     closest_to: Math.abs(refAmount),
     in_transfer: false,

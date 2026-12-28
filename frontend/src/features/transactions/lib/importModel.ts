@@ -11,6 +11,11 @@ import type {
   ParsedTransaction,
 } from '@/api/types';
 import { toNumber } from '@/lib/format';
+import {
+  buildConvertRequest,
+  counterpartReady,
+  type CounterpartDraft,
+} from '../forms/transferForm';
 import { round2 } from './ledger';
 
 export type RowEdit = Partial<
@@ -30,6 +35,34 @@ export type RowChoice =
   | { action: MatchAction.Skip };
 /** Keyed by temp_id. A row with matches and no entry is still waiting for the user. */
 export type RowChoices = Readonly<Record<string, RowChoice>>;
+
+/** A row that is one side of a transfer (#184). */
+export interface TransferDraft extends CounterpartDraft {
+  /** The category set by marking the row, so unmarking can take it back. */
+  filledCategory?: string;
+}
+/** Keyed by temp_id. Only entries of selected rows count. */
+export type RowTransfers = Readonly<Record<string, TransferDraft>>;
+
+/** How many selected rows are transfers, and how many of those still need an answer. */
+export function transferCounts(selected: ReadonlySet<string>, transfers: RowTransfers) {
+  const drafts = Object.entries(transfers).filter(([id]) => selected.has(id));
+  return { total: drafts.length, open: drafts.filter(([, d]) => !counterpartReady(d)).length };
+}
+
+/** Existing transaction id -> the row number (from 1) that uses it as its other side. */
+export function takenCounterparts(
+  rows: readonly ParsedTransaction[],
+  selected: ReadonlySet<string>,
+  transfers: RowTransfers
+): Map<string, number> {
+  const out = new Map<string, number>();
+  rows.forEach((r, i) => {
+    const id = selected.has(r.temp_id) ? transfers[r.temp_id]?.candidateId : null;
+    if (id) out.set(id, i + 1);
+  });
+  return out;
+}
 
 /** Rows the user has to decide on, because an existing transaction looks the same. */
 export const hasMatches = (r: ParsedTransaction) => !!r.matches?.length;
@@ -93,17 +126,18 @@ export function toggleAllRows(
   );
 }
 
-/** Totals of the SELECTED rows, computed from the EDITED values. */
+/** Totals of the SELECTED rows, computed from the EDITED values. A transfer is no income or spending. */
 export function importSummary(
   rows: readonly ParsedTransaction[],
-  selected: ReadonlySet<string>
+  selected: ReadonlySet<string>,
+  transfers: RowTransfers = {}
 ): ImportSummary {
   const out = { total: 0, income: 0, expenses: 0, duplicates: 0, invalid: 0 };
   for (const r of rows) {
     if (!selected.has(r.temp_id)) continue;
     const n = toNumber(r.amount);
     out.total += 1;
-    if (Number.isFinite(n)) {
+    if (Number.isFinite(n) && !transfers[r.temp_id]) {
       if (n > 0) out.income += n;
       else out.expenses += Math.abs(n);
     }
@@ -127,6 +161,7 @@ export function rowProblem(r: ParsedTransaction): string | null {
  * `transactions`, so each selected row's external id is looked up by its
  * temp_id (the metadata list is parallel to the ORIGINAL rows). Rows linked to
  * an existing transaction go in `bank_sync_metadata.links` and create nothing.
+ * A transfer row carries its other side in `transfer`.
  */
 export function buildBulkRequest(
   accountId: string,
@@ -134,7 +169,8 @@ export function buildBulkRequest(
   edits: RowEdits,
   selected: ReadonlySet<string>,
   metadata?: BankSyncMetadata,
-  choices: RowChoices = {}
+  choices: RowChoices = {},
+  transfers: RowTransfers = {}
 ): BulkCreateRequest {
   const externalByTemp = new Map<string, string>();
   if (metadata) {
@@ -153,6 +189,7 @@ export function buildBulkRequest(
       date: r.date,
       ...(r.category_id ? { category_id: r.category_id } : {}),
       ...(r.notes?.trim() ? { notes: r.notes.trim() } : {}),
+      ...(transfers[r.temp_id] ? { transfer: buildConvertRequest(transfers[r.temp_id]) } : {}),
     })),
   };
   if (metadata) {

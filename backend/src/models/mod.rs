@@ -122,7 +122,7 @@ pub use api_key::{ApiKeyScopes, OperationType, ResourceType, ScopePermission};
 // Re-export import models
 pub use bulk_transaction::{
     BankLinkError, BankLinkRequest, BankSyncMetadata, BulkCreateData, BulkCreateError,
-    BulkCreateRequest, BulkCreateResponse,
+    BulkCreateRequest, BulkCreateResponse, BulkCreateRow,
 };
 pub use import::{DuplicateMatch, ImportSummary, ParseData, ParseResponse, ParsedTransaction};
 

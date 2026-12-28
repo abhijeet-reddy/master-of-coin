@@ -13,7 +13,7 @@ import { getPeople } from '@/api/people';
 import { getSyncStatus } from '@/api/splitSync';
 import { getTransaction, getTransactions } from '@/api/transactions';
 import { getConvertCandidates } from '@/api/transfers';
-import type { CurrencyCode, Transaction } from '@/api/types';
+import type { CurrencyCode } from '@/api/types';
 import type { RateTable } from '@/lib/fx';
 import { usePreferences } from '@/lib/preferences';
 import { monthsAgo, type TxListParams } from '../lib/filters';
@@ -96,17 +96,23 @@ export function useLedgerContext(): LedgerContext & { ready: boolean } {
   );
 }
 
+/** A transaction that is or will be one side of a transfer. Import rows have no id yet. */
+export interface TransferSide {
+  id?: string;
+  amount: string;
+  date: string;
+}
+
 /**
  * Existing transactions on `accountId` that could become the other leg of `tx`.
  * Without a search: opposite sign, within a day, closest amount first. With one:
  * the whole account by title or notes.
  */
-export function useConvertCandidates(tx: Transaction, accountId: string, search: string) {
+export function useConvertCandidates(tx: TransferSide, accountId: string, search: string) {
   const q = search.trim();
   return useQuery({
-    queryKey: ['convert-candidates', tx.id, accountId, q],
-    queryFn: () =>
-      getConvertCandidates(tx.id, String(tx.amount), tx.date, accountId, q || undefined),
-    enabled: !!accountId,
+    queryKey: ['convert-candidates', tx.id ?? null, tx.amount, tx.date, accountId, q],
+    queryFn: () => getConvertCandidates(tx.id, tx.amount, tx.date, accountId, q || undefined),
+    enabled: !!accountId && Number(tx.amount) !== 0 && Number.isFinite(Number(tx.amount)),
   });
 }

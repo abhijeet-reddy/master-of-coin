@@ -11,10 +11,12 @@ use crate::{
     config::Config,
     errors::ApiError,
     models::{
-        BankLinkError, BankSyncMetadata, CreateTransactionRequest, NewTransaction,
+        BankLinkError, BankSyncMetadata, BulkCreateRow, CreateTransactionRequest, NewTransaction,
         NewTransactionSplit, TransactionFilter, TransactionResponse, UpdateTransactionRequest,
+        account::Account, transfer::ConvertToTransferRequest,
     },
-    repositories,
+    repositories::{self, transfer::OtherLeg},
+    services::transfer_service,
 };
 
 /// Compute the date when a soft-deleted transaction will be permanently purged.
@@ -1413,7 +1415,8 @@ pub async fn permanent_delete_transaction(
 /// * `pool` - Database connection pool
 /// * `user_id` - Authenticated user ID
 /// * `account_id` - Target account ID (pre-verified by caller)
-/// * `requests` - Vector of transaction creation requests
+/// * `rows` - The transactions to create. A row with `transfer` becomes one side of
+///   a transfer, under the same rules as convert-to-transfer (#184)
 ///
 /// # Returns
 ///
@@ -1428,12 +1431,16 @@ pub async fn bulk_create_transactions(
     pool: &DbPool,
     user_id: Uuid,
     account_id: Uuid,
-    requests: Vec<CreateTransactionRequest>,
+    rows: Vec<BulkCreateRow>,
     bank_sync_metadata: Option<BankSyncMetadata>,
 ) -> Result<BulkCreated, ApiError> {
     let has_links = bank_sync_metadata
         .as_ref()
         .is_some_and(|m| !m.links.is_empty());
+    let (requests, transfers): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .map(|r| (r.transaction, r.transfer))
+        .unzip();
     if requests.is_empty() && !has_links {
         return Ok(BulkCreated::default());
     }
@@ -1501,19 +1508,25 @@ pub async fn bulk_create_transactions(
 
     let count = new_transactions.len();
 
+    // 3b. Work out the other side of each transfer row.
+    let other_legs = resolve_transfer_rows(pool, account_id, &new_transactions, transfers).await?;
+    let is_transfer: Vec<bool> = other_legs.iter().map(Option::is_some).collect();
+
     // 4a. Bank imports: each transaction is created with its sync record in one
     // DB transaction that locks the connection, skipping rows already linked to a
     // live transaction (#141). Any failed write rolls the whole import back.
     if let Some(metadata) = bank_sync_metadata {
         let rows: Vec<repositories::bank_sync::LinkedImportRow> = new_transactions
             .into_iter()
+            .zip(other_legs)
             .zip(metadata.external_transaction_ids)
-            .map(
-                |(transaction, external_id)| repositories::bank_sync::LinkedImportRow {
+            .map(|((transaction, transfer), external_id)| {
+                repositories::bank_sync::LinkedImportRow {
                     external_id,
                     transaction,
-                },
-            )
+                    transfer,
+                }
+            })
             .collect();
 
         let link_ids: Vec<String> = metadata
@@ -1542,10 +1555,12 @@ pub async fn bulk_create_transactions(
         .ok_or_else(|| ApiError::NotFound("Bank provider not found".to_string()))?;
 
         let mut created = Vec::new();
+        let mut created_transfers = 0;
         let mut already_imported = Vec::new();
         for (index, outcome) in outcomes.rows.into_iter().enumerate() {
             match outcome {
                 repositories::bank_sync::LinkedImportOutcome::Created(t) => {
+                    created_transfers += usize::from(is_transfer[index]);
                     created.push(TransactionResponse::from(t))
                 }
                 repositories::bank_sync::LinkedImportOutcome::AlreadyImported => {
@@ -1582,15 +1597,22 @@ pub async fn bulk_create_transactions(
 
         return Ok(BulkCreated {
             transactions: created,
+            transfers: created_transfers,
             already_imported,
             linked,
             link_errors,
         });
     }
 
-    // 4b. Single multi-row INSERT
-    let transactions =
-        repositories::transaction::bulk_create_transactions(pool, new_transactions).await?;
+    // 4b. Single multi-row INSERT, or row by row in one DB transaction when some
+    // rows are transfers.
+    let created_transfers = is_transfer.iter().filter(|t| **t).count();
+    let transactions = if created_transfers == 0 {
+        repositories::transaction::bulk_create_transactions(pool, new_transactions).await?
+    } else {
+        let rows = new_transactions.into_iter().zip(other_legs).collect();
+        repositories::transfer::create_rows_with_transfers(pool, user_id, rows).await?
+    };
 
     tracing::info!(
         "Bulk created {} transactions for user {} in account {}",
@@ -1607,8 +1629,46 @@ pub async fn bulk_create_transactions(
 
     Ok(BulkCreated {
         transactions: responses,
+        transfers: created_transfers,
         ..Default::default()
     })
+}
+
+/// The other side of each row that is a transfer, parallel to `rows`.
+///
+/// Checks everything that does not depend on existing transactions; those are
+/// checked when they are linked, inside the import's DB transaction.
+async fn resolve_transfer_rows(
+    pool: &DbPool,
+    account_id: Uuid,
+    rows: &[NewTransaction],
+    transfers: Vec<Option<ConvertToTransferRequest>>,
+) -> Result<Vec<Option<OtherLeg>>, ApiError> {
+    if transfers.iter().all(Option::is_none) {
+        return Ok(vec![None; rows.len()]);
+    }
+    let own = repositories::account::find_by_id(pool, account_id).await?;
+    let mut others: HashMap<Uuid, Account> = HashMap::new();
+    let mut legs = Vec::with_capacity(rows.len());
+    for (row, transfer) in rows.iter().zip(transfers) {
+        let Some(request) = transfer else {
+            legs.push(None);
+            continue;
+        };
+        if !others.contains_key(&request.account_id) {
+            let other = repositories::account::find_by_id(pool, request.account_id).await?;
+            others.insert(other.id, other);
+        }
+        let leg = transfer_service::resolve_other_leg(
+            &row.amount,
+            &own,
+            &others[&request.account_id],
+            &request,
+        )
+        .map_err(|e| e.about(&row.title))?;
+        legs.push(Some(leg));
+    }
+    Ok(legs)
 }
 
 /// Result of [`bulk_create_transactions`].
@@ -1616,6 +1676,8 @@ pub async fn bulk_create_transactions(
 pub struct BulkCreated {
     /// The transactions that were created.
     pub transactions: Vec<TransactionResponse>,
+    /// How many of them are one side of a transfer.
+    pub transfers: usize,
     /// Request indexes skipped because that bank transaction is already imported.
     pub already_imported: Vec<usize>,
     /// How many bank transactions were linked to an existing transaction.

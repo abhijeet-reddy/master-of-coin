@@ -66,66 +66,212 @@ pub async fn create_transfer_atomic(
     })?
 }
 
-/// Atomically join an existing transaction into a transfer.
-///
-/// The original transaction (`original_transaction_id`) is left untouched. Only
-/// the opposite leg (`new_leg`) and the linking `transfers` row are inserted,
-/// both inside one `conn.transaction()` so a partial failure rolls back
-/// entirely — there is no half-converted state. The caller resolves direction
-/// and passes the correct `from`/`to` assignment via `original_is_source`.
-pub async fn join_transaction_into_transfer_atomic(
-    pool: &DbPool,
-    original_transaction_id: Uuid,
-    original_is_source: bool,
-    new_leg: NewTransaction,
-    exchange_rate: BigDecimal,
-) -> Result<(Transfer, Transaction), ApiError> {
-    let mut conn = pool.get().map_err(|e| {
-        tracing::error!("Failed to get DB connection: {}", e);
-        ApiError::Internal
-    })?;
+/// The other side of a transfer that a transaction is joined into.
+#[derive(Debug, Clone)]
+pub enum OtherLeg {
+    /// Create it on `account_id`. `amount` is signed. Category, date and notes
+    /// are copied from the transaction being joined.
+    New {
+        account_id: Uuid,
+        title: String,
+        amount: BigDecimal,
+        exchange_rate: BigDecimal,
+    },
+    /// Link a transaction that already exists on `account_id`, leaving it as it is.
+    Existing {
+        account_id: Uuid,
+        transaction_id: Uuid,
+    },
+}
 
-    tokio::task::spawn_blocking(move || {
-        conn.transaction(|conn| {
-            // 1. Insert the new opposite leg.
-            let new_transaction: Transaction = diesel::insert_into(transactions::table)
+impl OtherLeg {
+    /// The existing transaction it links, if any.
+    pub fn existing_id(&self) -> Option<Uuid> {
+        match self {
+            Self::New { .. } => None,
+            Self::Existing { transaction_id, .. } => Some(*transaction_id),
+        }
+    }
+}
+
+/// Lock the user's transactions among `ids`, in id order, so requests that need
+/// the same ones wait for each other instead of deadlocking.
+pub fn lock_transactions_conn(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    ids: &[Uuid],
+) -> QueryResult<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    transactions::table
+        .filter(transactions::id.eq_any(ids))
+        .filter(transactions::user_id.eq(user_id))
+        .order(transactions::id)
+        .select(transactions::id)
+        .for_update()
+        .load::<Uuid>(conn)
+        .map(|_| ())
+}
+
+/// Make `original` one side of a transfer. Returns the transfer and the other side.
+///
+/// The one place that does this, for convert-to-transfer and for imports. The
+/// sign of `original` decides the direction: negative is the from side. Runs on
+/// the caller's DB transaction, so an error must roll that back.
+///
+/// Everything about existing transactions is checked here, after locking them,
+/// because the user may have picked from a list that is out of date.
+pub fn join_transfer_conn(
+    conn: &mut PgConnection,
+    original: &Transaction,
+    other: OtherLeg,
+) -> Result<(Transfer, Transaction), ApiError> {
+    let zero = BigDecimal::from(0);
+    let original_is_source = original.amount < zero;
+
+    let mut ids = vec![original.id];
+    ids.extend(other.existing_id());
+    lock_transactions_conn(conn, original.user_id, &ids)?;
+    if find_transfer_by_transaction_id_conn(conn, original.id)?.is_some() {
+        return Err(ApiError::Validation(
+            "Transaction is already part of a transfer".to_string(),
+        ));
+    }
+
+    let (counterpart, exchange_rate) = match other {
+        OtherLeg::New {
+            account_id,
+            title,
+            amount,
+            exchange_rate,
+        } => {
+            let new_leg = NewTransaction {
+                user_id: original.user_id,
+                account_id,
+                category_id: original.category_id,
+                title,
+                amount,
+                date: original.date,
+                notes: original.notes.clone(),
+                split_group_id: None,
+            };
+            let created: Transaction = diesel::insert_into(transactions::table)
                 .values(&new_leg)
                 .get_result(conn)?;
+            (created, exchange_rate)
+        }
+        OtherLeg::Existing {
+            account_id,
+            transaction_id,
+        } => (
+            linkable_counterpart_conn(conn, original, account_id, transaction_id)?,
+            // The legs keep their own amounts, so there is no rate to record.
+            BigDecimal::from(1),
+        ),
+    };
 
-            // 2. Assign from/to slots. The from (source) leg is the negative
-            //    side, the to (destination) leg the positive side.
-            let (from_transaction_id, to_transaction_id) = if original_is_source {
-                (original_transaction_id, new_transaction.id)
-            } else {
-                (new_transaction.id, original_transaction_id)
-            };
+    let (from_transaction_id, to_transaction_id) = if original_is_source {
+        (original.id, counterpart.id)
+    } else {
+        (counterpart.id, original.id)
+    };
+    let transfer: Transfer = diesel::insert_into(transfers::table)
+        .values(&NewTransfer {
+            from_transaction_id,
+            to_transaction_id,
+            exchange_rate,
+        })
+        .get_result(conn)?;
+    Ok((transfer, counterpart))
+}
 
-            // 3. Insert the transfer row linking both transactions.
-            let new_transfer = NewTransfer {
-                from_transaction_id,
-                to_transaction_id,
-                exchange_rate,
-            };
+/// Load the existing transaction `original` should be linked to, or say why it
+/// can't be: it must be the user's, on `account_id`, live, of the opposite sign,
+/// without splits and not in a transfer yet.
+fn linkable_counterpart_conn(
+    conn: &mut PgConnection,
+    original: &Transaction,
+    account_id: Uuid,
+    transaction_id: Uuid,
+) -> Result<Transaction, ApiError> {
+    if transaction_id == original.id {
+        return Err(ApiError::Validation(
+            "Cannot link a transaction to itself".to_string(),
+        ));
+    }
+    let counterpart: Transaction = transactions::table
+        .find(transaction_id)
+        .filter(transactions::is_deleted.eq(false))
+        .first(conn)
+        .optional()?
+        .ok_or_else(|| {
+            ApiError::NotFound(
+                "Counterpart transaction not found, it may be in the trash".to_string(),
+            )
+        })?;
+    if counterpart.user_id != original.user_id {
+        return Err(ApiError::Unauthorized(
+            "Counterpart transaction does not belong to user".to_string(),
+        ));
+    }
+    if counterpart.account_id != account_id {
+        return Err(ApiError::Validation(
+            "Counterpart transaction is not in the chosen account".to_string(),
+        ));
+    }
 
-            let transfer: Transfer = diesel::insert_into(transfers::table)
-                .values(&new_transfer)
+    // Two outflows (or two inflows) are not a transfer.
+    let zero = BigDecimal::from(0);
+    if counterpart.amount == zero || (counterpart.amount < zero) == (original.amount < zero) {
+        return Err(ApiError::Validation(
+            "Counterpart transaction must have the opposite sign to the original".to_string(),
+        ));
+    }
+    if find_transfer_by_transaction_id_conn(conn, transaction_id)?.is_some() {
+        return Err(ApiError::Validation(
+            "Counterpart transaction is already part of a transfer".to_string(),
+        ));
+    }
+    let splits: i64 = transaction_splits::table
+        .filter(transaction_splits::transaction_id.eq(transaction_id))
+        .count()
+        .get_result(conn)?;
+    if splits > 0 {
+        return Err(ApiError::Validation(
+            "Cannot link a transaction with splits into a transfer".to_string(),
+        ));
+    }
+    Ok(counterpart)
+}
+
+/// Create transactions, some of them as one side of a transfer, all or nothing.
+pub async fn create_rows_with_transfers(
+    pool: &DbPool,
+    user_id: Uuid,
+    rows: Vec<(NewTransaction, Option<OtherLeg>)>,
+) -> Result<Vec<Transaction>, ApiError> {
+    super::in_transaction(pool, "create rows with transfers", move |conn| {
+        let existing: Vec<Uuid> = rows
+            .iter()
+            .filter_map(|(_, other)| other.as_ref()?.existing_id())
+            .collect();
+        lock_transactions_conn(conn, user_id, &existing)?;
+
+        let mut created = Vec::with_capacity(rows.len());
+        for (row, other) in rows {
+            let transaction: Transaction = diesel::insert_into(transactions::table)
+                .values(&row)
                 .get_result(conn)?;
-
-            Ok((transfer, new_transaction))
-        })
-        .map_err(|e: diesel::result::Error| {
-            tracing::error!(
-                "Failed to convert transaction to transfer atomically: {}",
-                e
-            );
-            ApiError::from(e)
-        })
+            if let Some(other) = other {
+                join_transfer_conn(conn, &transaction, other)
+                    .map_err(|e| e.about(&transaction.title))?;
+            }
+            created.push(transaction);
+        }
+        Ok(created)
     })
     .await
-    .map_err(|e| {
-        tracing::error!("Task join error: {}", e);
-        ApiError::Internal
-    })?
 }
 
 /// Return the subset of the given transaction IDs that already belong to a
@@ -169,69 +315,6 @@ pub async fn transaction_ids_in_transfers(
             }
         }
         Ok(linked)
-    })
-    .await
-    .map_err(|e| {
-        tracing::error!("Task join error: {}", e);
-        ApiError::Internal
-    })?
-}
-
-/// Atomically link two EXISTING transactions into a transfer by inserting only
-/// the joining `transfers` row. Neither transaction is mutated.
-///
-/// Inside the DB transaction it re-checks that NEITHER leg already belongs to a
-/// transfer and fails with a validation error if so, closing the race/stale-UI
-/// window where a row could be linked into two transfers between the candidate
-/// search and this submit.
-pub async fn link_existing_transactions_atomic(
-    pool: &DbPool,
-    from_transaction_id: Uuid,
-    to_transaction_id: Uuid,
-    exchange_rate: BigDecimal,
-) -> Result<Transfer, ApiError> {
-    let mut conn = pool.get().map_err(|e| {
-        tracing::error!("Failed to get DB connection: {}", e);
-        ApiError::Internal
-    })?;
-
-    tokio::task::spawn_blocking(move || {
-        conn.transaction(|conn| {
-            // Re-check both legs are still unlinked, inside the transaction.
-            let already: i64 = transfers::table
-                .filter(
-                    transfers::from_transaction_id
-                        .eq(from_transaction_id)
-                        .or(transfers::to_transaction_id.eq(from_transaction_id))
-                        .or(transfers::from_transaction_id.eq(to_transaction_id))
-                        .or(transfers::to_transaction_id.eq(to_transaction_id)),
-                )
-                .count()
-                .get_result(conn)?;
-            if already > 0 {
-                // Surface as a rollback with a recognisable error.
-                return Err(diesel::result::Error::RollbackTransaction);
-            }
-
-            let new_transfer = NewTransfer {
-                from_transaction_id,
-                to_transaction_id,
-                exchange_rate,
-            };
-            let transfer: Transfer = diesel::insert_into(transfers::table)
-                .values(&new_transfer)
-                .get_result(conn)?;
-            Ok(transfer)
-        })
-        .map_err(|e: diesel::result::Error| match e {
-            diesel::result::Error::RollbackTransaction => ApiError::Validation(
-                "One of the transactions is already part of a transfer".to_string(),
-            ),
-            other => {
-                tracing::error!("Failed to link transactions into transfer: {}", other);
-                ApiError::from(other)
-            }
-        })
     })
     .await
     .map_err(|e| {

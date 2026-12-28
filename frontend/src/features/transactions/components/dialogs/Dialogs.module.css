@@ -305,7 +305,7 @@
 }
 .summary {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 1px;
   margin: 0;
   background: var(--line);
@@ -371,7 +371,8 @@
 .preview .num {
   text-align: right;
 }
-.preview input {
+/* The cells of a row edit in place. A transfer panel holds ordinary form fields. */
+.preview :where(tr:not(.transferRow)) input {
   width: 100%;
   min-width: 0;
   height: 28px;
@@ -381,10 +382,10 @@
   color: var(--ink);
   font: inherit;
 }
-.preview input:hover {
+.preview :where(tr:not(.transferRow)) input:hover {
   border-color: var(--line-strong);
 }
-.preview input:focus-visible {
+.preview :where(tr:not(.transferRow)) input:focus-visible {
   outline: none;
   border-color: var(--accent);
   background: var(--bg);
@@ -394,7 +395,7 @@
 }
 /* The category picker reads like the other cells: no box until hover or focus. */
 .category {
-  width: 240px;
+  width: 200px;
   min-width: 150px;
 }
 .preview .category [role='combobox'] {
@@ -471,7 +472,7 @@
   cursor: not-allowed;
 }
 /* Quieter than the accent tint, so the badges and dates on it stay readable. */
-.match .candidate:has(input:checked) {
+:is(.match, .transferPanel) .candidate:has(input:checked) {
   background: var(--panel-2);
   box-shadow: inset 3px 0 0 var(--accent);
 }
@@ -483,6 +484,72 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 1px;
+}
+
+/* A row that is one side of a transfer: the other side is picked under it. */
+.transferToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--ink-2);
+  font: 600 var(--t-micro) / 1 var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.transferToggle svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+.transferToggle[aria-pressed='true'] {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--bg);
+}
+.transferToggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.transferToggle:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.preview .transferRow td {
+  padding: 0 8px 12px 40px;
+}
+.transferPanel {
+  display: grid;
+  grid-template-columns: minmax(0, 240px) minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  padding: 12px;
+  border-left: 3px solid var(--ink);
+  background: var(--panel-2);
+}
+.transferPanel > * {
+  grid-column: 2;
+}
+.transferPanel > :first-child {
+  grid-column: 1;
+}
+.transferPanel > :first-child:nth-last-child(3) {
+  grid-row: 1 / span 2;
+}
+/* The panel is the box already. */
+.transferPanel .section {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.importStatus {
+  /* Holds its line, so the dialog doesn't move when the text comes and goes. */
+  min-height: 1.45em;
 }
 
 /* split mismatch */
@@ -508,6 +575,9 @@
   }
   .summary {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .summary > div:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
   }
   .splitRow {
     grid-template-columns: minmax(0, 1fr) 96px 34px;
@@ -580,10 +650,17 @@
     grid-area: 1 / 3;
   }
   .preview tbody td:nth-child(6) {
+    grid-area: 4 / 2 / auto / -1;
+    padding: 0 6px 6px;
+  }
+  .preview tbody td:nth-child(7) {
     grid-area: 3 / 3;
     justify-self: end;
   }
-  .preview input,
+  .transferToggle {
+    height: 44px;
+  }
+  .preview :where(tr:not(.transferRow)) input,
   .preview .category [role='combobox'] {
     height: 44px;
     font-size: 16px;
@@ -591,11 +668,18 @@
   .preview tbody .rowAsk {
     border-bottom: 0;
   }
-  .preview tbody .matchRow {
+  .preview tbody :is(.matchRow, .transferRow) {
     display: block;
     padding: 0 8px 12px;
   }
-  .preview tbody .matchRow td {
+  .transferPanel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .transferPanel > *,
+  .transferPanel > :first-child:nth-child(n) {
+    grid-area: auto;
+  }
+  .preview tbody :is(.matchRow, .transferRow) td {
     display: block;
     padding: 0;
   }
@@ -619,14 +703,16 @@
     align-items: center;
     gap: 4px 10px;
   }
-  .preview tbody td:nth-child(2),
-  .preview tbody td:nth-child(6) {
+  .preview tbody td:nth-child(2) {
     grid-column: 2 / -1;
   }
   .preview tbody td:nth-child(6) {
+    grid-area: 4 / 2;
+    align-self: center;
+    padding: 0 6px;
+  }
+  .preview tbody td:nth-child(7) {
     grid-row: 4;
-    justify-self: start;
-    padding: 0 6px 6px;
   }
 }
 
@@ -639,6 +725,18 @@
 .splitRow,
 .partRow {
   animation: global(moc-slide-l) var(--d3) var(--ease-out) backwards;
+}
+.transferPanel {
+  animation: global(moc-drop) var(--d2) var(--ease-out) backwards;
+}
+.transferToggle {
+  transition:
+    background-color var(--d1) var(--ease-out),
+    color var(--d1) var(--ease-out),
+    transform var(--d1) var(--ease-out);
+}
+.transferToggle:active:not(:disabled) {
+  transform: scale(0.97);
 }
 .stepOn,
 .matchIcon {
@@ -669,6 +767,10 @@
   .drop:hover svg {
     transform: translateY(-2px);
     color: var(--accent);
+  }
+  .transferToggle:hover:not(:disabled, [aria-pressed='true']) {
+    color: var(--ink);
+    border-color: var(--ink);
   }
   .candidate:hover {
     box-shadow: inset 3px 0 0 var(--accent);

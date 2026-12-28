@@ -1,5 +1,5 @@
 /** Statement import types */
-import type { TransferInfo } from './models';
+import type { ConvertToTransferRequest, TransferInfo } from './models';
 
 export interface ParsedTransaction {
   temp_id: string;
@@ -72,6 +72,8 @@ export interface BulkCreateRequest {
     amount: number;
     date: string;
     notes?: string;
+    /** Makes the row one side of a transfer; same fields as convert-to-transfer. */
+    transfer?: ConvertToTransferRequest;
   }>;
   /** Optional bank sync metadata for creating bank_sync_records alongside transactions */
   bank_sync_metadata?: BankSyncMetadata;
@@ -81,6 +83,8 @@ export interface BulkCreateResponse {
   success: boolean;
   data: {
     created: number;
+    /** How many of the created rows are one side of a transfer. */
+    transfers: number;
     failed: number;
     transactions: unknown[]; // TransactionResponse[]
     errors?: Array<{

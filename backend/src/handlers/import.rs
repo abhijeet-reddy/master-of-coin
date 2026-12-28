@@ -174,6 +174,7 @@ pub async fn bulk_create_transactions(
         success: true,
         data: BulkCreateData {
             created: count,
+            transfers: created_transactions.transfers,
             failed: 0,
             transactions: created_transactions.transactions,
             errors,

@@ -8,8 +8,15 @@
 //! builds, so a test can assert that serving requests builds none.
 
 use std::cell::Cell;
+use std::time::Duration;
 
-use reqwest::Client;
+use reqwest::{Client, ClientBuilder};
+
+/// How long one split provider call may take before it counts as failed.
+///
+/// A split sync holds its transaction's lock while it calls the provider (#198), so a
+/// call that never answered would block every later sync of that transaction.
+const SPLIT_PROVIDER_TIMEOUT: Duration = Duration::from_secs(30);
 
 thread_local! {
     static CLIENTS_BUILT: Cell<usize> = const { Cell::new(0) };
@@ -17,8 +24,17 @@ thread_local! {
 
 /// Build a new HTTP client. Call this at startup, never while serving a request.
 pub fn build_client() -> Client {
+    build(Client::builder())
+}
+
+fn build_split_client() -> Client {
+    build(Client::builder().timeout(SPLIT_PROVIDER_TIMEOUT))
+}
+
+fn build(builder: ClientBuilder) -> Client {
     CLIENTS_BUILT.with(|built| built.set(built.get() + 1));
-    Client::new()
+    // The same failure `Client::new()` panics on: no TLS backend at startup.
+    builder.build().expect("Failed to build an HTTP client")
 }
 
 /// How many clients [`build_client`] has built on the current thread.
@@ -42,8 +58,8 @@ impl ProviderClients {
     /// Build a client for every provider.
     pub fn build() -> Self {
         Self {
-            splitwise: build_client(),
-            splitpro: build_client(),
+            splitwise: build_split_client(),
+            splitpro: build_split_client(),
             truelayer: build_client(),
             trading212: build_client(),
         }

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use bigdecimal::BigDecimal;
@@ -28,6 +29,7 @@ use crate::services::split_provider::{
     CreateExternalExpense, ExpenseUser, ExternalExpenseDetail, ExternalGroup, SplitProvider,
     SplitProviderError, UpdateExternalExpense, all_providers,
 };
+use crate::services::split_sync_lock::SplitSyncLocks;
 use crate::types::{CurrencyCode, SplitProviderType};
 use crate::utils::encryption;
 
@@ -52,6 +54,8 @@ pub struct SplitSyncService {
     /// calls [`Self::for_sync_run`] so N grouped pushes share ONE `get_groups` call
     /// instead of making N heavy calls against a rate-limited API (#113).
     groups_cache: Option<GroupsCache>,
+    /// Keeps syncs of one transaction from overlapping (#198).
+    locks: SplitSyncLocks,
 }
 
 impl SplitSyncService {
@@ -74,7 +78,41 @@ impl SplitSyncService {
             pool: self.pool.clone(),
             providers: self.providers.clone(),
             groups_cache: Some(Arc::new(Mutex::new(HashMap::new()))),
+            locks: self.locks.clone(),
         }
+    }
+
+    /// Run `work` while no other sync of this transaction runs, in this process or in
+    /// the worker (#198).
+    ///
+    /// Every public entry point that can end in `create_expense` goes through here, and
+    /// `work` must read the transaction and its sync records itself: what the caller
+    /// read before waiting may be out of date. `work` must not call another entry point
+    /// that takes the lock, or it would wait for itself.
+    ///
+    /// It runs on its own task because a dropped request must not release the lock
+    /// while its create is still on the way to the provider: the next sync would not
+    /// find that expense yet and would create a second one.
+    async fn with_transaction_lock<T, F, Fut>(&self, transaction_id: Uuid, work: F) -> ApiResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(Self) -> Fut + Send + 'static,
+        Fut: Future<Output = ApiResult<T>> + Send + 'static,
+    {
+        let service = self.clone();
+        tokio::spawn(async move {
+            let _lock = service.locks.acquire(transaction_id).await?;
+            work(service.clone()).await
+        })
+        .await
+        .map_err(|e| {
+            tracing::error!(
+                "Split sync task for transaction {} failed: {}",
+                transaction_id,
+                e
+            );
+            ApiError::Internal
+        })?
     }
 
     /// The provider's groups: from this run's cache when there is one, else fetched.
@@ -115,6 +153,7 @@ impl SplitSyncService {
         providers: HashMap<SplitProviderType, Arc<dyn SplitProvider>>,
     ) -> Self {
         Self {
+            locks: SplitSyncLocks::new(pool.clone()),
             pool,
             providers: Arc::new(providers),
             groups_cache: None,
@@ -260,6 +299,13 @@ impl SplitSyncService {
     /// error. A failed re-create also clears the id, so no record is left pointing
     /// at a deleted expense. Does nothing if the transaction is still in the trash.
     pub async fn on_transaction_restored(&self, transaction_id: Uuid) -> ApiResult<()> {
+        self.with_transaction_lock(transaction_id, move |service| async move {
+            service.restore_expenses(transaction_id).await
+        })
+        .await
+    }
+
+    async fn restore_expenses(&self, transaction_id: Uuid) -> ApiResult<()> {
         let transaction = self.find_transaction(transaction_id)?;
         if transaction.is_deleted {
             return Ok(());
@@ -377,6 +423,16 @@ impl SplitSyncService {
         Ok(transactions::table
             .find(transaction_id)
             .first::<Transaction>(&mut conn)?)
+    }
+
+    fn find_split(&self, split_id: Uuid) -> ApiResult<TransactionSplit> {
+        let mut conn = self.pool.get().map_err(|e| {
+            tracing::error!("Failed to get DB connection: {}", e);
+            ApiError::Internal
+        })?;
+        Ok(transaction_splits::table
+            .find(split_id)
+            .first::<TransactionSplit>(&mut conn)?)
     }
 
     /// Load a provider's implementation and its decrypted credentials.
@@ -564,6 +620,24 @@ impl SplitSyncService {
     pub async fn retry_failed_sync(&self, sync_record_id: Uuid) -> ApiResult<SplitSyncRecord> {
         let record = SplitSyncRecordRepository::find_by_id(&self.pool, sync_record_id)?
             .ok_or_else(|| ApiError::NotFound("Sync record not found".to_string()))?;
+        let transaction_id = match (record.transaction_split_id, record.released_transaction_id) {
+            (Some(split_id), _) => self.find_split(split_id)?.transaction_id,
+            (None, Some(released_from)) => released_from,
+            (None, None) => {
+                return Err(ApiError::NotFound(
+                    "The sync record no longer belongs to a transaction".to_string(),
+                ));
+            }
+        };
+        self.with_transaction_lock(transaction_id, move |service| async move {
+            service.retry_record(sync_record_id).await
+        })
+        .await
+    }
+
+    async fn retry_record(&self, sync_record_id: Uuid) -> ApiResult<SplitSyncRecord> {
+        let record = SplitSyncRecordRepository::find_by_id(&self.pool, sync_record_id)?
+            .ok_or_else(|| ApiError::NotFound("Sync record not found".to_string()))?;
 
         let current_retry_count = record.retry_count;
 
@@ -590,13 +664,7 @@ impl SplitSyncService {
         };
 
         // Fetch transaction and split
-        let mut conn = self.pool.get().map_err(|e| {
-            tracing::error!("Failed to get DB connection: {}", e);
-            ApiError::Internal
-        })?;
-        let split = transaction_splits::table
-            .find(split_id)
-            .first::<TransactionSplit>(&mut conn)?;
+        let split = self.find_split(split_id)?;
 
         let provider_id = record.split_provider_id;
 
@@ -1969,6 +2037,13 @@ impl SplitSyncService {
     ///
     /// JSON value with `status` field: "synced", "linked", "created", or "mismatch"
     pub async fn sync_transaction(&self, transaction_id: Uuid) -> ApiResult<serde_json::Value> {
+        self.with_transaction_lock(transaction_id, move |service| async move {
+            service.sync_all_buckets(transaction_id).await
+        })
+        .await
+    }
+
+    async fn sync_all_buckets(&self, transaction_id: Uuid) -> ApiResult<serde_json::Value> {
         let (transaction, splits_with_configs) =
             self.fetch_transaction_and_splits(transaction_id).await?;
 
@@ -2389,9 +2464,12 @@ impl SplitSyncService {
     /// The push still runs when a release fails; the release error is returned so the
     /// caller sees it, and the failed record keeps it visible.
     pub async fn sync_on_update(&self, transaction_id: Uuid) -> ApiResult<serde_json::Value> {
-        let released = self.release_expenses(transaction_id).await;
-        let pushed = self.push_on_update(transaction_id).await;
-        released.and(pushed)
+        self.with_transaction_lock(transaction_id, move |service| async move {
+            let released = service.release_expenses(transaction_id).await;
+            let pushed = service.push_on_update(transaction_id).await;
+            released.and(pushed)
+        })
+        .await
     }
 
     async fn push_on_update(&self, transaction_id: Uuid) -> ApiResult<serde_json::Value> {

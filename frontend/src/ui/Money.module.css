@@ -9,6 +9,12 @@
 .value {
   font-weight: 500;
 }
+.foreign {
+  cursor: help;
+}
+:is(a, button, [role='option']) .foreign {
+  cursor: inherit;
+}
 .pos {
   color: var(--pos);
 }

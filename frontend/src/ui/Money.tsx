@@ -1,6 +1,7 @@
 import { usePreferences } from '@/lib/preferences';
 import { Sign, SignDisplay, signOf, toNumber, type Decimalish } from '@/lib/format';
 import { cx } from './cx';
+import { ForeignMoney } from './ForeignMoney';
 import { useCountUp } from './useCountUp';
 import { MoneySize } from './types';
 import styles from './Money.module.css';
@@ -15,7 +16,11 @@ export interface MoneyProps {
    * Never: absolute value, no colour.
    */
   sign?: SignDisplay;
-  /** Converted equivalent shown under the native amount, e.g. `approx. €41.20`. */
+  /**
+   * Converted equivalent shown under the native amount, e.g. `approx. €41.20`. Leave it out and
+   * a figure in another currency shows its equivalent on hover instead. Pass null for neither,
+   * when the equivalent is already printed next to the figure.
+   */
   converted?: { amount: Decimalish; currency: string } | null;
   size?: MoneySize;
   className?: string;
@@ -42,8 +47,9 @@ export function Money({
   // Headline figures count up; inline amounts in lists and tables stay still.
   const rolling = useCountUp(toNumber(amount), size !== MoneySize.Inline);
   const showEq = converted && converted.currency !== code;
-  return (
-    <span className={cx(styles.money, size !== MoneySize.Inline && styles[size], className)}>
+  const classes = cx(styles.money, size !== MoneySize.Inline && styles[size], className);
+  const body = (
+    <>
       <data
         className={cx(styles.value, toneClass(signOf(amount), sign))}
         value={String(amount ?? '')}
@@ -55,6 +61,15 @@ export function Money({
           approx. {fmt.money(converted.amount, converted.currency, { sign })}
         </span>
       ) : null}
-    </span>
+    </>
+  );
+  const hint =
+    converted === undefined && code !== prefs.default_currency && signOf(amount) !== Sign.Zero;
+  return hint ? (
+    <ForeignMoney figure={{ amount, currency: code, sign }} className={classes}>
+      {body}
+    </ForeignMoney>
+  ) : (
+    <span className={classes}>{body}</span>
   );
 }

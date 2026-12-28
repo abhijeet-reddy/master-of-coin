@@ -87,6 +87,7 @@ export function AccountCard({ account, provider, converted, base }: AccountCardP
           amount={account.balance}
           currency={cur}
           sign={meta.liability ? SignDisplay.Auto : SignDisplay.Always}
+          converted={null}
         />
         {cur !== base ? (
           <span className={styles.eq}>

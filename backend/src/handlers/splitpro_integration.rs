@@ -84,7 +84,7 @@ pub async fn connect_splitpro(
     );
 
     // Validate credentials by calling user.me on the SplitPro instance
-    let provider = SplitProProvider::new();
+    let provider = SplitProProvider::new(state.provider_clients.splitpro.clone());
     use crate::services::split_provider::SplitProvider;
     let is_valid = provider
         .validate_credentials(&credentials_json)
@@ -274,7 +274,6 @@ pub async fn list_splitpro_friends(
         .ok_or_else(|| ApiError::InternalWithMessage("Missing session_token".to_string()))?;
 
     // Fetch friends from SplitPro via tRPC
-    let http_client = reqwest::Client::new();
     let input = serde_json::json!({});
     let encoded_input = crate::services::split_provider::superjson::encode_query_input(&input, &[]);
     let url = format!(
@@ -287,7 +286,9 @@ pub async fn list_splitpro_friends(
         "next-auth.session-token={}; __Secure-next-auth.session-token={}",
         session_token, session_token
     );
-    let response = http_client
+    let response = state
+        .provider_clients
+        .splitpro
         .get(&url)
         .header("Cookie", &cookie_header)
         .send()

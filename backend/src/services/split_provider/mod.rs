@@ -19,6 +19,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::Value;
 
+use crate::services::http_clients::ProviderClients;
 use crate::types::SplitProviderType;
 
 /// Build the canonical registry of **all** split-provider implementations.
@@ -31,13 +32,15 @@ use crate::types::SplitProviderType;
 /// 1. Create the module under `split_provider/`
 /// 2. Implement the `SplitProvider` trait
 /// 3. Register it here — no other file needs to change.
-pub fn all_providers() -> HashMap<SplitProviderType, Arc<dyn SplitProvider>> {
+pub fn all_providers(
+    clients: &ProviderClients,
+) -> HashMap<SplitProviderType, Arc<dyn SplitProvider>> {
     let mut providers: HashMap<SplitProviderType, Arc<dyn SplitProvider>> = HashMap::new();
 
-    let splitwise = Arc::new(SplitwiseProvider::new());
+    let splitwise = Arc::new(SplitwiseProvider::new(clients.splitwise.clone()));
     providers.insert(splitwise.provider_type(), splitwise);
 
-    let splitpro = Arc::new(SplitProProvider::new());
+    let splitpro = Arc::new(SplitProProvider::new(clients.splitpro.clone()));
     providers.insert(splitpro.provider_type(), splitpro);
 
     providers

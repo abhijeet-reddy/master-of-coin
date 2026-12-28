@@ -68,8 +68,13 @@ pub async fn get_truelayer_auth_url(
         query.account_id
     );
 
-    let (auth_url, state_str) =
-        bank_sync_service::generate_auth_url(&state.db, user_id, query.account_id).await?;
+    let (auth_url, state_str) = bank_sync_service::generate_auth_url(
+        &state.db,
+        &state.bank_providers,
+        user_id,
+        query.account_id,
+    )
+    .await?;
 
     Ok(Json(BankAuthUrlResponse {
         auth_url,
@@ -95,9 +100,14 @@ pub async fn truelayer_oauth_callback(
     tracing::info!("OAuth callback for user {} account {}", user_id, account_id);
 
     // Delegate to service for token exchange and provider creation
-    let catch_up_job =
-        bank_sync_service::handle_oauth_callback(&state.db, user_id, account_id, &query.code)
-            .await?;
+    let catch_up_job = bank_sync_service::handle_oauth_callback(
+        &state.db,
+        &state.bank_providers,
+        user_id,
+        account_id,
+        &query.code,
+    )
+    .await?;
 
     // Redirect to the frontend with success. After reconnecting an expired
     // connection the catch-up sync job is named so the app can open it.
@@ -352,7 +362,7 @@ pub async fn get_balance(
         return Err(ApiError::NotFound("Bank provider not found".to_string()));
     }
 
-    bank_sync_service::fetch_balance(&state.db, &provider_record).await
+    bank_sync_service::fetch_balance(&state.db, &state.bank_providers, &provider_record).await
 }
 
 /// List external bank accounts from the provider (for linking).
@@ -373,7 +383,7 @@ pub async fn list_external_accounts(
         return Err(ApiError::NotFound("Bank provider not found".to_string()));
     }
 
-    bank_sync_service::fetch_external_accounts(&provider_record).await
+    bank_sync_service::fetch_external_accounts(&state.bank_providers, &provider_record).await
 }
 
 /// Link a specific external bank account to this provider.

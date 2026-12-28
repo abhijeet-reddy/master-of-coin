@@ -108,12 +108,17 @@ pub async fn create_test_server_with_pool(db_pool: master_of_coin_backend::DbPoo
 pub async fn create_test_server_with_split_sync(
     split_sync: master_of_coin_backend::services::split_sync_service::SplitSyncService,
 ) -> TestServer {
+    create_test_server_with_state(|state| state.split_sync = Some(split_sync)).await
+}
+
+/// Like [`create_test_server`], after `change` has replaced parts of the app state.
+pub async fn create_test_server_with_state(change: impl FnOnce(&mut AppState)) -> TestServer {
     let config = create_test_config();
     let exchange_provider: Arc<dyn ExchangeRateProvider> =
         Arc::new(MockExchangeRateProvider::new());
     let mut state =
         AppState::with_exchange_provider(super::get_test_db_pool(), config, exchange_provider);
-    state.split_sync = Some(split_sync);
+    change(&mut state);
     TestServer::new(create_router(state)).expect("Failed to create test server")
 }
 

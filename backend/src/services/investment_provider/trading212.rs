@@ -58,10 +58,9 @@ pub struct Trading212Provider {
 }
 
 impl Trading212Provider {
-    pub fn new() -> Self {
-        Self {
-            client: Client::new(),
-        }
+    /// Create a Trading 212 provider that sends its requests through `client`
+    pub fn new(client: Client) -> Self {
+        Self { client }
     }
 
     /// Build the base URL from the environment setting.

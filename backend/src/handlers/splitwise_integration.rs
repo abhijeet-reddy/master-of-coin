@@ -45,14 +45,15 @@ pub struct SplitwiseFriend {
 /// the user_id. This allows the callback (which is a public endpoint) to
 /// identify the user without requiring authentication.
 pub async fn get_auth_url(
-    State(_state): State<AppState>,
+    State(app_state): State<AppState>,
     Extension(auth_context): Extension<AuthContext>,
 ) -> Result<Json<AuthUrlResponse>, ApiError> {
     let user_id = auth_context.user_id();
     tracing::info!("Generating Splitwise auth URL for user {}", user_id);
 
     // Create OAuth service
-    let oauth = SplitwiseOAuth::from_env().map_err(|e| ApiError::Configuration(e.to_string()))?;
+    let oauth = SplitwiseOAuth::from_env(app_state.provider_clients.splitwise.clone())
+        .map_err(|e| ApiError::Configuration(e.to_string()))?;
 
     // Generate signed state that embeds user_id (encrypted with ENCRYPTION_KEY)
     let state = utils::create_signed_state(user_id).map_err(|e| {
@@ -89,7 +90,8 @@ pub async fn oauth_callback(
     tracing::info!("OAuth state verified for user_id: {}", user_id);
 
     // Create OAuth service
-    let oauth = SplitwiseOAuth::from_env().map_err(|e| ApiError::Configuration(e.to_string()))?;
+    let oauth = SplitwiseOAuth::from_env(state.provider_clients.splitwise.clone())
+        .map_err(|e| ApiError::Configuration(e.to_string()))?;
 
     // Exchange code for tokens
     let tokens = oauth
@@ -182,8 +184,9 @@ pub async fn list_splitwise_friends(
         .ok_or_else(|| ApiError::InternalWithMessage("Missing access_token".to_string()))?;
 
     // Fetch friends from Splitwise API
-    let http_client = reqwest::Client::new();
-    let response = http_client
+    let response = state
+        .provider_clients
+        .splitwise
         .get("https://secure.splitwise.com/api/v3.0/get_friends")
         .bearer_auth(access_token)
         .send()

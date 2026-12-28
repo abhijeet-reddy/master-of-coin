@@ -17,7 +17,7 @@ use crate::types::BankProviderType;
 
 /// TrueLayer environment configuration
 #[derive(Debug, Clone)]
-enum TrueLayerEnvironment {
+pub enum TrueLayerEnvironment {
     Sandbox,
     Production,
 }
@@ -119,6 +119,21 @@ struct TrueLayerErrorResponse {
 }
 
 impl TrueLayerProvider {
+    /// Create a TrueLayerProvider that sends its requests through `http_client`
+    pub fn new(
+        http_client: Client,
+        client_id: String,
+        client_secret: String,
+        environment: TrueLayerEnvironment,
+    ) -> Self {
+        Self {
+            http_client,
+            client_id,
+            client_secret,
+            environment,
+        }
+    }
+
     /// Create a new TrueLayerProvider from environment variables
     ///
     /// Required env vars:
@@ -127,7 +142,7 @@ impl TrueLayerProvider {
     ///
     /// Optional:
     /// - `TRUELAYER_ENVIRONMENT` — "sandbox" (default) or "production"
-    pub fn from_env() -> Result<Self, BankProviderError> {
+    pub fn from_env(http_client: Client) -> Result<Self, BankProviderError> {
         let client_id = env::var("TRUELAYER_CLIENT_ID").map_err(|_| {
             BankProviderError::ConfigurationError("TRUELAYER_CLIENT_ID not set".to_string())
         })?;
@@ -149,12 +164,12 @@ impl TrueLayerProvider {
             environment
         );
 
-        Ok(Self {
-            http_client: Client::new(),
+        Ok(Self::new(
+            http_client,
             client_id,
             client_secret,
             environment,
-        })
+        ))
     }
 
     /// Build the token endpoint URL

@@ -112,17 +112,19 @@ pub async fn get_provider_friends(
                 .get("access_token")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| ApiError::InternalWithMessage("Missing access_token".to_string()))?;
-            fetch_splitwise_friends(access_token).await
+            fetch_splitwise_friends(&state.provider_clients.splitwise, access_token).await
         }
-        SplitProviderType::SplitPro => fetch_splitpro_friends(&credentials).await,
+        SplitProviderType::SplitPro => {
+            fetch_splitpro_friends(&state.provider_clients.splitpro, &credentials).await
+        }
     }
 }
 
 /// Fetch friends from Splitwise API
 async fn fetch_splitwise_friends(
+    http_client: &reqwest::Client,
     access_token: &str,
 ) -> Result<Json<Vec<SplitwiseFriendResponse>>, ApiError> {
-    let http_client = reqwest::Client::new();
     let response = http_client
         .get("https://secure.splitwise.com/api/v3.0/get_friends")
         .bearer_auth(access_token)
@@ -203,6 +205,7 @@ async fn fetch_splitwise_friends(
 
 /// Fetch friends from SplitPro via tRPC
 async fn fetch_splitpro_friends(
+    http_client: &reqwest::Client,
     credentials: &serde_json::Value,
 ) -> Result<Json<Vec<SplitwiseFriendResponse>>, ApiError> {
     let base_url = credentials
@@ -227,7 +230,6 @@ async fn fetch_splitpro_friends(
         "next-auth.session-token={}; __Secure-next-auth.session-token={}",
         session_token, session_token
     );
-    let http_client = reqwest::Client::new();
     let response = http_client
         .get(&url)
         .header("Cookie", &cookie_header)

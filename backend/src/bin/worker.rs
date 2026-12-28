@@ -34,6 +34,7 @@ use master_of_coin_backend::repositories::schedule::ScheduleRepository;
 use master_of_coin_backend::services::bank_provider::{
     self as bank_provider_registry, BankProvider,
 };
+use master_of_coin_backend::services::http_clients::ProviderClients;
 use master_of_coin_backend::services::investment_provider::{
     InvestmentProvider, Trading212Provider,
 };
@@ -96,23 +97,24 @@ async fn main() {
         tracing::info!("✅ Database migrations completed successfully");
     }
 
-    // 5. Initialize split providers (same pattern as SplitSyncService::new)
-    let split_providers = init_split_providers();
+    // 5. Initialize split providers on clients shared by the whole worker
+    let provider_clients = ProviderClients::build();
+    let split_providers = init_split_providers(&provider_clients);
     tracing::info!("Initialized {} split provider(s)", split_providers.len());
 
     // 6. Initialize investment providers
-    let investment_providers = init_investment_providers();
+    let investment_providers = init_investment_providers(&provider_clients);
     tracing::info!(
         "Initialized {} investment provider(s)",
         investment_providers.len()
     );
 
     // 7. Initialize bank providers
-    let bank_providers = bank_provider_registry::all_bank_providers();
+    let bank_providers = bank_provider_registry::all_bank_providers(&provider_clients);
     tracing::info!("Initialized {} bank provider(s)", bank_providers.len());
 
     // 8. Initialize SplitSyncService for bulk sync jobs
-    let sync_service = SplitSyncService::new(pool.clone());
+    let sync_service = SplitSyncService::with_providers(pool.clone(), split_providers.clone());
     tracing::info!("SplitSyncService initialized for bulk sync jobs");
 
     // 8. Read poll interval from environment
@@ -197,17 +199,21 @@ async fn health_handler(
 ///
 /// All provider registrations live in one place (`split_provider/mod.rs`), so
 /// adding a new provider never requires touching the worker binary.
-fn init_split_providers() -> HashMap<SplitProviderType, Arc<dyn SplitProvider>> {
-    all_providers()
+fn init_split_providers(
+    clients: &ProviderClients,
+) -> HashMap<SplitProviderType, Arc<dyn SplitProvider>> {
+    all_providers(clients)
 }
 
 /// Initialize investment providers for portfolio sync jobs
-fn init_investment_providers() -> HashMap<InvestmentProviderType, Arc<dyn InvestmentProvider>> {
+fn init_investment_providers(
+    clients: &ProviderClients,
+) -> HashMap<InvestmentProviderType, Arc<dyn InvestmentProvider>> {
     let mut providers: HashMap<InvestmentProviderType, Arc<dyn InvestmentProvider>> =
         HashMap::new();
 
     // Register Trading 212 provider
-    let trading212 = Arc::new(Trading212Provider::new());
+    let trading212 = Arc::new(Trading212Provider::new(clients.trading212.clone()));
     providers.insert(InvestmentProviderType::Trading212, trading212);
 
     // Future investment providers can be added here

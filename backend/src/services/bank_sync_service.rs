@@ -24,7 +24,7 @@ use crate::models::bank_sync::{
 use crate::models::transaction::NewTransaction;
 use crate::repositories;
 use crate::repositories::bank_sync::{LinkedImportOutcome, LinkedImportRow, RowFailure};
-use crate::services::bank_provider::{BankProvider, BankProviderError, TrueLayerProvider};
+use crate::services::bank_provider::{BankProvider, BankProviderError, BankProviders};
 use crate::types::BankProviderType;
 use crate::utils::encryption;
 
@@ -45,22 +45,35 @@ const CONSENT_EXPIRY_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 
 // ─── OAuth & Connection ──────────────────────────────────────────────
 
+/// The TrueLayer provider, or the configuration error the user sees without it.
+fn truelayer(providers: &BankProviders) -> ApiResult<&dyn BankProvider> {
+    providers
+        .get(&BankProviderType::TrueLayer)
+        .map(|provider| provider.as_ref())
+        .ok_or_else(|| {
+            ApiError::Configuration(
+                "TrueLayer not configured: set TRUELAYER_CLIENT_ID and TRUELAYER_CLIENT_SECRET"
+                    .to_string(),
+            )
+        })
+}
+
 /// Generate a TrueLayer OAuth authorization URL.
 ///
-/// Creates the provider, generates a signed state embedding user_id + account_id,
+/// Generates a signed state embedding user_id + account_id,
 /// and returns the auth URL + state. See [`auth_url_for`].
 pub async fn generate_auth_url(
     pool: &DbPool,
+    providers: &BankProviders,
     user_id: Uuid,
     account_id: Uuid,
 ) -> ApiResult<(String, String)> {
-    let provider = TrueLayerProvider::from_env()
-        .map_err(|e| ApiError::Configuration(format!("TrueLayer not configured: {}", e)))?;
+    let provider = truelayer(providers)?;
 
     let redirect_uri = std::env::var("TRUELAYER_REDIRECT_URI")
         .map_err(|_| ApiError::Configuration("TRUELAYER_REDIRECT_URI not set".to_string()))?;
 
-    auth_url_for(pool, &provider, user_id, account_id, &redirect_uri).await
+    auth_url_for(pool, provider, user_id, account_id, &redirect_uri).await
 }
 
 /// Build the link the user follows to connect (or reconnect) an account's bank.
@@ -126,17 +139,17 @@ fn can_renew(record: &BankProviderRecord) -> bool {
 /// connection, if any (see [`complete_oauth_callback`]).
 pub async fn handle_oauth_callback(
     pool: &DbPool,
+    providers: &BankProviders,
     user_id: Uuid,
     account_id: Uuid,
     code: &str,
 ) -> ApiResult<Option<Uuid>> {
-    let provider = TrueLayerProvider::from_env()
-        .map_err(|e| ApiError::Configuration(format!("TrueLayer not configured: {}", e)))?;
+    let provider = truelayer(providers)?;
 
     let redirect_uri = std::env::var("TRUELAYER_REDIRECT_URI")
         .map_err(|_| ApiError::Configuration("TRUELAYER_REDIRECT_URI not set".to_string()))?;
 
-    complete_oauth_callback(pool, &provider, user_id, account_id, code, &redirect_uri).await
+    complete_oauth_callback(pool, provider, user_id, account_id, code, &redirect_uri).await
 }
 
 /// Exchange the callback's code and store the connection.
@@ -303,6 +316,7 @@ pub async fn store_connection(
 /// Decrypts credentials, calls the provider API, and returns formatted balance.
 pub async fn fetch_balance(
     pool: &DbPool,
+    providers: &BankProviders,
     record: &BankProviderRecord,
 ) -> ApiResult<Json<BankBalanceResponse>> {
     ensure_connected(record)?;
@@ -311,10 +325,9 @@ pub async fn fetch_balance(
         .as_deref()
         .ok_or_else(|| ApiError::BadRequest("No external bank account linked".to_string()))?;
 
-    let provider = TrueLayerProvider::from_env()
-        .map_err(|e| ApiError::Configuration(format!("TrueLayer not configured: {}", e)))?;
+    let provider = truelayer(providers)?;
 
-    let (access_token, current) = get_valid_access_token(pool, record, &provider).await?;
+    let (access_token, current) = get_valid_access_token(pool, record, provider).await?;
 
     let balance = match provider
         .fetch_balance(&access_token, external_account_id)
@@ -342,11 +355,11 @@ pub async fn fetch_balance(
 ///
 /// Decrypts credentials and calls the provider API.
 pub async fn fetch_external_accounts(
+    providers: &BankProviders,
     record: &BankProviderRecord,
 ) -> ApiResult<Json<Vec<ExternalBankAccountResponse>>> {
     ensure_connected(record)?;
-    let provider = TrueLayerProvider::from_env()
-        .map_err(|e| ApiError::Configuration(format!("TrueLayer not configured: {}", e)))?;
+    let provider = truelayer(providers)?;
 
     let access_token = decrypt_access_token(record)?;
 

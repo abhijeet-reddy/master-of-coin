@@ -12,6 +12,7 @@ pub mod debt_service;
 pub mod debt_transaction_service;
 pub mod drift_detection_service;
 pub mod exchange_rate_service;
+pub mod http_clients;
 pub mod import_service;
 pub mod investment_provider;
 pub mod live_exchange_rate;

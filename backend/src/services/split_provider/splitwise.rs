@@ -4,6 +4,7 @@ use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::services::http_clients::build_client;
 use crate::types::SplitProviderType;
 
 use super::{
@@ -22,16 +23,19 @@ impl SplitwiseProvider {
     const BASE_URL: &'static str = "https://secure.splitwise.com/api/v3.0";
     const OAUTH_BASE_URL: &'static str = "https://secure.splitwise.com";
 
-    /// Create a new Splitwise provider instance
-    pub fn new() -> Self {
-        Self::with_base_url(Self::BASE_URL)
+    /// Create a Splitwise provider that sends its requests through `http_client`
+    pub fn new(http_client: Client) -> Self {
+        Self {
+            http_client,
+            base_url: Self::BASE_URL.to_string(),
+        }
     }
 
     /// Create a provider that talks to a different API root, so tests can capture
     /// the exact requests sent instead of reaching the real Splitwise API.
     pub fn with_base_url(base_url: impl Into<String>) -> Self {
         Self {
-            http_client: Client::new(),
+            http_client: build_client(),
             base_url: base_url.into(),
         }
     }
@@ -95,12 +99,6 @@ impl SplitwiseProvider {
             StatusCode::TOO_MANY_REQUESTS => SplitProviderError::RateLimited(None),
             _ => SplitProviderError::ApiError(format!("HTTP {}: {}", status, body)),
         }
-    }
-}
-
-impl Default for SplitwiseProvider {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

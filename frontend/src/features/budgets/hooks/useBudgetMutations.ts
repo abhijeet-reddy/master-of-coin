@@ -1,6 +1,6 @@
 /**
- * Budget and range writes. Every write refreshes whatever reads budget
- * spending: the budgets pages, the dashboard and the status strip.
+ * Budget and range writes. They change budgets and nothing else, and every
+ * reader of budgets (pages, dashboard panel, status strip) shares their keys.
  */
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import {
@@ -24,7 +24,7 @@ import {
 import { buildRangeRequest, type RangeFormValues } from '../forms/rangeForm';
 
 function refreshBudgets(qc: QueryClient) {
-  for (const k of [keys.budgets.all, keys.dashboard]) void qc.invalidateQueries({ queryKey: k });
+  void qc.invalidateQueries({ queryKey: keys.budgets.all });
 }
 
 /**

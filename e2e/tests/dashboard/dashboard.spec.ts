@@ -66,7 +66,7 @@ test.describe("Dashboard", () => {
     authenticatedPage: page,
   }) => {
     const request = page.waitForRequest((r) =>
-      /\/api\/v1\/dashboard\?tz=/.test(r.url()),
+      /\/api\/v1\/analytics\/category-breakdown\?tz=/.test(r.url()),
     );
     await page.reload();
     expect(new URL((await request).url()).searchParams.get("tz")).toBe(
@@ -78,6 +78,33 @@ test.describe("Dashboard", () => {
       await expect(panel.getByText("This month", { exact: true })).toBeVisible();
       await expect(panel.getByText(/30 days/)).toHaveCount(0);
     }
+  });
+
+  test("a slow section keeps its skeleton while the others appear", async ({
+    authenticatedPage: page,
+  }) => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route(
+      "**/api/v1/analytics/category-breakdown*",
+      async (route) => {
+        await held;
+        await route.continue();
+      },
+    );
+    await page.reload();
+
+    const busy = (name: string) =>
+      page
+        .getByRole("region", { name, exact: true })
+        .locator("[aria-busy='true']");
+    const slow = ["Spend by category", "Top spend"];
+    for (const name of PANELS.filter((n) => !slow.includes(n)))
+      await expect(busy(name)).toHaveCount(0);
+    for (const name of slow) await expect(busy(name)).toHaveCount(1);
+
+    release();
+    for (const name of slow) await expect(busy(name)).toHaveCount(0);
   });
 
   test("net worth notes that past points use today's rates", async ({

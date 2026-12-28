@@ -1,5 +1,4 @@
 import { CircleCheck, OctagonAlert, TriangleAlert } from 'lucide-react';
-import { useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { BudgetHealth } from '@/api/types';
 import { usePreferences } from '@/lib/preferences';
@@ -14,7 +13,7 @@ import {
   Skeleton,
   buttonClass,
 } from '@/ui';
-import { useSummary } from '../hooks/useDashboardQueries';
+import { useBudgetList } from '../hooks/useDashboardQueries';
 import { budgetRows, healthLabel, healthTone, type BudgetRow } from '../lib/dashboardModel';
 import { PanelState } from '@/ui/PanelState';
 import styles from './Dashboard.module.css';
@@ -25,24 +24,26 @@ const HEALTH_ICON = {
   [BudgetHealth.Over]: OctagonAlert,
 };
 
+const SHOWN = 4;
+
 /** The four most-used budgets, each with a pace tick for time elapsed. */
 export function BudgetsPanel() {
-  const summary = useSummary();
-  const count = summary.data?.budget_statuses.length;
+  const budgets = useBudgetList();
+  const rows = budgetRows(budgets.data ?? [], new Date());
   return (
     <Panel
       title="Budgets"
       actions={
         <Link to="/budgets" className={buttonClass(ButtonVariant.Ghost, ControlSize.Sm)}>
-          {count ? `All ${count}` : 'Budgets'}
+          {rows.length ? `All ${rows.length}` : 'Budgets'}
         </Link>
       }
     >
       <PanelState
-        query={summary}
+        query={budgets}
         skeleton={<Skeleton lines={8} height={12} />}
-        empty={(s) =>
-          s.budget_statuses.length === 0 ? (
+        empty={() =>
+          rows.length === 0 ? (
             <EmptyState
               compact
               title="No budgets yet"
@@ -56,14 +57,13 @@ export function BudgetsPanel() {
           ) : null
         }
       >
-        {(s) => <BudgetList statuses={s.budget_statuses} />}
+        {() => <BudgetList rows={rows.slice(0, SHOWN)} />}
       </PanelState>
     </Panel>
   );
 }
 
-function BudgetList({ statuses }: { statuses: Parameters<typeof budgetRows>[0] }) {
-  const rows = useMemo(() => budgetRows(statuses, new Date()), [statuses]);
+function BudgetList({ rows }: { rows: BudgetRow[] }) {
   return (
     <div className={styles.stack}>
       <ul className={`${styles.budgets} moc-stagger`}>

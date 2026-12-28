@@ -1,24 +1,57 @@
 /**
- * Every query the dashboard reads. Keys are shared with the status strip and
- * the rest of the app, so a panel and the strip never fetch the same thing twice.
+ * Every query the dashboard reads, one per section, so a slow section never
+ * holds up another and a write refetches only what it changed. Keys are shared
+ * with the status strip and the rest of the app, so a panel and the strip never
+ * fetch the same thing twice.
  */
 import { useQuery } from '@tanstack/react-query';
 import { getAccounts } from '@/api/accounts';
-import { getMonthlyTotals, getNetWorthHistory, HistoryInterval } from '@/api/analytics';
+import {
+  getCategorySpend,
+  getMonthlyTotals,
+  getNetWorthHistory,
+  getNetWorthTotal,
+  HistoryInterval,
+} from '@/api/analytics';
 import { listBankProviders } from '@/api/bankProviders';
+import { getBudgets } from '@/api/budgets';
 import { getCategories } from '@/api/categories';
-import { getDashboardSummary } from '@/api/dashboard';
 import { fetchExchangeRates } from '@/api/exchangeRates';
 import { listProviders } from '@/api/investmentProviders';
 import { keys } from '@/api/keys';
+import { getTransactions } from '@/api/transactions';
 import type { CurrencyCode } from '@/api/types';
 
 const MINUTE = 60_000;
+const RECENT_PARAMS = { limit: 10 };
 const HISTORY_PARAMS = { interval: HistoryInterval.Month };
 export const MONTHS = 12;
 
-export const useSummary = () =>
-  useQuery({ queryKey: keys.dashboard, queryFn: getDashboardSummary, staleTime: MINUTE });
+export const useNetWorthTotal = () =>
+  useQuery({
+    queryKey: keys.analytics.netWorthTotal,
+    queryFn: getNetWorthTotal,
+    staleTime: MINUTE,
+  });
+
+/** The latest transactions. Cached like any ledger page, so ledger writes refresh it. */
+export const useRecentTransactions = () =>
+  useQuery({
+    queryKey: keys.transactions.list(RECENT_PARAMS),
+    queryFn: () => getTransactions(RECENT_PARAMS),
+    select: (page) => page.data,
+    staleTime: MINUTE,
+  });
+
+export const useBudgetList = () =>
+  useQuery({ queryKey: keys.budgets.list(), queryFn: getBudgets, staleTime: MINUTE });
+
+export const useCategorySpend = () =>
+  useQuery({
+    queryKey: keys.analytics.categorySpend,
+    queryFn: getCategorySpend,
+    staleTime: MINUTE,
+  });
 
 export const useNetWorthHistory = () =>
   useQuery({

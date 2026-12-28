@@ -1,6 +1,6 @@
 /**
- * Person writes. Debts show on the dashboard and settling adds a transaction,
- * so the writes refresh those as well.
+ * Person writes. A new or deleted person has no transactions, a renamed one
+ * shows up in split names, and settling adds a transaction.
  */
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { keys } from '@/api/keys';
@@ -17,14 +17,8 @@ import { toast } from '@/ui';
 import { buildPersonCreate, buildPersonUpdate, type PersonFormValues } from '../forms/personForm';
 import { buildSettleRequest, type SettleFormValues } from '../forms/settleForm';
 
-function refresh(qc: QueryClient, withLedger = false) {
-  void qc.invalidateQueries({ queryKey: keys.people.all });
-  void qc.invalidateQueries({ queryKey: keys.dashboard });
-  if (withLedger) {
-    void qc.invalidateQueries({ queryKey: keys.transactions.all });
-    void qc.invalidateQueries({ queryKey: keys.accounts.all });
-    void qc.invalidateQueries({ queryKey: keys.analytics.all });
-  }
+function refresh(qc: QueryClient, also: readonly (readonly unknown[])[] = []) {
+  for (const k of [keys.people.all, ...also]) void qc.invalidateQueries({ queryKey: k });
 }
 
 export function useSavePerson(before: Person | undefined) {
@@ -35,7 +29,7 @@ export function useSavePerson(before: Person | undefined) {
         ? updatePerson(before.id, buildPersonUpdate(v, before))
         : createPerson(buildPersonCreate(v)),
     onSuccess: (saved) => {
-      refresh(qc, !!before);
+      refresh(qc, before ? [keys.transactions.all] : []);
       toast.success(before ? 'Person saved' : 'Person added', { description: saved.name });
     },
   });
@@ -58,7 +52,7 @@ export function useSettle(person: Person) {
   return useMutation({
     mutationFn: (v: SettleFormValues) => settleDebt(person.id, buildSettleRequest(v)),
     onSuccess: () => {
-      refresh(qc, true);
+      refresh(qc, [keys.transactions.all, keys.accounts.all, keys.analytics.all, keys.budgets.all]);
       toast.success('Debt settled', { description: person.name });
     },
   });

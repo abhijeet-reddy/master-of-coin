@@ -1,6 +1,4 @@
-import { useMemo } from 'react';
 import { Link } from 'react-router-dom';
-import type { DashboardBudgetStatus } from '@/api/types';
 import { usePreferences } from '@/lib/preferences';
 import {
   Badge,
@@ -19,7 +17,7 @@ import {
   Tr,
   buttonClass,
 } from '@/ui';
-import { useSummary } from '@/features/dashboard/hooks/useDashboardQueries';
+import { useBudgetList } from '@/features/dashboard/hooks/useDashboardQueries';
 import {
   budgetRows,
   healthLabel,
@@ -31,19 +29,20 @@ import styles from './Reports.module.css';
 
 /** Every budget in its current period, most used first, each in its own currency. */
 export function BudgetsTab() {
-  const summary = useSummary();
+  const budgets = useBudgetList();
+  const rows = budgetRows(budgets.data ?? [], new Date());
   return (
     <div className={styles.tabBody}>
       <Panel title="Budgets" actions={<span className={styles.meta}>Current period</span>} flush>
         <PanelState
-          query={summary}
+          query={budgets}
           skeleton={
             <div className={styles.pad}>
               <Skeleton lines={6} height={12} />
             </div>
           }
-          empty={(s) =>
-            s.budget_statuses.length === 0 ? (
+          empty={() =>
+            rows.length === 0 ? (
               <EmptyState
                 compact
                 title="No budgets yet"
@@ -60,15 +59,14 @@ export function BudgetsTab() {
             ) : null
           }
         >
-          {(s) => <BudgetTable statuses={s.budget_statuses} />}
+          {() => <BudgetTable rows={rows} />}
         </PanelState>
       </Panel>
     </div>
   );
 }
 
-function BudgetTable({ statuses }: { statuses: DashboardBudgetStatus[] }) {
-  const rows = useMemo(() => budgetRows(statuses, new Date(), statuses.length), [statuses]);
+function BudgetTable({ rows }: { rows: BudgetRow[] }) {
   return (
     <>
       <p className={`${styles.summary} ${styles.pad}`}>{budgetCountText(rows)}</p>

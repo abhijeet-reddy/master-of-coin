@@ -3,7 +3,7 @@ import { AreaChart } from '@/charts';
 import { DateStyle, SignDisplay } from '@/lib/format';
 import { usePreferences } from '@/lib/preferences';
 import { EmptyState, Money, MoneySize, Panel, Skeleton, Stat, StatGroup } from '@/ui';
-import { useNetWorthHistory, useSummary } from '../hooks/useDashboardQueries';
+import { useNetWorthHistory, useNetWorthTotal } from '../hooks/useDashboardQueries';
 import { balanceSheet, netWorthDelta, type NetWorthDelta } from '../lib/dashboardModel';
 import type { NetWorthPoint } from '@/api/types/analytics';
 import { PanelState } from '@/ui/PanelState';
@@ -11,10 +11,10 @@ import styles from './Dashboard.module.css';
 
 /** Hero net worth, change over the history, assets vs liabilities and the 12 month line. */
 export function NetWorthPanel() {
-  const summary = useSummary();
+  const total = useNetWorthTotal();
   const history = useNetWorthHistory();
   const { prefs } = usePreferences();
-  const currency = summary.data?.currency ?? prefs.default_currency;
+  const currency = total.data?.currency ?? prefs.default_currency;
   return (
     <Panel
       title="Net worth"
@@ -22,11 +22,11 @@ export function NetWorthPanel() {
       flush
     >
       <div className={styles.pad}>
-        <PanelState query={summary} skeleton={<Skeleton height={64} width="60%" />}>
-          {(s) => (
+        <PanelState query={total} skeleton={<Skeleton height={64} width="60%" />}>
+          {(t) => (
             <div className={styles.hero}>
               <span className={styles.kicker}>Total net worth</span>
-              <Money amount={s.net_worth} currency={currency} size={MoneySize.Hero} />
+              <Money amount={t.total} currency={currency} size={MoneySize.Hero} />
             </div>
           )}
         </PanelState>

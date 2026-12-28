@@ -364,35 +364,11 @@ export interface BudgetRangeRequest {
   end_date: string | null;
 }
 
-// Dashboard types
-// Raw budget status from backend API
-export interface BudgetStatus {
-  budget_id: string;
-  current_spending: string;
-  limit_amount: string;
-  percentage_used: number;
-  is_over_budget: boolean;
-}
-
-/** Budget health for the current period (`GET /dashboard`, snake_case on the wire). */
+/** Budget health for the current period (snake_case on the wire). */
 export enum BudgetHealth {
   OnTrack = 'on_track',
   Warning = 'warning',
   Over = 'over',
-}
-
-/** A budget's current period as `GET /dashboard` reports it, in the budget's own currency. */
-export interface DashboardBudgetStatus extends BudgetStatus {
-  name: string;
-  remaining: string;
-  status: BudgetHealth;
-  period: BudgetPeriod;
-  /** `YYYY-MM-DD`, inclusive. */
-  period_start: string;
-  /** `YYYY-MM-DD`, inclusive. */
-  period_end: string;
-  days_left: number;
-  currency: string;
 }
 
 // Enriched budget status with full details
@@ -408,31 +384,8 @@ export interface EnrichedBudgetStatus {
   end_date?: string;
 }
 
-export interface CategoryBreakdownItem {
-  category_id?: string;
-  category_name?: string;
-  total: string;
-  percentage: number;
-}
-
 export interface SpendingTrendPoint {
   date: string;
   amount: number;
   month?: string;
-}
-
-export interface DebtOverview {
-  total_owed_to_me: string;
-  total_i_owe: string;
-}
-
-export interface DashboardSummary {
-  net_worth: string;
-  /** Currency every total in the summary is expressed in (the user's default). */
-  currency: string;
-  recent_transactions: Transaction[];
-  budget_statuses: DashboardBudgetStatus[];
-  category_breakdown: CategoryBreakdownItem[];
-  top_spending_categories: CategoryBreakdownItem[];
-  debt_overview: DebtOverview;
 }

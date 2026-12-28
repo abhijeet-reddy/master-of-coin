@@ -10,7 +10,6 @@ export const keys = {
   me: ['auth', 'me'] as const,
   version: ['version'] as const,
   preferences: ['preferences'] as const,
-  dashboard: ['dashboard'] as const,
   accounts: {
     all: ['accounts'] as const,
     /** Active and archived; the accounts page. */
@@ -59,6 +58,8 @@ export const keys = {
   analytics: {
     all: ['analytics'] as const,
     monthly: (months: number) => ['analytics', 'monthly', months] as const,
+    netWorthTotal: ['analytics', 'net-worth-total'] as const,
+    categorySpend: ['analytics', 'category-breakdown'] as const,
     netWorth: (params: object) => ['analytics', 'net-worth', params] as const,
     spendingTrend: (params: object) => ['analytics', 'spending-trend', params] as const,
   },

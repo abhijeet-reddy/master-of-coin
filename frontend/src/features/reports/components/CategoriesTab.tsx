@@ -14,28 +14,26 @@ import {
   Th,
   Tr,
 } from '@/ui';
-import { useSummary } from '@/features/dashboard/hooks/useDashboardQueries';
+import { useCategorySpend } from '@/features/dashboard/hooks/useDashboardQueries';
 import { categoryShares, type CategoryShare } from '@/features/dashboard/lib/dashboardModel';
 import styles from './Reports.module.css';
 
 /** Spend by category from the server breakdown, which always covers the current calendar month. */
 export function CategoriesTab() {
-  const summary = useSummary();
+  const spend = useCategorySpend();
   return (
     <div className={styles.tabBody}>
       <Panel title="Spend by category" actions={<span className={styles.meta}>This month</span>}>
         <PanelState
-          query={summary}
+          query={spend}
           skeleton={<Skeleton lines={8} height={12} />}
           empty={(s) =>
-            categoryShares(s.category_breakdown).slices.length === 0 ? (
+            categoryShares(s.categories).slices.length === 0 ? (
               <EmptyState compact title="No spending this month yet" />
             ) : null
           }
         >
-          {(s) => (
-            <Breakdown share={categoryShares(s.category_breakdown, 10)} currency={s.currency} />
-          )}
+          {(s) => <Breakdown share={categoryShares(s.categories, 10)} currency={s.currency} />}
         </PanelState>
       </Panel>
     </div>

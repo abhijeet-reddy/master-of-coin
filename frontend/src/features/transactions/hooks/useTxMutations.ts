@@ -27,12 +27,14 @@ import type {
 import { toast } from '@/ui';
 import type { TxSubmitPlan } from '../forms/transactionForm';
 
-/** Everything a transaction write can change: lists, balances, debts, budgets, charts, sync tags. */
+/**
+ * Everything a transaction write can change: lists, balances, debts, budgets, net worth and
+ * spend, sync tags. Categories, provider links, rates and jobs stay cached.
+ */
 export function invalidateAfterWrite(qc: QueryClient) {
   for (const key of [
     keys.transactions.all,
     keys.accounts.all,
-    keys.dashboard,
     keys.analytics.all,
     keys.people.all,
     keys.budgets.all,

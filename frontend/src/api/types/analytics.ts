@@ -20,3 +20,21 @@ export interface SpendingTrendDay {
   date: string;
   amount: string;
 }
+
+export interface NetWorthTotal {
+  total: string;
+  currency: string;
+}
+
+export interface CategoryBreakdownItem {
+  category_id?: string;
+  category_name?: string;
+  total: string;
+  percentage: number;
+}
+
+/** This month's spend by category, largest first. */
+export interface CategorySpend {
+  currency: string;
+  categories: CategoryBreakdownItem[];
+}

@@ -1,11 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  AccountType,
-  BudgetHealth,
-  type Account,
-  type DashboardBudgetStatus,
-  type Person,
-} from '@/api/types';
+import { AccountType, BudgetHealth, type Account, type Budget, type Person } from '@/api/types';
 import {
   activityRows,
   balanceSheet,
@@ -113,29 +107,46 @@ describe('periodElapsed', () => {
 });
 
 describe('budgetRows', () => {
-  const status = (id: string, pct: number): DashboardBudgetStatus => ({
-    budget_id: id,
+  const budget = (id: string, pct: number): Budget => ({
+    id,
     name: id,
+    filters: {},
+    active_range: {
+      id: 'r',
+      budget_id: id,
+      limit_amount: '2',
+      period: 'MONTHLY',
+      start_date: '2026-09-01',
+      end_date: '2026-09-30',
+    },
     current_spending: '1',
-    limit_amount: '2',
     remaining: '1',
     percentage_used: pct,
-    is_over_budget: pct > 100,
     status: pct > 100 ? BudgetHealth.Over : BudgetHealth.OnTrack,
-    period: 'MONTHLY',
-    period_start: '2026-09-01',
-    period_end: '2026-09-30',
     days_left: 3,
     currency: 'EUR',
   });
-  it('sorts by usage and keeps the top four', () => {
-    const rows = budgetRows(
-      [status('a', 10), status('b', 120), status('c', 50), status('d', 90), status('e', 5)],
-      new Date(2026, 8, 15)
-    );
-    expect(rows.map((r) => r.id)).toEqual(['b', 'd', 'c', 'a']);
-    expect(rows[0].health).toBe(BudgetHealth.Over);
-    expect(rows[0].pace).toBe(50);
+  const today = new Date(2026, 8, 15);
+
+  it('sorts by usage', () => {
+    const rows = budgetRows([budget('a', 10), budget('b', 120), budget('c', 50)], today);
+    expect(rows.map((r) => r.id)).toEqual(['b', 'c', 'a']);
+    expect(rows[0]).toEqual({
+      id: 'b',
+      name: 'b',
+      percent: 120,
+      pace: 50,
+      health: BudgetHealth.Over,
+      spent: '1',
+      limit: '2',
+      currency: 'EUR',
+      daysLeft: 3,
+    });
+  });
+
+  it('leaves out a budget with no limit running today', () => {
+    const idle: Budget = { id: 'idle', name: 'Idle', filters: {} };
+    expect(budgetRows([idle, budget('a', 10)], today).map((r) => r.id)).toEqual(['a']);
   });
 });
 

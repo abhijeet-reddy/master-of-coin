@@ -130,6 +130,16 @@ Response: 200 OK
 }
 ```
 
+The web app does not use this combined endpoint. Its dashboard loads each section on its own,
+so a slow section never holds up another:
+
+| Section | Endpoint |
+| --- | --- |
+| Net worth | `GET /analytics/net-worth` returns `{ total, currency }` |
+| Spend by category | `GET /analytics/category-breakdown?tz=Europe/Dublin` returns `{ currency, categories }` for the current calendar month |
+| Budgets | `GET /budgets` |
+| Recent activity | `GET /transactions?limit=10` |
+
 ### Transactions
 
 #### List Transactions

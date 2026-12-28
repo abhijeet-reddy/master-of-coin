@@ -4035,9 +4035,8 @@ async fn test_failed_remote_delete_is_recorded_and_retry_deletes() {
     }
 }
 
-/// DELETE /transactions/:id?is_permanent=true through the real handler, with the
-/// fixture's stub as the app's split sync service (#116).
-async fn permanent_delete_via_api(fx: &GroupFixture, transaction_id: Uuid) -> (u16, String) {
+/// A login token for the fixture's user, for the tests that go through a real handler.
+fn fixture_token(fx: &GroupFixture) -> String {
     let user = {
         let mut conn = fx.pool.get().unwrap();
         master_of_coin_backend::schema::users::table
@@ -4045,7 +4044,13 @@ async fn permanent_delete_via_api(fx: &GroupFixture, transaction_id: Uuid) -> (u
             .first::<master_of_coin_backend::models::User>(&mut conn)
             .unwrap()
     };
-    let token = generate_test_token(&user, &create_test_jwt_config());
+    generate_test_token(&user, &create_test_jwt_config())
+}
+
+/// DELETE /transactions/:id?is_permanent=true through the real handler, with the
+/// fixture's stub as the app's split sync service (#116).
+async fn permanent_delete_via_api(fx: &GroupFixture, transaction_id: Uuid) -> (u16, String) {
+    let token = fixture_token(fx);
     let server = create_test_server_with_split_sync(fx.service.clone()).await;
     let response = delete_authenticated(
         &server,
@@ -4998,6 +5003,7 @@ async fn test_a_skip_sync_transaction_synced_by_hand_is_updated_on_edit() {
 fn add_splitpro_person(fx: &GroupFixture, name: &str) -> Uuid {
     let mut conn = fx.pool.get().unwrap();
     let encrypted = encryption::encrypt_credentials(&json!({
+        "base_url": "http://splitpro.test:3002/",
         "splitpro_user_id": 900001,
         "splitpro_user_name": "Group Payer",
         "api_key": "stub-token",
@@ -5612,6 +5618,146 @@ async fn test_retrying_a_linked_record_updates_its_expense_instead_of_creating_a
         retried.last_error, None,
         "a successful re-push clears the old failure reason (#146)"
     );
+}
+
+// ============================================================================
+// #178: sync status names the record's own provider and links to its own expense
+// ============================================================================
+
+/// GET /splits/:id/sync-status for a person's row, which must hold exactly one record.
+async fn sync_status_via_api(
+    fx: &GroupFixture,
+    service: &SplitSyncService,
+    split_id: Uuid,
+) -> serde_json::Value {
+    let server = create_test_server_with_split_sync(service.clone()).await;
+    let response = get_authenticated(
+        &server,
+        &format!("/api/v1/splits/{}/sync-status", split_id),
+        &fixture_token(fx),
+    )
+    .await;
+    assert_status(&response, 200);
+    let mut statuses: Vec<serde_json::Value> = extract_json(response);
+    assert_eq!(statuses.len(), 1, "{:?}", statuses);
+    statuses.remove(0)
+}
+
+/// Every record used to be reported as Splitwise and linked to splitwise.com, so a
+/// SplitPro split opened a stranger's Splitwise expense, or none at all.
+#[tokio::test]
+async fn test_sync_status_names_each_records_provider_and_link() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let arpit = fx.person_ids[0];
+    let (service, _splitpro, splitpro_id, nikil) = with_splitpro_nikil(&fx);
+    let transaction = fx.add_transaction_with_group(
+        "Two-provider links",
+        "-178.00",
+        "2026-12-01T12:00:00Z",
+        None,
+        &[arpit, nikil],
+    );
+    service.sync_transaction(transaction).await.unwrap();
+
+    let status = sync_status_via_api(&fx, &service, split_id_for(&fx, transaction, arpit)).await;
+    let expense = status["external_expense_id"].as_str().expect("linked");
+    assert_eq!(status["split_provider_id"], json!(fx.provider_id));
+    assert_eq!(status["provider_type"], "splitwise");
+    assert_eq!(
+        status["external_url"],
+        format!("https://www.splitwise.com/expenses/{}", expense)
+    );
+
+    let status = sync_status_via_api(&fx, &service, split_id_for(&fx, transaction, nikil)).await;
+    let expense = status["external_expense_id"].as_str().expect("linked");
+    assert_eq!(status["split_provider_id"], json!(splitpro_id));
+    assert_eq!(status["provider_type"], "splitpro");
+    assert_eq!(
+        status["external_url"],
+        format!("http://splitpro.test:3002/expenses/{}", expense)
+    );
+}
+
+/// POST /splits/:id/retry-sync answers with the same shape, and had the same bug.
+#[tokio::test]
+async fn test_retry_sync_answers_with_the_records_provider_and_link() {
+    use master_of_coin_backend::schema::split_sync_records;
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let (service, _splitpro, splitpro_id, nikil) = with_splitpro_nikil(&fx);
+    let transaction = fx.add_transaction_with_group(
+        "SplitPro retry link",
+        "-178.50",
+        "2026-12-01T12:00:00Z",
+        None,
+        &[nikil],
+    );
+    service.sync_transaction(transaction).await.unwrap();
+    let record = record_for(&fx, transaction, nikil, splitpro_id).expect("record");
+    {
+        let mut conn = fx.pool.get().unwrap();
+        diesel::update(split_sync_records::table.find(record.id))
+            .set(split_sync_records::sync_status.eq("failed"))
+            .execute(&mut conn)
+            .unwrap();
+    }
+
+    let server = create_test_server_with_split_sync(service).await;
+    let response = post_authenticated(
+        &server,
+        &format!("/api/v1/splits/{}/retry-sync", record.id),
+        &fixture_token(&fx),
+        &json!({}),
+    )
+    .await;
+    assert_status(&response, 200);
+    let retried: serde_json::Value = extract_json(response);
+
+    assert_eq!(retried["sync_status"], "synced");
+    assert_eq!(retried["provider_type"], "splitpro");
+    assert_eq!(
+        retried["external_url"],
+        format!(
+            "http://splitpro.test:3002/expenses/{}",
+            record.external_expense_id.expect("linked")
+        )
+    );
+}
+
+/// With no readable SplitPro address there is no link, and never a guessed one. The
+/// status itself still loads.
+#[tokio::test]
+async fn test_sync_status_has_no_link_when_the_splitpro_address_is_unknown() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let (service, _splitpro, splitpro_id, nikil) = with_splitpro_nikil(&fx);
+    let transaction = fx.add_transaction_with_group(
+        "SplitPro without an address",
+        "-178.75",
+        "2026-12-01T12:00:00Z",
+        None,
+        &[nikil],
+    );
+    service.sync_transaction(transaction).await.unwrap();
+    let split_id = split_id_for(&fx, transaction, nikil);
+
+    let no_address = encryption::encrypt_credentials(&json!({"splitpro_user_id": 900001})).unwrap();
+    for credentials in [
+        json!({"encrypted": no_address}),
+        json!({"encrypted": "not decryptable"}),
+        json!({}),
+    ] {
+        {
+            let mut conn = fx.pool.get().unwrap();
+            diesel::update(split_providers::table.find(splitpro_id))
+                .set(split_providers::credentials.eq(&credentials))
+                .execute(&mut conn)
+                .unwrap();
+        }
+        let status = sync_status_via_api(&fx, &service, split_id).await;
+        assert_eq!(status["sync_status"], "synced", "{}", credentials);
+        assert_eq!(status["provider_type"], "splitpro", "{}", credentials);
+        assert!(status["external_expense_id"].is_string());
+        assert!(status["external_url"].is_null(), "{}", status);
+    }
 }
 
 // ============================================================================

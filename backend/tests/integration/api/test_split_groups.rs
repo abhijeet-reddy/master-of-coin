@@ -5857,6 +5857,140 @@ fn test_splitpro_public_url_accepts_only_web_addresses() {
 }
 
 // ============================================================================
+// #211: the sync endpoints only serve the owner of the split
+// ============================================================================
+
+/// Every write a stub has received: creates, updates, deletes and undeletes.
+fn provider_writes(stub: &StubSplitProvider) -> [usize; 4] {
+    [
+        stub.created_count(),
+        stub.updated_expense_ids().len(),
+        stub.deleted_expense_ids().len(),
+        stub.undeleted_expense_ids().len(),
+    ]
+}
+
+/// Every sync endpoint answers a stranger exactly as it answers an unknown id, and nothing
+/// reaches the provider or changes in the database.
+#[tokio::test]
+async fn test_sync_endpoints_treat_another_users_split_as_unknown() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let arpit = fx.person_ids[0];
+    let transaction = fx.add_transaction_with_group(
+        "Not yours",
+        "-211.00",
+        "2026-12-01T12:00:00Z",
+        None,
+        &[arpit],
+    );
+    fx.service.sync_transaction(transaction).await.unwrap();
+    let split = split_id_for(&fx, transaction, arpit);
+    let record = record_for(&fx, transaction, arpit, fx.provider_id).expect("record");
+    let expense = record.external_expense_id.clone().expect("linked");
+    // Different local numbers, so a push or a pull that got through would show.
+    {
+        let mut conn = fx.pool.get().unwrap();
+        diesel::update(transaction_splits::table.find(split))
+            .set(transaction_splits::amount.eq(BigDecimal::from_str("12.34").unwrap()))
+            .execute(&mut conn)
+            .unwrap();
+    }
+
+    let server = create_test_server_with_split_sync(fx.service.clone()).await;
+    let suffix = format!("s211_{}", Uuid::new_v4().simple());
+    let stranger = register_unique_test_user(&server, &suffix).await.token;
+    let writes_before = provider_writes(&fx.stub);
+
+    let unknown = Uuid::new_v4();
+    let sync_status = |id: Uuid| format!("/api/v1/splits/{}/sync-status", id);
+    let theirs = get_authenticated(&server, &sync_status(split), &stranger).await;
+    let missing = get_authenticated(&server, &sync_status(unknown), &stranger).await;
+    assert_status(&theirs, 200);
+    assert_eq!(theirs.text(), "[]");
+    assert_eq!(missing.status_code(), theirs.status_code());
+    assert_eq!(missing.text(), theirs.text());
+
+    let resolve = |action: &str| json!({"external_expense_id": expense, "action": action});
+    for (resource, id, endpoint, body) in [
+        ("splits", record.id, "retry-sync", json!({})),
+        ("transactions", transaction, "sync-split", json!({})),
+        (
+            "transactions",
+            transaction,
+            "resolve-split-mismatch",
+            resolve("push"),
+        ),
+        (
+            "transactions",
+            transaction,
+            "resolve-split-mismatch",
+            resolve("pull"),
+        ),
+    ] {
+        let path = |id: Uuid| format!("/api/v1/{}/{}/{}", resource, id, endpoint);
+        let theirs = post_authenticated(&server, &path(id), &stranger, &body).await;
+        let missing = post_authenticated(&server, &path(unknown), &stranger, &body).await;
+        assert_eq!(theirs.status_code().as_u16(), 404, "{} {}", endpoint, body);
+        assert_eq!(missing.status_code(), theirs.status_code(), "{}", endpoint);
+        assert_eq!(missing.text(), theirs.text(), "{}", endpoint);
+    }
+
+    assert_eq!(provider_writes(&fx.stub), writes_before);
+    let after = record_for(&fx, transaction, arpit, fx.provider_id).expect("record");
+    assert_eq!(
+        after.updated_at, record.updated_at,
+        "the record is untouched"
+    );
+    let mut conn = fx.pool.get().unwrap();
+    let amount: BigDecimal = transaction_splits::table
+        .find(split)
+        .select(transaction_splits::amount)
+        .first(&mut conn)
+        .unwrap();
+    assert_eq!(amount, BigDecimal::from_str("12.34").unwrap());
+    drop(conn);
+
+    // The same requests still work for the owner.
+    let owner = fixture_token(&fx);
+    let path = |endpoint: &str| format!("/api/v1/transactions/{}/{}", transaction, endpoint);
+    let synced = post_authenticated(&server, &path("sync-split"), &owner, &json!({})).await;
+    assert_status(&synced, 200);
+    let resolve_path = path("resolve-split-mismatch");
+    let pushed = post_authenticated(&server, &resolve_path, &owner, &resolve("push")).await;
+    assert_status(&pushed, 200);
+    assert_eq!(fx.stub.updated_expense_ids(), vec![expense.clone()]);
+}
+
+/// A released record (#109) has no split, so its owner is found through the transaction it
+/// was released from. A stranger must not trigger its delete; the owner still can.
+#[tokio::test]
+async fn test_retry_sync_of_a_released_record_only_serves_its_owner() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let transaction = fx.add_group_transaction("Released", "-211.50", "2026-12-01T12:00:00Z");
+    fx.service.sync_transaction(transaction).await.unwrap();
+    let expense = fx.linked_expense_id(transaction).expect("linked");
+    put_splits(&fx, transaction, json!([])).await.unwrap();
+    let released = released_records(&fx, transaction).remove(0);
+
+    let server = create_test_server_with_split_sync(fx.service.clone()).await;
+    let suffix = format!("r211_{}", Uuid::new_v4().simple());
+    let stranger = register_unique_test_user(&server, &suffix).await.token;
+    let path = format!("/api/v1/splits/{}/retry-sync", released.id);
+
+    let refused = post_authenticated(&server, &path, &stranger, &json!({})).await;
+    assert_status(&refused, 404);
+    assert!(fx.stub.deleted_expense_ids().is_empty());
+    assert_eq!(
+        released_records(&fx, transaction)[0].sync_status,
+        released.sync_status
+    );
+
+    let retried = post_authenticated(&server, &path, &fixture_token(&fx), &json!({})).await;
+    assert_status(&retried, 200);
+    assert_eq!(fx.stub.deleted_expense_ids(), vec![expense]);
+}
+
+// ============================================================================
 // #120: assigning a group checks the rows the transaction will end up with
 // ============================================================================
 

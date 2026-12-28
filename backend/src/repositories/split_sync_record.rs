@@ -86,6 +86,71 @@ impl SplitSyncRecordRepository {
         Ok(record)
     }
 
+    /// A split's sync records, or none when the split belongs to another user.
+    pub fn find_by_split_id_for_user(
+        pool: &DbPool,
+        transaction_split_id: Uuid,
+        user_id: Uuid,
+    ) -> ApiResult<Vec<SplitSyncRecord>> {
+        use crate::schema::{transaction_splits, transactions};
+
+        let mut conn = pool.get().map_err(|e| {
+            tracing::error!("Failed to get DB connection: {}", e);
+            ApiError::Internal
+        })?;
+
+        let records = split_sync_records::table
+            .inner_join(transaction_splits::table.inner_join(transactions::table))
+            .filter(split_sync_records::transaction_split_id.eq(transaction_split_id))
+            .filter(transactions::user_id.eq(user_id))
+            .select(SplitSyncRecord::as_select())
+            .load::<SplitSyncRecord>(&mut conn)?;
+
+        Ok(records)
+    }
+
+    /// Refuse a sync record that doesn't exist or belongs to another user, with the same
+    /// error for both. The owner is whoever owns the split's transaction, or the
+    /// transaction a released record came from (#109).
+    pub fn ensure_owned(pool: &DbPool, id: Uuid, user_id: Uuid) -> ApiResult<()> {
+        use crate::schema::{transaction_splits, transactions};
+        use diesel::dsl::exists;
+
+        let mut conn = pool.get().map_err(|e| {
+            tracing::error!("Failed to get DB connection: {}", e);
+            ApiError::Internal
+        })?;
+
+        let owned_through_split = exists(
+            transaction_splits::table
+                .inner_join(transactions::table)
+                .filter(
+                    transaction_splits::id
+                        .nullable()
+                        .eq(split_sync_records::transaction_split_id),
+                )
+                .filter(transactions::user_id.eq(user_id)),
+        );
+        let owned_through_release = exists(
+            transactions::table
+                .filter(
+                    transactions::id
+                        .nullable()
+                        .eq(split_sync_records::released_transaction_id),
+                )
+                .filter(transactions::user_id.eq(user_id)),
+        );
+
+        split_sync_records::table
+            .find(id)
+            .filter(owned_through_split.or(owned_through_release))
+            .select(split_sync_records::id)
+            .first::<Uuid>(&mut conn)
+            .optional()?
+            .map(|_| ())
+            .ok_or_else(|| ApiError::NotFound("Sync record not found".to_string()))
+    }
+
     /// Create a new sync record
     pub fn create(pool: &DbPool, new_record: NewSplitSyncRecord) -> ApiResult<SplitSyncRecord> {
         let mut conn = pool.get().map_err(|e| {

@@ -4,12 +4,10 @@ import { getAccounts } from '@/api/accounts';
 import { getBudget, getBudgetRanges, getBudgets } from '@/api/budgets';
 import { getCategories } from '@/api/categories';
 import { keys } from '@/api/keys';
-import { getTransactions } from '@/api/transactions';
+import { getAllTransactions } from '@/api/transactions';
 import type { BudgetFilters, QueryParams } from '@/api/types';
 
 const MINUTE = 60_000;
-/** The server's page cap; enough for one budget period's spending. */
-const PERIOD_TX_LIMIT = 1000;
 
 export const useBudgets = () => useQuery({ queryKey: keys.budgets.list(), queryFn: getBudgets });
 
@@ -33,7 +31,7 @@ export const useCategories = () =>
 /** Default GET /accounts: archived accounts are left out, so the pickers never offer them. */
 export const useAccounts = () => useQuery({ queryKey: keys.accounts.all, queryFn: getAccounts });
 
-/** Money out in the budget's current window, for the pace chart. */
+/** All money out in the budget's current window, newest first, for the pace chart. */
 export function usePeriodSpend(
   window: { start: string; end: string } | null,
   filters: BudgetFilters | undefined
@@ -44,12 +42,10 @@ export function usePeriodSpend(
     sign: 'negative',
     ...(filters?.category_id ? { category_id: filters.category_id } : {}),
     ...(filters?.account_id ? { account_id: filters.account_id } : {}),
-    limit: PERIOD_TX_LIMIT,
-    offset: 0,
   };
   return useQuery({
-    queryKey: keys.transactions.list(params),
-    queryFn: () => getTransactions(params),
+    queryKey: keys.transactions.complete(params),
+    queryFn: () => getAllTransactions(params),
     enabled: !!window,
     placeholderData: keepPreviousData,
   });

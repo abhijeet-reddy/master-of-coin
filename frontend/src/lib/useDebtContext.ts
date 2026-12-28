@@ -9,15 +9,14 @@ import { getAccountsWithArchived } from '@/api/accounts';
 import { fetchExchangeRates } from '@/api/exchangeRates';
 import { keys } from '@/api/keys';
 import { getPeople } from '@/api/people';
-import { getTransactions } from '@/api/transactions';
+import { getAllTransactions } from '@/api/transactions';
 import type { CurrencyCode, QueryParams } from '@/api/types';
 import { netsByCurrency, withBalances, type PersonWithBalance } from './debtCurrency';
 import type { RateTable } from './fx';
 import { usePreferences } from './preferences';
 
 const MINUTE = 60_000;
-/** The server's page cap. */
-export const DEBT_TX_LIMIT = 1000;
+const SPLIT_TXS: QueryParams = { has_splits: true };
 
 export interface DebtContext {
   /** person id to currency to signed split total */
@@ -36,10 +35,9 @@ export interface DebtContext {
 export function useDebtContext(): DebtContext {
   const { prefs } = usePreferences();
   const base = prefs.default_currency;
-  const params: QueryParams = { has_splits: true, limit: DEBT_TX_LIMIT, offset: 0 };
   const txs = useQuery({
-    queryKey: keys.transactions.list(params),
-    queryFn: () => getTransactions(params),
+    queryKey: keys.transactions.complete(SPLIT_TXS),
+    queryFn: () => getAllTransactions(SPLIT_TXS),
   });
   const accounts = useQuery({
     queryKey: keys.accounts.withArchived,
@@ -59,7 +57,7 @@ export function useDebtContext(): DebtContext {
       ? { base, rates: rates.data.conversion_rates }
       : null;
     return {
-      nets: netsByCurrency(txs.data?.data ?? [], currencyOf),
+      nets: netsByCurrency(txs.data ?? [], currencyOf),
       base,
       rates: table,
       currencyOf,

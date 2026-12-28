@@ -45,6 +45,37 @@ export async function getTransactions(
   };
 }
 
+/** The server's page cap: a larger `limit` is refused. */
+export const MAX_PAGE_SIZE = 1000;
+const MAX_READS = 3;
+
+/**
+ * Every transaction matching the filters, newest first, however many pages that takes. For
+ * figures summed from rows, where one page would quietly give a partial total (#160).
+ * Pages are read by offset, so a row added or removed part way shifts them; the read then
+ * starts again, and rejects rather than return a set that does not match the server's total.
+ */
+export async function getAllTransactions(
+  filters: Omit<QueryParams, 'limit' | 'offset'> = {}
+): Promise<Transaction[]> {
+  for (let read = 0; read < MAX_READS; read++) {
+    const page = (offset: number) => getTransactions({ ...filters, limit: MAX_PAGE_SIZE, offset });
+    const first = await page(0);
+    const { total } = first.pagination;
+    const offsets: number[] = [];
+    for (let at = MAX_PAGE_SIZE; at < total; at += MAX_PAGE_SIZE) offsets.push(at);
+    const pages = [first, ...(await Promise.all(offsets.map(page)))];
+    const byId = new Map(pages.flatMap((p) => p.data).map((t) => [t.id, t]));
+    if (byId.size === total && pages.every((p) => p.pagination.total === total))
+      return [...byId.values()];
+  }
+  throw new ApiError(
+    ApiErrorKind.Server,
+    'Transactions kept changing while they were loading. Try again.',
+    null
+  );
+}
+
 /** The X-Total-Count header as a non-negative integer; rejects when absent or malformed. */
 export function readTotalCount(raw: unknown): number {
   const text = typeof raw === 'string' ? raw.trim() : '';

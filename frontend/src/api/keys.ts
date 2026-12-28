@@ -20,6 +20,8 @@ export const keys = {
   transactions: {
     all: ['transactions'] as const,
     list: (filters: QueryParams) => ['transactions', filters] as const,
+    /** Every matching row, all pages. */
+    complete: (filters: QueryParams) => ['transactions', 'complete', filters] as const,
     detail: (id: string) => ['transactions', id] as const,
     trash: ['transactions', 'trash'] as const,
   },

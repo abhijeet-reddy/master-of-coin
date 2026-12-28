@@ -45,7 +45,7 @@ export function PacePanel({ s }: { s: BudgetStats }) {
   const series = useMemo(
     () =>
       s.start && s.end
-        ? paceSeries(s.start, s.end, s.elapsed, txs.data?.data ?? [], s.spent)
+        ? paceSeries(s.start, s.end, s.elapsed, txs.data ?? [], s.spent)
         : { days: [], actual: [] },
     [s.start, s.end, s.elapsed, s.spent, txs.data]
   );
@@ -251,7 +251,7 @@ export function CountingList({ s }: { s: BudgetStats }) {
         <Skeleton lines={3} height={14} />
       </div>
     );
-  const list = txs.data.data.filter((t) => spendOf(t) > 0).slice(0, 4);
+  const list = txs.data.filter((t) => spendOf(t) > 0).slice(0, 4);
   if (!list.length) return <p className={styles.micro}>Nothing counted yet this period.</p>;
   return (
     <>
@@ -265,7 +265,7 @@ export function CountingList({ s }: { s: BudgetStats }) {
         ))}
       </ul>
       <p className={styles.micro}>
-        Latest {list.length} of {txs.data.pagination.total}.{' '}
+        Latest {list.length} of {txs.data.length}.{' '}
         <Link to={`/budgets/${s.id}`} className={buttonClass(ButtonVariant.Ghost, ControlSize.Sm)}>
           All transactions
         </Link>

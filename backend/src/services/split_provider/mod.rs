@@ -49,14 +49,28 @@ pub fn all_providers(
 }
 
 /// Web link to an expense on the provider it was synced to, or `None` when it can't be
-/// built. SplitPro is self-hosted, so its address lives in the stored credentials.
-pub fn expense_url(provider: &SplitProviderModel, external_expense_id: &str) -> Option<String> {
+/// built.
+///
+/// SplitPro is self-hosted, so it links to `splitpro_public_url`. Without one it links to
+/// the address in the stored credentials, which is the one this server calls and may not
+/// open in a browser (#212).
+pub fn expense_url(
+    provider: &SplitProviderModel,
+    external_expense_id: &str,
+    splitpro_public_url: Option<&str>,
+) -> Option<String> {
     match provider.provider_type {
         SplitProviderType::Splitwise => Some(format!(
             "https://www.splitwise.com/expenses/{}",
             external_expense_id
         )),
         SplitProviderType::SplitPro => {
+            if let Some(public_url) = splitpro_public_url {
+                return Some(SplitProProvider::expense_url(
+                    public_url,
+                    external_expense_id,
+                ));
+            }
             let encrypted = provider.credentials.get("encrypted")?.as_str()?;
             let credentials = encryption::decrypt_credentials(encrypted)
                 .inspect_err(|e| {

@@ -13,6 +13,7 @@
 //! sees it.
 
 use std::sync::Mutex;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::Value;
@@ -55,6 +56,9 @@ struct StubState {
     /// When set, `create_expense` stores the expense and THEN fails, like a request
     /// that times out after the provider has already saved it.
     lose_create_responses: bool,
+    /// How long `get_expenses` and `create_expense` take. A search answers with what
+    /// was there when it started, and a create is saved when its wait ends.
+    response_time: Duration,
 }
 
 /// Deterministic in-memory split provider for integration tests.
@@ -197,6 +201,19 @@ impl StubSplitProvider {
         self.lock().lose_create_responses = lose;
     }
 
+    /// Make every later search and create take this long, so a test can overlap syncs.
+    pub fn respond_after(&self, response_time: Duration) {
+        self.lock().response_time = response_time;
+    }
+
+    /// The provider's response time; no await at all when it is zero.
+    async fn wait_to_respond(&self) {
+        let response_time = self.lock().response_time;
+        if !response_time.is_zero() {
+            tokio::time::sleep(response_time).await;
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, StubState> {
         self.state.lock().expect("stub provider mutex poisoned")
     }
@@ -213,6 +230,7 @@ impl SplitProvider for StubSplitProvider {
         _credentials: &Value,
         request: CreateExternalExpense,
     ) -> Result<ExternalExpenseResult, SplitProviderError> {
+        self.wait_to_respond().await;
         let mut state = self.lock();
         if let Some(reason) = state.fail_creates.clone() {
             return Err(SplitProviderError::ApiError(reason));
@@ -363,12 +381,14 @@ impl SplitProvider for StubSplitProvider {
         _dated_before: Option<&str>,
         _limit: Option<u32>,
     ) -> Result<Vec<ExternalExpenseDetail>, SplitProviderError> {
-        let state = self.lock();
-        if let Some(reason) = state.fail_searches.clone() {
+        let (failure, expenses) = {
+            let state = self.lock();
+            (state.fail_searches.clone(), state.expenses.clone())
+        };
+        self.wait_to_respond().await;
+        if let Some(reason) = failure {
             return Err(SplitProviderError::ApiError(reason));
         }
-        let expenses = state.expenses.clone();
-        drop(state);
 
         Ok(match friend_id {
             Some(friend) => expenses

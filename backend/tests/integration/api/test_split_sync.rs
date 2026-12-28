@@ -2174,3 +2174,245 @@ async fn test_retry_that_cannot_search_creates_nothing_and_counts_the_attempt() 
     assert_eq!(retried.retry_count, 2);
     assert_eq!(fx.stub.created_count(), 1);
 }
+
+// ============================================================================
+// Overlapping syncs of one transaction never create two expenses (#198)
+// ============================================================================
+//
+// The stub answers slowly here, so every sync that is allowed to overlap another has
+// searched before the first create is saved. Without the per-transaction lock each of
+// them creates its own expense.
+
+const SLOW_PROVIDER: std::time::Duration = std::time::Duration::from_millis(60);
+
+impl MatcherFixture {
+    /// A second service on its own connections and its own limits, calling the same
+    /// provider: what the worker process is to the server.
+    fn service_with_own_pool(&self, max_size: u32) -> SplitSyncService {
+        let pool = diesel::r2d2::Pool::builder()
+            .max_size(max_size)
+            .min_idle(Some(1))
+            .connection_timeout(std::time::Duration::from_secs(5))
+            .build(diesel::r2d2::ConnectionManager::new(get_test_database_url()))
+            .expect("Failed to create a separate pool");
+        let mut providers: HashMap<SplitProviderType, Arc<dyn SplitProviderImpl>> = HashMap::new();
+        providers.insert(self.stub.provider_type(), self.stub.clone());
+        SplitSyncService::with_providers(pool, providers)
+    }
+
+    /// The provider holds exactly one expense, and every record points at it, synced.
+    fn assert_one_linked_expense(&self, transaction_id: Uuid) {
+        let expenses = self.stub.expense_ids();
+        assert_eq!(
+            expenses.len(),
+            1,
+            "One expense on the provider: {expenses:?}"
+        );
+        let records = self.records(transaction_id);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].sync_status, "synced");
+        assert_eq!(records[0].external_expense_id.as_ref(), expenses.first());
+    }
+}
+
+/// Start one sync per id, all at once, and return how each ended.
+async fn sync_at_once(
+    service: &SplitSyncService,
+    transaction_ids: &[Uuid],
+) -> Vec<master_of_coin_backend::errors::ApiResult<serde_json::Value>> {
+    let mut syncs = tokio::task::JoinSet::new();
+    for id in transaction_ids.iter().copied() {
+        let service = service.clone();
+        syncs.spawn(async move { service.sync_transaction(id).await });
+    }
+    syncs.join_all().await
+}
+
+/// The reported case: the sync button pressed several times at once.
+#[tokio::test]
+async fn test_parallel_syncs_of_one_transaction_create_one_expense() {
+    for provider_type in [SplitProviderType::Splitwise, SplitProviderType::SplitPro] {
+        let fx = setup_matcher_fixture(provider_type);
+        let transaction = fx.add_transaction("Dinner", "-58.40", "29.20", "2026-10-03T12:00:00Z");
+        fx.stub.respond_after(SLOW_PROVIDER);
+
+        let results = sync_at_once(&fx.service, &[transaction; 8]).await;
+
+        let statuses: Vec<String> = results
+            .into_iter()
+            .map(|r| r.expect("Every sync succeeds")["status"].to_string())
+            .collect();
+        let count = |status: &str| statuses.iter().filter(|s| s.contains(status)).count();
+        assert_eq!(count("created"), 1, "{statuses:?}");
+        assert_eq!(
+            count("synced"),
+            7,
+            "The others see its result: {statuses:?}"
+        );
+        fx.assert_one_linked_expense(transaction);
+    }
+}
+
+/// The bulk sync job runs in the worker process, so a lock inside the server process
+/// would not be enough.
+#[tokio::test]
+async fn test_server_and_worker_syncing_one_transaction_create_one_expense() {
+    let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+    let transaction = fx.add_transaction("Dinner", "-58.40", "29.20", "2026-10-03T12:00:00Z");
+    let worker = fx.service_with_own_pool(3).for_sync_run();
+    fx.stub.respond_after(SLOW_PROVIDER);
+
+    let (server, worker) = tokio::join!(
+        fx.service.sync_transaction(transaction),
+        worker.sync_transaction(transaction),
+    );
+
+    server.expect("The server's sync succeeds");
+    worker.expect("The worker's sync succeeds");
+    assert_eq!(fx.stub.created_count(), 1);
+    fx.assert_one_linked_expense(transaction);
+}
+
+/// Sync, retry and an edit all reach the create, so they must wait for each other.
+#[tokio::test]
+async fn test_overlapping_sync_retry_and_edit_create_one_expense() {
+    let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+    let transaction = fx.add_transaction("Dinner", "-58.40", "29.20", "2026-10-03T12:00:00Z");
+    fx.stub.fail_creates(Some("HTTP 500"));
+    fx.service
+        .sync_transaction(transaction)
+        .await
+        .expect_err("The first create fails, which leaves a record to retry");
+    fx.stub.fail_creates(None);
+    let record_id = fx.records(transaction)[0].id;
+    fx.stub.respond_after(SLOW_PROVIDER);
+
+    let (retry, edit, sync) = tokio::join!(
+        fx.service.retry_failed_sync(record_id),
+        fx.service.sync_on_update(transaction),
+        fx.service.sync_transaction(transaction),
+    );
+
+    assert_eq!(retry.expect("The retry succeeds").sync_status, "synced");
+    edit.expect("The edit's push succeeds");
+    sync.expect("The sync succeeds");
+    assert_eq!(fx.stub.created_count(), 1);
+    fx.assert_one_linked_expense(transaction);
+}
+
+/// Restoring brings the expense back (SplitPro: by creating a new one). A sync at the
+/// same moment sees only a deleted expense, and must not create another.
+#[tokio::test]
+async fn test_overlapping_restore_and_sync_leave_one_expense() {
+    use master_of_coin_backend::schema::transactions;
+
+    for provider_type in [SplitProviderType::Splitwise, SplitProviderType::SplitPro] {
+        let fx = setup_matcher_fixture(provider_type);
+        let transaction = fx.add_transaction("Dinner", "-58.40", "29.20", "2026-10-03T12:00:00Z");
+        let set_deleted = |deleted: bool| {
+            diesel::update(transactions::table.find(transaction))
+                .set(transactions::is_deleted.eq(deleted))
+                .execute(&mut fx.pool.get().expect("Failed to get DB connection"))
+                .expect("Failed to move the transaction");
+        };
+        fx.service
+            .sync_transaction(transaction)
+            .await
+            .expect("The first sync succeeds");
+        set_deleted(true);
+        fx.service
+            .on_transaction_soft_deleted(transaction)
+            .await
+            .expect("The remote delete succeeds");
+        assert!(fx.stub.expense_ids().is_empty());
+        set_deleted(false);
+        fx.stub.respond_after(SLOW_PROVIDER);
+
+        let (sync, restore) = tokio::join!(
+            fx.service.sync_transaction(transaction),
+            fx.service.on_transaction_restored(transaction),
+        );
+
+        sync.expect("The sync succeeds");
+        restore.expect("The restore succeeds");
+        fx.assert_one_linked_expense(transaction);
+    }
+}
+
+/// A request that is dropped (the browser gave up) while its create is on the way must
+/// not let the next sync in before that create is recorded.
+#[tokio::test]
+async fn test_sync_after_an_abandoned_request_creates_no_second_expense() {
+    let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+    let transaction = fx.add_transaction("Dinner", "-58.40", "29.20", "2026-10-03T12:00:00Z");
+    fx.stub.respond_after(SLOW_PROVIDER);
+
+    // Long enough to be past the search and inside the create.
+    tokio::time::timeout(
+        SLOW_PROVIDER * 3 / 2,
+        fx.service.sync_transaction(transaction),
+    )
+    .await
+    .expect_err("The first request is dropped before its sync ends");
+    assert_eq!(fx.stub.created_count(), 0, "Its create is still on the way");
+
+    let result = fx
+        .service
+        .sync_transaction(transaction)
+        .await
+        .expect("The next sync succeeds");
+
+    assert_eq!(result["status"], "synced");
+    assert_eq!(fx.stub.created_count(), 1);
+    fx.assert_one_linked_expense(transaction);
+}
+
+/// Each held lock keeps a connection. Many transactions syncing at once on a small pool
+/// must still finish instead of all waiting for a connection none of them can give up.
+#[tokio::test]
+async fn test_many_syncs_on_a_small_pool_all_finish() {
+    let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+    let service = fx.service_with_own_pool(4);
+    let transactions: Vec<Uuid> = (1..=12)
+        .map(|i| {
+            fx.add_transaction(
+                "Coffee",
+                &format!("-{i}.00"),
+                "0.50",
+                "2026-10-03T12:00:00Z",
+            )
+        })
+        .collect();
+    fx.stub.respond_after(std::time::Duration::from_millis(5));
+
+    let results = sync_at_once(&service, &transactions).await;
+
+    for result in results {
+        assert_eq!(result.expect("Every sync finishes")["status"], "created");
+    }
+    assert_eq!(fx.stub.created_count(), 12);
+}
+
+/// The lock is released when a sync ends, also when it ends in an error.
+#[tokio::test]
+async fn test_a_failed_sync_releases_the_transaction() {
+    let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+    let transaction = fx.add_transaction("Dinner", "-58.40", "29.20", "2026-10-03T12:00:00Z");
+    fx.stub.fail_searches(Some("HTTP 503"));
+    fx.service
+        .sync_transaction(transaction)
+        .await
+        .expect_err("The search fails");
+    fx.stub.fail_searches(None);
+
+    // Another process, so a lock left on the first one's session would block it.
+    let other = fx.service_with_own_pool(3);
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        other.sync_transaction(transaction),
+    )
+    .await
+    .expect("The next sync must not wait for a lock nobody holds")
+    .expect("The next sync succeeds");
+    assert_eq!(result["status"], "created");
+}

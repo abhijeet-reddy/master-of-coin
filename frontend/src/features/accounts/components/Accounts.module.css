@@ -105,10 +105,12 @@
   gap: 10px;
 }
 .sortBar .note {
-  margin: 0 auto 0 0;
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0;
 }
 .sort {
-  width: 180px;
+  width: 200px;
 }
 
 /* ---------- groups ---------- */

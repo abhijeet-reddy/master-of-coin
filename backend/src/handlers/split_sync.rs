@@ -62,15 +62,22 @@ async fn status_responses(
 }
 
 /// Get sync status for a transaction split
+///
+/// Someone else's split answers like an unknown one: an empty list (#211).
+///
 /// GET /splits/:id/sync-status
 pub async fn get_sync_status(
     State(state): State<AppState>,
-    Extension(_auth_context): Extension<AuthContext>,
+    Extension(auth_context): Extension<AuthContext>,
     Path(split_id): Path<Uuid>,
 ) -> Result<Json<Vec<SplitSyncStatusResponse>>, ApiError> {
     tracing::debug!("Fetching sync status for split {}", split_id);
 
-    let records = SplitSyncRecordRepository::find_by_split_id(&state.db, split_id)?;
+    let records = SplitSyncRecordRepository::find_by_split_id_for_user(
+        &state.db,
+        split_id,
+        auth_context.user_id(),
+    )?;
 
     Ok(Json(status_responses(&state, records).await?))
 }
@@ -79,7 +86,7 @@ pub async fn get_sync_status(
 /// POST /splits/:id/retry-sync
 pub async fn retry_sync(
     State(state): State<AppState>,
-    Extension(_auth_context): Extension<AuthContext>,
+    Extension(auth_context): Extension<AuthContext>,
     Path(sync_record_id): Path<Uuid>,
 ) -> Result<Json<SplitSyncStatusResponse>, ApiError> {
     tracing::info!("Retrying sync for record {}", sync_record_id);
@@ -88,6 +95,9 @@ pub async fn retry_sync(
         .split_sync
         .as_ref()
         .ok_or_else(|| ApiError::Configuration("Split sync service not configured".to_string()))?;
+
+    // `SplitSyncService` works on ids alone, so the owner is checked here (#211).
+    SplitSyncRecordRepository::ensure_owned(&state.db, sync_record_id, auth_context.user_id())?;
 
     let record = sync_service.retry_failed_sync(sync_record_id).await?;
 
@@ -113,7 +123,7 @@ pub async fn retry_sync(
 /// POST /transactions/:id/sync-split
 pub async fn sync_split(
     State(state): State<AppState>,
-    Extension(_auth_context): Extension<AuthContext>,
+    Extension(auth_context): Extension<AuthContext>,
     Path(transaction_id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     tracing::info!("Syncing split for transaction {}", transaction_id);
@@ -122,6 +132,8 @@ pub async fn sync_split(
         .split_sync
         .as_ref()
         .ok_or_else(|| ApiError::Configuration("Split sync service not configured".to_string()))?;
+
+    repositories::transaction::ensure_owned(&state.db, transaction_id, auth_context.user_id())?;
 
     let result = sync_service.sync_transaction(transaction_id).await?;
 
@@ -192,7 +204,7 @@ pub async fn sync_external_expense(
 /// POST /transactions/:id/resolve-split-mismatch
 pub async fn resolve_split_mismatch(
     State(state): State<AppState>,
-    Extension(_auth_context): Extension<AuthContext>,
+    Extension(auth_context): Extension<AuthContext>,
     Path(transaction_id): Path<Uuid>,
     Json(body): Json<ResolveMismatchRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -206,6 +218,8 @@ pub async fn resolve_split_mismatch(
         .split_sync
         .as_ref()
         .ok_or_else(|| ApiError::Configuration("Split sync service not configured".to_string()))?;
+
+    repositories::transaction::ensure_owned(&state.db, transaction_id, auth_context.user_id())?;
 
     let result = sync_service
         .resolve_mismatch(transaction_id, &body.external_expense_id, &body.action)

@@ -250,6 +250,23 @@ pub async fn find_by_id_including_deleted(
     find_by_id_inner(pool, transaction_id, true).await
 }
 
+/// Refuse a transaction that doesn't exist or belongs to another user, with the same
+/// error for both. A trashed transaction still counts as the user's.
+pub fn ensure_owned(pool: &DbPool, transaction_id: Uuid, user_id: Uuid) -> Result<(), ApiError> {
+    let mut conn = pool.get().map_err(|e| {
+        tracing::error!("Failed to get DB connection: {}", e);
+        ApiError::Internal
+    })?;
+
+    transactions::table
+        .find(transaction_id)
+        .filter(transactions::user_id.eq(user_id))
+        .select(transactions::id)
+        .first::<Uuid>(&mut conn)?;
+
+    Ok(())
+}
+
 async fn find_by_id_inner(
     pool: &DbPool,
     transaction_id: Uuid,

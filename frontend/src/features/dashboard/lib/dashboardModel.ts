@@ -312,6 +312,8 @@ export interface ProviderLink {
   accountName: string;
   providerName: string;
   lastSyncAt: string | null;
+  /** Banks only: when the consent lapses, if known. */
+  consentExpiresAt: string | null;
 }
 
 export interface ProviderInput {
@@ -319,6 +321,7 @@ export interface ProviderInput {
   account_id: string;
   is_active: boolean;
   last_sync_at?: string | null;
+  consent_expires_at?: string | null;
 }
 
 /** Active provider links joined with their account names; accounts that no longer exist are skipped. */
@@ -339,6 +342,7 @@ export function providerLinks(
         accountName: byId.get(p.account_id) ?? '',
         providerName,
         lastSyncAt: p.last_sync_at ?? null,
+        consentExpiresAt: p.consent_expires_at ?? null,
       }));
   return [
     ...build(banks, ProviderKind.Bank, names.bank),

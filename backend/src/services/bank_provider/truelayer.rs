@@ -5,7 +5,7 @@
 
 use async_trait::async_trait;
 use bigdecimal::BigDecimal;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use reqwest::Client;
 use serde::Deserialize;
 use std::env;
@@ -267,6 +267,21 @@ pub fn classify_token_refresh_error(status: u16, body: &str) -> BankProviderErro
     }
 }
 
+/// The consent expiry in a `GET /data/v1/me` response, if it names one.
+pub fn parse_consent_expiry(body: &serde_json::Value) -> Option<DateTime<Utc>> {
+    let raw = body.pointer("/results/0/consent_expires_at")?.as_str()?;
+    let parsed = DateTime::parse_from_rfc3339(raw)
+        .map(|dt| dt.with_timezone(&Utc))
+        // Without an offset the time is UTC.
+        .or_else(|_| {
+            NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S%.f").map(|dt| dt.and_utc())
+        });
+    if parsed.is_err() {
+        tracing::warn!("Unreadable TrueLayer consent expiry: {}", raw);
+    }
+    parsed.ok()
+}
+
 #[async_trait]
 impl BankProvider for TrueLayerProvider {
     fn provider_type(&self) -> BankProviderType {
@@ -467,6 +482,16 @@ impl BankProvider for TrueLayerProvider {
             .ok_or_else(|| {
                 BankProviderError::InvalidResponse(format!("No reauth link (body: {})", text))
             })
+    }
+
+    async fn fetch_consent_expiry(
+        &self,
+        access_token: &str,
+    ) -> Result<Option<DateTime<Utc>>, BankProviderError> {
+        let body: serde_json::Value = self
+            .authenticated_get(access_token, &self.data_url("/me"))
+            .await?;
+        Ok(parse_consent_expiry(&body))
     }
 
     async fn fetch_accounts(

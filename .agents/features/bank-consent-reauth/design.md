@@ -57,3 +57,19 @@ Manual "Run now" is unchanged.
   and hides "Sync again".
 - `bankConnect.readBankReturn` reads `bank_sync_job`; `useBankConnectReturn` toasts
   "Bank reconnected" and opens `/jobs/bank-sync/<id>`.
+
+## Warn before expiry (#169)
+
+- `bank_providers.consent_expires_at` (nullable): TrueLayer `GET /data/v1/me`
+  `results[0].consent_expires_at`, read by `BankProvider::fetch_consent_expiry` (trait
+  default: no date) in the OAuth callback and after each successful sync.
+- Best effort: a failed read (10 s limit) is logged and keeps the stored date; it never fails
+  the connect or sync. Writes are conditional on `credentials_version`. `reconnect` and
+  `disconnect` clear the date, since the old consent is gone.
+- `BankProviderRecord::reconnect_due`: active and within `RECONNECT_WARNING_DAYS` (7) of the
+  expiry, or just past it. It is the only place the window is defined: the API returns it and
+  `auth_url_for` / `complete_oauth_callback` use it, so whenever the app offers an early
+  reconnect the server renews the consent and relinks the bank account.
+- Frontend: `accountsDueReconnect` feeds a second prompt in `ReconnectBanner`; the account's
+  Provider panel shows "Access until" and, when due, a notice with Reconnect. Syncing stays
+  available until the bank refuses.

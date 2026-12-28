@@ -10,6 +10,8 @@
 //! - reconnecting an expired connection uses the provider's reauth link (falls
 //!   back to the connect flow when refused), relinks the same bank account,
 //!   queues a catch-up sync from the last sync, and creates no duplicates
+//! - the consent expiry is stored on connect and sync, and in its last 7 days
+//!   reconnecting renews the connection the same way (#169)
 //!
 //! The bank is a mock `BankProvider`.
 
@@ -27,7 +29,9 @@ use master_of_coin_backend::{
     services::{
         bank_provider::{
             BankAccount, BankBalance, BankProvider, BankProviderError, BankTokens, BankTransaction,
-            truelayer::{classify_data_api_error, classify_token_refresh_error},
+            truelayer::{
+                classify_data_api_error, classify_token_refresh_error, parse_consent_expiry,
+            },
         },
         bank_sync_service::{self, fetch_transactions_error, job_error_message},
         schedule_service,
@@ -136,6 +140,8 @@ struct MockBank {
     reauth_url: Option<String>,
     /// Bank account ids returned after the code exchange.
     accounts: Vec<String>,
+    /// The consent expiry the bank reports; `None`: the request fails.
+    consent: Option<Option<DateTime<Utc>>>,
     /// Refresh tokens the reauth link was asked for.
     reauth_calls: Mutex<Vec<String>>,
 }
@@ -148,6 +154,7 @@ impl MockBank {
             refresh_refused: false,
             reauth_url: None,
             accounts: vec![EXT_ACCOUNT.to_string()],
+            consent: None,
             reauth_calls: Mutex::new(vec![]),
         }
     }
@@ -198,6 +205,13 @@ impl BankProvider for MockBank {
                 "Reauth link refused: HTTP 400".into(),
             )),
         }
+    }
+
+    async fn fetch_consent_expiry(
+        &self,
+        _: &str,
+    ) -> Result<Option<DateTime<Utc>>, BankProviderError> {
+        self.consent.ok_or(BankProviderError::ProviderUnavailable)
     }
 
     async fn fetch_accounts(&self, _: &str) -> Result<Vec<BankAccount>, BankProviderError> {
@@ -699,4 +713,205 @@ async fn reconnect_after_a_disconnect_still_asks_to_pick() {
     let row = provider(&f).await;
     assert!(row.is_active);
     assert!(row.external_account_id.is_none());
+}
+
+// ============================================================================
+// Consent expiry: stored, warned about in the last 7 days, renewed early (#169)
+// ============================================================================
+
+/// Whole seconds, so the value survives Postgres' microsecond precision.
+fn in_days(days: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp((Utc::now() + Duration::days(days)).timestamp(), 0).unwrap()
+}
+
+fn bank_with_consent(expires: DateTime<Utc>) -> MockBank {
+    MockBank {
+        consent: Some(Some(expires)),
+        reauth_url: Some("https://bank.example/reauth".into()),
+        ..MockBank::new()
+    }
+}
+
+#[test]
+fn consent_expiry_is_read_from_the_connection_metadata() {
+    let me = |at: serde_json::Value| serde_json::json!({ "results": [{ "client_id": "test", "consent_status": "Authorised", "consent_expires_at": at }] });
+    let want = DateTime::parse_from_rfc3339("2027-03-24T14:44:40.077Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    assert_eq!(
+        parse_consent_expiry(&me("2027-03-24T14:44:40.077Z".into())),
+        Some(want)
+    );
+    assert_eq!(
+        parse_consent_expiry(&me("2027-03-24T14:44:40.077".into())),
+        Some(want),
+        "no offset means UTC"
+    );
+    assert_eq!(parse_consent_expiry(&me("soon".into())), None);
+    assert_eq!(parse_consent_expiry(&me(serde_json::Value::Null)), None);
+    assert_eq!(
+        parse_consent_expiry(&serde_json::json!({ "results": [] })),
+        None
+    );
+}
+
+#[tokio::test]
+async fn sync_stores_the_consent_expiry_and_a_failed_read_keeps_it() {
+    let f = fixture("bank169a").await;
+    assert!(provider(&f).await.consent_expires_at.is_none());
+
+    let first = in_days(60);
+    sync(&f, bank_with_consent(first)).await.unwrap();
+    assert_eq!(provider(&f).await.consent_expires_at, Some(first));
+
+    // The bank not answering never fails the sync or loses the date.
+    sync(&f, MockBank::new()).await.unwrap();
+    assert_eq!(provider(&f).await.consent_expires_at, Some(first));
+
+    let moved = in_days(80);
+    sync(&f, bank_with_consent(moved)).await.unwrap();
+    assert_eq!(provider(&f).await.consent_expires_at, Some(moved));
+
+    let row = repositories::bank_provider::disconnect(&f.pool, f.provider_id)
+        .await
+        .unwrap();
+    assert!(row.consent_expires_at.is_none(), "no consent left");
+}
+
+#[tokio::test]
+async fn an_old_consent_expiry_never_lands_on_a_reconnected_row() {
+    let f = fixture("bank169b").await;
+    let before = provider(&f).await;
+    bank_sync_service::store_connection(
+        &f.pool,
+        f.user_id,
+        f.account_id,
+        creds("token-2", Utc::now() + Duration::hours(1)),
+    )
+    .await
+    .unwrap();
+    let written = repositories::bank_provider::update_consent_expiry(
+        &f.pool,
+        f.provider_id,
+        before.credentials_version,
+        Some(in_days(2)),
+    )
+    .await
+    .unwrap();
+    assert!(!written);
+    assert!(provider(&f).await.consent_expires_at.is_none());
+}
+
+#[tokio::test]
+async fn reconnect_is_due_only_in_the_last_seven_days() {
+    let f = fixture("bank169c").await;
+    let mut row = provider(&f).await;
+    let now = Utc::now();
+    assert!(!row.reconnect_due(now), "date not known");
+
+    row.consent_expires_at = Some(now + Duration::days(7) + Duration::seconds(1));
+    assert!(!row.reconnect_due(now), "more than 7 days left");
+    row.consent_expires_at = Some(now + Duration::days(7));
+    assert!(row.reconnect_due(now));
+    row.consent_expires_at = Some(now - Duration::hours(1));
+    assert!(row.reconnect_due(now), "lapsed, but no sync noticed yet");
+
+    row.is_active = false;
+    assert!(
+        !row.reconnect_due(now),
+        "expired or disconnected is its own state"
+    );
+}
+
+#[tokio::test]
+async fn reconnecting_early_keeps_the_connection_and_moves_the_expiry() {
+    let f = fixture("bank169d").await;
+    let report = sync(&f, bank_with_consent(in_days(3))).await.unwrap();
+    let ids: Vec<String> = report
+        .transactions
+        .iter()
+        .map(|t| t.external_id.clone())
+        .collect();
+    bank_sync_service::import_transactions(
+        &f.pool,
+        f.user_id,
+        f.provider_id,
+        f.account_id,
+        &report,
+        &ids,
+    )
+    .await
+    .unwrap();
+
+    let renewed = in_days(90);
+    let bank = bank_with_consent(renewed);
+    let (url, _) =
+        bank_sync_service::auth_url_for(&f.pool, &bank, f.user_id, f.account_id, REDIRECT)
+            .await
+            .unwrap();
+    assert!(url.starts_with("https://bank.example/reauth"), "{url}");
+
+    let job = bank_sync_service::complete_oauth_callback(
+        &f.pool,
+        &bank,
+        f.user_id,
+        f.account_id,
+        "code",
+        REDIRECT,
+    )
+    .await
+    .unwrap();
+    assert!(job.is_some(), "a catch-up sync is queued");
+
+    let row = provider(&f).await;
+    assert_eq!(row.id, f.provider_id, "same connection");
+    assert!(row.is_active);
+    assert_eq!(row.external_account_id.as_deref(), Some(EXT_ACCOUNT));
+    assert_eq!(row.consent_expires_at, Some(renewed), "the date moved");
+    assert!(!row.reconnect_due(Utc::now()), "the prompt goes away");
+    assert_eq!(connection_count(&f), 1);
+
+    let report = sync(&f, bank).await.unwrap();
+    assert_eq!(report.summary.already_imported, 3, "import history is kept");
+    assert_eq!(report.summary.new_transactions, 0);
+}
+
+#[tokio::test]
+async fn an_active_connection_far_from_expiry_uses_the_connect_flow() {
+    let f = fixture("bank169e").await;
+    let bank = bank_with_consent(in_days(60));
+    sync(&f, bank_with_consent(in_days(60))).await.unwrap();
+    let (url, _) =
+        bank_sync_service::auth_url_for(&f.pool, &bank, f.user_id, f.account_id, REDIRECT)
+            .await
+            .unwrap();
+    assert!(url.starts_with("https://connect.example/"), "{url}");
+    assert!(bank.reauth_calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_first_connection_stores_its_consent_expiry() {
+    let f = fixture("bank169f").await;
+    {
+        let mut conn = f.pool.get().unwrap();
+        diesel::delete(bank_providers::table.find(f.provider_id))
+            .execute(&mut conn)
+            .unwrap();
+    }
+    let expires = in_days(90);
+    bank_sync_service::complete_oauth_callback(
+        &f.pool,
+        &bank_with_consent(expires),
+        f.user_id,
+        f.account_id,
+        "code",
+        REDIRECT,
+    )
+    .await
+    .unwrap();
+    let row = repositories::bank_provider::find_by_account_id(&f.pool, f.account_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.consent_expires_at, Some(expires));
 }

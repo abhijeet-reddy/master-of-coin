@@ -41,6 +41,14 @@ with `disconnected_at` NULL; no new status column.
       account is linked again if the bank still lists it, a catch-up sync from 3 days before
       the last sync is queued, the app opens it, and already imported rows stay imported.
 
+### Warn before expiry (#169)
+
+- [x] The consent expiry is stored on the connection, refreshed on connect and on each
+      successful sync, and shown on the account and in Settings > Integrations.
+- [x] "Reconnect before <date>" appears in the last 7 days only.
+- [x] Reconnecting early keeps the connection, its bank account and history, and moves the
+      expiry date.
+
 ## Scope
 
 ### In Scope
@@ -51,6 +59,5 @@ with `disconnected_at` NULL; no new status column.
 
 ### Out of Scope
 
-- Warn ahead ("Reconnect before <date>" from `/data/v1/me`): a separate follow-up.
 - Reconnect after a user-initiated disconnect keeps the #141 behaviour (pick the bank
   account again, no automatic sync).

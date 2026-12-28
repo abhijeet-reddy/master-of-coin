@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { ProviderLink } from '@/features/dashboard/lib/dashboardModel';
+import { DateStyle } from '@/lib/format';
 import { usePreferences } from '@/lib/preferences';
 import { Button, ButtonVariant, ConfirmDialog, ControlSize } from '@/ui';
 import { useDisconnectLink } from '../hooks/useIntegrations';
@@ -22,6 +23,9 @@ export function ProviderLinkRow({ link }: { link: ProviderLink }) {
         </span>
         <span className={styles.rowSub}>
           {link.lastSyncAt ? `Last synced ${fmt.relative(link.lastSyncAt)}` : 'Not synced yet'}
+          {link.consentExpiresAt
+            ? `. Bank access until ${fmt.date(link.consentExpiresAt, DateStyle.Medium)}`
+            : ''}
         </span>
       </div>
       <div className={styles.rowActions}>

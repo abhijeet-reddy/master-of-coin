@@ -10,6 +10,7 @@ import {
   BrokerEnv,
 } from '@/features/accounts/forms/accountForm';
 import {
+  accountsDueReconnect,
   accountsNeedingReauth,
   accountsOverview,
   archiveNeedsWarning,
@@ -121,6 +122,8 @@ describe('providerState', () => {
     last_sync_at: null,
     external_account_id: 'ext',
     disconnected_at: null,
+    consent_expires_at: null,
+    reconnect_due: false,
   };
   const broker = { id: 'p2', account_id: 'inv', is_active: true };
 
@@ -143,6 +146,22 @@ describe('providerState', () => {
     expect(expired.sync).toBeNull();
 
     expect(providerState(chk, [bank], []).reconnect).toBeNull();
+  });
+
+  it('offers an early reconnect while a bank whose consent lapses soon keeps syncing (#169)', () => {
+    const chk = acct('chk', AccountType.CHECKING, 0);
+    const at = '2026-12-31T10:00:00Z';
+    const due = providerState(chk, [{ ...bank, consent_expires_at: at, reconnect_due: true }], []);
+    expect(due).toMatchObject({
+      reconnectDue: true,
+      consentExpiresAt: at,
+      reconnect: null,
+      sync: SyncAction.Bank,
+    });
+    const later = providerState(chk, [{ ...bank, consent_expires_at: at }], []);
+    expect(later).toMatchObject({ reconnectDue: false, consentExpiresAt: at });
+    const gone = providerState(chk, [{ ...bank, is_active: false, consent_expires_at: at }], []);
+    expect(gone.consentExpiresAt).toBeNull();
   });
 
   it('bank sync only for a linked bank-type account', () => {
@@ -347,6 +366,25 @@ describe('bank connect return', () => {
     ).toEqual(['b']);
     expect(accountsNeedingReauth([live], accounts)).toEqual([]);
   });
+  it('lists accounts due an early reconnect, soonest first (#169)', () => {
+    const b = (account_id: string, day: number, reconnect_due = true) => ({
+      account_id,
+      reconnect_due,
+      consent_expires_at: `2026-12-${day}T10:00:00Z`,
+    });
+    const accounts = [
+      acct('a', AccountType.CHECKING, 0),
+      acct('b', AccountType.CHECKING, 0),
+      acct('c', AccountType.CHECKING, 0),
+      acct('d', AccountType.CHECKING, 0, { archived_at: '2026-12-01T00:00:00Z' }),
+    ];
+    const due = accountsDueReconnect(
+      [b('a', 31), b('b', 29), b('c', 30, false), b('d', 28)],
+      accounts
+    );
+    expect(due.map((d) => d.account.id)).toEqual(['b', 'a']);
+  });
+
   it('reads the callback outcome', () => {
     expect(readBankReturn('?bank_connected=true').kind).toBe(BankReturn.Connected);
     expect(readBankReturn('?bank_error=denied')).toEqual({

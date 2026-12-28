@@ -22,4 +22,5 @@
 
 ## Follow-up
 
-- [ ] Warn ahead of expiry from `/data/v1/me` (#169)
+- [x] Warn ahead of expiry from `/data/v1/me` (#169): `consent_expires_at` column,
+      `BankProvider::fetch_consent_expiry`, `reconnect_due`, early reauth, second banner

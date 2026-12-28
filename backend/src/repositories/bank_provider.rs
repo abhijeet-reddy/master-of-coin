@@ -1,4 +1,4 @@
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use uuid::Uuid;
 
@@ -145,7 +145,8 @@ pub async fn update_credentials(
 ///
 /// Keeps the row id, so its import history keeps deduplicating. Clears
 /// `external_account_id` so the user picks the bank account again, reactivates
-/// the row, clears `disconnected_at` and bumps `credentials_version`.
+/// the row, clears `disconnected_at` and the old consent's expiry, and bumps
+/// `credentials_version`.
 pub async fn reconnect(
     pool: &DbPool,
     id: Uuid,
@@ -157,7 +158,8 @@ pub async fn reconnect(
                 bank_providers::credentials.eq(credentials),
                 bank_providers::external_account_id.eq(None::<String>),
                 bank_providers::is_active.eq(true),
-                bank_providers::disconnected_at.eq(None::<chrono::DateTime<Utc>>),
+                bank_providers::disconnected_at.eq(None::<DateTime<Utc>>),
+                bank_providers::consent_expires_at.eq(None::<DateTime<Utc>>),
                 bank_providers::credentials_version.eq(bank_providers::credentials_version + 1),
                 bank_providers::updated_at.eq(Utc::now()),
             ))
@@ -221,6 +223,33 @@ pub async fn update_last_sync(
     Ok(rows == 1)
 }
 
+/// Store when the bank's consent lapses, only if the row still has
+/// `expected_version`.
+///
+/// Returns `false` when the connection changed meanwhile (nothing written), so
+/// an old consent's date never lands on a reconnected row.
+pub async fn update_consent_expiry(
+    pool: &DbPool,
+    id: Uuid,
+    expected_version: i32,
+    consent_expires_at: Option<DateTime<Utc>>,
+) -> Result<bool, ApiError> {
+    let rows = run(pool, "updating consent expiry", move |conn| {
+        diesel::update(
+            bank_providers::table
+                .filter(bank_providers::id.eq(id))
+                .filter(bank_providers::credentials_version.eq(expected_version)),
+        )
+        .set((
+            bank_providers::consent_expires_at.eq(consent_expires_at),
+            bank_providers::updated_at.eq(Utc::now()),
+        ))
+        .execute(conn)
+    })
+    .await?;
+    Ok(rows == 1)
+}
+
 /// Mark consent as expired (`is_active = false`, `disconnected_at` stays NULL),
 /// only if the row still has `expected_version`.
 ///
@@ -254,6 +283,7 @@ pub async fn disconnect(pool: &DbPool, id: Uuid) -> Result<BankProviderRecord, A
                 bank_providers::credentials.eq(serde_json::Value::Null),
                 bank_providers::is_active.eq(false),
                 bank_providers::disconnected_at.eq(Some(Utc::now())),
+                bank_providers::consent_expires_at.eq(None::<DateTime<Utc>>),
                 bank_providers::credentials_version.eq(bank_providers::credentials_version + 1),
                 bank_providers::updated_at.eq(Utc::now()),
             ))

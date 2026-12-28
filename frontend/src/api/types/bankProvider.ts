@@ -19,6 +19,10 @@ export interface BankProvider {
   updated_at: string;
   /** Set when the user disconnected; null while connected or when consent expired. */
   disconnected_at: string | null;
+  /** When the bank's consent lapses; null when not known. */
+  consent_expires_at: string | null;
+  /** Still connected, but the consent lapses within days: ask the user to reconnect. */
+  reconnect_due: boolean;
 }
 
 /** Response for GET /bank-providers/truelayer/auth-url */

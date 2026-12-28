@@ -35,6 +35,15 @@
   background: var(--line);
   margin: 0;
 }
+/* Equal cells while they fit; a longer value widens its cell, then the row wraps. */
+.fit {
+  display: flex;
+  flex-wrap: wrap;
+}
+.fit > .stat {
+  flex: 1 1 0;
+  min-width: max-content;
+}
 @media (max-width: 760px) {
   .group {
     grid-auto-flow: row;
@@ -43,5 +52,8 @@
   /* An odd last stat takes the full row, so no bare hairline cell is left beside it. */
   .group > .stat:last-child:nth-child(odd) {
     grid-column: 1 / -1;
+  }
+  .fit > .stat:last-child:nth-child(odd) {
+    flex-basis: 100%;
   }
 }

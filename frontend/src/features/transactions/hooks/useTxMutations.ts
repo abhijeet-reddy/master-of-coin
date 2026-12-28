@@ -27,7 +27,7 @@ import type {
 import { toast } from '@/ui';
 import type { TxSubmitPlan } from '../forms/transactionForm';
 
-/** Everything a transaction write can change: lists, balances, debts, budgets, charts. */
+/** Everything a transaction write can change: lists, balances, debts, budgets, charts, sync tags. */
 export function invalidateAfterWrite(qc: QueryClient) {
   for (const key of [
     keys.transactions.all,
@@ -36,6 +36,7 @@ export function invalidateAfterWrite(qc: QueryClient) {
     keys.analytics.all,
     keys.people.all,
     keys.budgets.all,
+    keys.splitSync,
   ]) {
     void qc.invalidateQueries({ queryKey: key });
   }
@@ -170,10 +171,7 @@ export type MismatchResult = Extract<SplitSyncResult, { status: 'mismatch' }>;
 /** Sync a split with the provider; a mismatch is handed back for the user to resolve. */
 export function useSplitSync(onMismatch: (m: MismatchResult) => void) {
   const qc = useQueryClient();
-  const refresh = () => {
-    void qc.invalidateQueries({ queryKey: ['splits'] });
-    invalidateAfterWrite(qc);
-  };
+  const refresh = () => invalidateAfterWrite(qc);
   const sync = useMutation({
     mutationFn: (txId: string) => syncTransactionSplit(txId),
     onSuccess: (res) => {

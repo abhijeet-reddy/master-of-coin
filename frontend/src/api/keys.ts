@@ -67,5 +67,7 @@ export const keys = {
   integrations: ['integrations'] as const,
   bankProviders: ['bank-providers'] as const,
   investmentProviders: ['investment-providers'] as const,
+  /** Every split's sync status; a transaction write can change any of them. */
+  splitSync: ['splits'] as const,
   splitSyncStatus: (splitId: string) => ['splits', splitId, 'sync-status'] as const,
 } as const;

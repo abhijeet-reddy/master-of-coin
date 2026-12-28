@@ -39,6 +39,10 @@ const DEFAULT_LOOKBACK_DAYS: i64 = 30;
 /// are flagged as such in the report.
 const BACKFILL_OVERLAP_DAYS: i64 = 3;
 
+/// How long a connect or sync waits for the consent expiry, which is only a
+/// reminder and must not hold either up.
+const CONSENT_EXPIRY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 // ─── OAuth & Connection ──────────────────────────────────────────────
 
 /// Generate a TrueLayer OAuth authorization URL.
@@ -61,7 +65,8 @@ pub async fn generate_auth_url(
 
 /// Build the link the user follows to connect (or reconnect) an account's bank.
 ///
-/// When the account's connection has expired and still holds a refresh token,
+/// When the account's connection has expired, or is about to (see
+/// [`BankProviderRecord::reconnect_due`]), and still holds a refresh token,
 /// the provider's reauth link is tried first: it goes straight to the bank and
 /// keeps the connection's bank accounts. If the provider refuses (non-UK bank,
 /// or past the reauth window) this falls back to the first-time connect flow.
@@ -76,10 +81,10 @@ pub async fn auth_url_for(
         ApiError::InternalWithMessage(format!("Failed to create OAuth state: {}", e))
     })?;
 
-    let expired = repositories::bank_provider::find_by_account_id(pool, account_id)
+    let renewable = repositories::bank_provider::find_by_account_id(pool, account_id)
         .await?
-        .filter(|r| r.user_id == user_id && needs_reauth(r));
-    if let Some(refresh_token) = expired.as_ref().and_then(decrypt_refresh_token) {
+        .filter(|r| r.user_id == user_id && can_renew(r));
+    if let Some(refresh_token) = renewable.as_ref().and_then(decrypt_refresh_token) {
         match provider
             .generate_reauth_url(&refresh_token, &state_str, redirect_uri)
             .await
@@ -107,6 +112,12 @@ pub fn needs_reauth(record: &BankProviderRecord) -> bool {
     !record.is_active && record.disconnected_at.is_none()
 }
 
+/// A connection the user is asked to reconnect, so reconnecting it renews the
+/// same consent: expired, or about to expire.
+fn can_renew(record: &BankProviderRecord) -> bool {
+    needs_reauth(record) || record.reconnect_due(Utc::now())
+}
+
 /// Handle the OAuth callback: exchange code for tokens, encrypt, and store provider.
 ///
 /// If the account already has a connection (disconnected, expired or still
@@ -130,7 +141,7 @@ pub async fn handle_oauth_callback(
 
 /// Exchange the callback's code and store the connection.
 ///
-/// When this reconnects an expired connection, the previously linked bank
+/// When this reconnects an expired (or soon to expire) connection, the linked bank
 /// account is linked again if the bank still returns it (a reauth keeps the
 /// same account ids), and a catch-up sync from shortly before the last sync is
 /// queued. Its job id is returned. Otherwise (first connect, reconnect after a
@@ -168,6 +179,10 @@ pub async fn complete_oauth_callback(
         ApiError::InternalWithMessage("Failed to encrypt credentials".to_string())
     })?;
 
+    // Asked before the row changes: it is unlinked until the bank account is
+    // linked again below.
+    let consent_expiry = fetch_consent_expiry(provider, &tokens.access_token).await;
+
     let record = store_connection(
         pool,
         user_id,
@@ -175,8 +190,9 @@ pub async fn complete_oauth_callback(
         serde_json::Value::String(encrypted),
     )
     .await?;
+    save_consent_expiry(pool, &record, consent_expiry).await;
 
-    let Some(previous) = previous.filter(needs_reauth) else {
+    let Some(previous) = previous.filter(can_renew) else {
         return Ok(None);
     };
     let Some(external_id) = previous.external_account_id.clone() else {
@@ -550,6 +566,8 @@ pub async fn sync_bank_transactions(
 
     let total_fetched = fetched_transactions.len() as i64;
 
+    let consent_expiry = fetch_consent_expiry(provider.as_ref(), &access_token).await;
+
     // Step 9: Update last_sync_at — only if the connection did not change
     // (reconnect/disconnect) while we were fetching.
     if !repositories::bank_provider::update_last_sync(
@@ -561,6 +579,7 @@ pub async fn sync_bank_transactions(
     {
         return Err(connection_changed_error());
     }
+    save_consent_expiry(pool, &current_record, consent_expiry).await;
 
     let report = BankSyncReport {
         provider_type: provider_record.provider_type,
@@ -716,6 +735,48 @@ fn connection_changed_error() -> ApiError {
 }
 
 // ─── Internal Helpers ────────────────────────────────────────────────
+
+/// Ask the provider when the consent lapses.
+///
+/// Best effort: `None` when it could not be read (the stored date is kept),
+/// `Some(None)` when the bank gives no date.
+async fn fetch_consent_expiry(
+    provider: &dyn BankProvider,
+    access_token: &str,
+) -> Option<Option<DateTime<Utc>>> {
+    let asked = provider.fetch_consent_expiry(access_token);
+    match tokio::time::timeout(CONSENT_EXPIRY_TIMEOUT, asked).await {
+        Ok(Ok(expiry)) => Some(expiry),
+        Ok(Err(e)) => {
+            tracing::warn!("Could not read the bank consent expiry: {}", e);
+            None
+        }
+        Err(_) => {
+            tracing::warn!("Timed out reading the bank consent expiry");
+            None
+        }
+    }
+}
+
+/// Store what [`fetch_consent_expiry`] read. A failure is only logged; the
+/// connect or sync it follows has already succeeded.
+async fn save_consent_expiry(
+    pool: &DbPool,
+    record: &BankProviderRecord,
+    expiry: Option<Option<DateTime<Utc>>>,
+) {
+    let Some(expiry) = expiry else { return };
+    if let Err(e) = repositories::bank_provider::update_consent_expiry(
+        pool,
+        record.id,
+        record.credentials_version,
+        expiry,
+    )
+    .await
+    {
+        tracing::warn!("Could not store the bank consent expiry: {}", e);
+    }
+}
 
 /// Decrypt the access token from a bank provider record.
 fn decrypt_access_token(record: &BankProviderRecord) -> ApiResult<String> {

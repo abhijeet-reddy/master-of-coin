@@ -42,7 +42,7 @@ import {
   Tone,
 } from '@/ui';
 import { useAccountDialogs } from '../hooks/accountDialogs';
-import { useDisconnect, useLinkBankAccount } from '../hooks/useAccountMutations';
+import { useConnectBank, useDisconnect, useLinkBankAccount } from '../hooks/useAccountMutations';
 import {
   historyStart,
   HISTORY_DAYS,
@@ -56,6 +56,7 @@ import { SyncRangeButton } from './SyncRangeButton';
 import {
   balanceHistory,
   bankDrift,
+  consentLapsed,
   isArchived,
   portfolioDrift,
   ProviderKind,
@@ -254,7 +255,11 @@ export function ProviderPanel({
   const sync = useAccountSync(account, provider);
   const [confirm, setConfirm] = useState(false);
   const disconnect = useDisconnect(account);
+  const renew = useConnectBank();
   const archived = isArchived(account);
+  const expiresAt = provider.consentExpiresAt;
+  const lapsed = !!expiresAt && consentLapsed(expiresAt);
+  const renewable = provider.reconnectDue && !!expiresAt && !archived;
 
   if (provider.kind === ProviderKind.None) {
     return (
@@ -298,6 +303,12 @@ export function ProviderPanel({
             label="Last sync"
             value={provider.lastSyncAt ? fmt.relative(provider.lastSyncAt) : 'Not yet'}
           />
+          {expiresAt ? (
+            <Stat
+              label={lapsed ? 'Access ended' : 'Access until'}
+              value={fmt.date(expiresAt, DateStyle.Medium)}
+            />
+          ) : null}
         </StatGroup>
         {provider.reconnect ? (
           <Notice kind={NoticeKind.Info}>
@@ -305,6 +316,14 @@ export function ProviderPanel({
               ? 'The bank asks you to confirm access again. '
               : ''}
             Reconnect to sync again. Transactions you already imported stay marked as imported.
+          </Notice>
+        ) : null}
+        {renewable ? (
+          <Notice kind={NoticeKind.Warn}>
+            {lapsed
+              ? 'Bank access has ended. Reconnect to keep syncing.'
+              : `Reconnect before ${fmt.date(expiresAt, DateStyle.Medium)} to keep syncing.`}{' '}
+            Transactions you already imported stay marked as imported.
           </Notice>
         ) : null}
         {provider.kind === ProviderKind.Bank && !provider.linked && !provider.reconnect ? (
@@ -321,9 +340,19 @@ export function ProviderPanel({
               Reconnect
             </Button>
           ) : null}
+          {renewable ? (
+            <Button
+              variant={ButtonVariant.Primary}
+              icon={<Link2 aria-hidden />}
+              loading={renew.isPending}
+              onClick={() => renew.mutate(account.id)}
+            >
+              Reconnect
+            </Button>
+          ) : null}
           {sync?.runRange ? (
             <SyncRangeButton
-              variant={ButtonVariant.Primary}
+              variant={renewable ? ButtonVariant.Secondary : ButtonVariant.Primary}
               label={sync.label}
               name={account.name}
               loading={sync.pending}

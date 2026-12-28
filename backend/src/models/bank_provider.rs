@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use diesel::{Identifiable, Insertable, Queryable, Selectable};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -6,6 +6,9 @@ use validator::Validate;
 
 use crate::schema::bank_providers;
 use crate::types::BankProviderType;
+
+/// How long before the bank's consent lapses the user is asked to reconnect.
+pub const RECONNECT_WARNING_DAYS: i64 = 7;
 
 // --- Database models ---
 
@@ -28,6 +31,19 @@ pub struct BankProviderRecord {
     pub disconnected_at: Option<DateTime<Utc>>,
     /// Bumped on every credential change; worker writes are conditional on it.
     pub credentials_version: i32,
+    /// When the bank's consent lapses. NULL until the provider has reported it.
+    pub consent_expires_at: Option<DateTime<Utc>>,
+}
+
+impl BankProviderRecord {
+    /// A working connection whose consent lapses within
+    /// [`RECONNECT_WARNING_DAYS`] (or just did, before a sync noticed).
+    pub fn reconnect_due(&self, now: DateTime<Utc>) -> bool {
+        self.is_active
+            && self
+                .consent_expires_at
+                .is_some_and(|at| at <= now + Duration::days(RECONNECT_WARNING_DAYS))
+    }
 }
 
 #[derive(Debug, Insertable)]
@@ -87,11 +103,16 @@ pub struct BankProviderResponse {
     pub updated_at: DateTime<Utc>,
     /// Set when the user disconnected; NULL when connected or when consent expired.
     pub disconnected_at: Option<DateTime<Utc>>,
+    /// When the bank's consent lapses; NULL when not known.
+    pub consent_expires_at: Option<DateTime<Utc>>,
+    /// Still connected, but the consent lapses soon: ask the user to reconnect.
+    pub reconnect_due: bool,
     // Note: credentials are never exposed in responses for security
 }
 
 impl From<BankProviderRecord> for BankProviderResponse {
     fn from(record: BankProviderRecord) -> Self {
+        let reconnect_due = record.reconnect_due(Utc::now());
         Self {
             id: record.id,
             user_id: record.user_id,
@@ -103,6 +124,8 @@ impl From<BankProviderRecord> for BankProviderResponse {
             created_at: record.created_at,
             updated_at: record.updated_at,
             disconnected_at: record.disconnected_at,
+            consent_expires_at: record.consent_expires_at,
+            reconnect_due,
         }
     }
 }

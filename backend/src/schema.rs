@@ -118,6 +118,7 @@ diesel::table! {
         updated_at -> Timestamptz,
         disconnected_at -> Nullable<Timestamptz>,
         credentials_version -> Int4,
+        consent_expires_at -> Nullable<Timestamptz>,
     }
 }
 

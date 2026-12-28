@@ -197,6 +197,10 @@ export interface ProviderState {
    * connect flow again. Null while connected (and for brokerages).
    */
   reconnect: ReconnectReason | null;
+  /** Bank only: when the consent lapses, while connected and known. */
+  consentExpiresAt: string | null;
+  /** Bank only: connected, but the consent lapses soon, so reconnecting is offered early. */
+  reconnectDue: boolean;
 }
 
 /** Why a kept bank connection needs reconnecting. */
@@ -229,6 +233,34 @@ export function accountsNeedingReauth<A extends Pick<Account, 'id' | 'archived_a
   return accounts.filter((a) => expired.has(a.id) && !isArchived(a));
 }
 
+/** The consent's end has passed, though no sync has been refused yet. */
+export const consentLapsed = (expiresAt: string, now: Date = new Date()) =>
+  new Date(expiresAt) <= now;
+
+export interface ExpiringAccount<A> {
+  account: A;
+  expiresAt: string;
+}
+
+/**
+ * Accounts still syncing whose bank consent lapses within days (the server
+ * decides when, `reconnect_due`), soonest first. Archived accounts are left out.
+ */
+export function accountsDueReconnect<A extends Pick<Account, 'id' | 'archived_at'>>(
+  banks: readonly Pick<BankProvider, 'account_id' | 'reconnect_due' | 'consent_expires_at'>[],
+  accounts: readonly A[]
+): ExpiringAccount<A>[] {
+  const byId = new Map(accounts.map((a) => [a.id, a] as const));
+  return banks
+    .flatMap((b) => {
+      const account = byId.get(b.account_id);
+      return b.reconnect_due && b.consent_expires_at && account && !isArchived(account)
+        ? [{ account, expiresAt: b.consent_expires_at }]
+        : [];
+    })
+    .sort((a, b) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt));
+}
+
 export const PROVIDER_NAMES = { bank: 'TrueLayer', investment: 'Trading 212' } as const;
 
 /**
@@ -241,7 +273,14 @@ export function providerState(
   account: Pick<Account, 'id' | 'account_type' | 'archived_at'>,
   banks: readonly Pick<
     BankProvider,
-    'id' | 'account_id' | 'is_active' | 'last_sync_at' | 'external_account_id' | 'disconnected_at'
+    | 'id'
+    | 'account_id'
+    | 'is_active'
+    | 'last_sync_at'
+    | 'external_account_id'
+    | 'disconnected_at'
+    | 'consent_expires_at'
+    | 'reconnect_due'
   >[],
   investments: readonly Pick<InvestmentProvider, 'id' | 'account_id' | 'is_active'>[]
 ): ProviderState {
@@ -258,6 +297,8 @@ export function providerState(
         sync: archived ? null : SyncAction.Portfolio,
         connectable: false,
         reconnect: null,
+        consentExpiresAt: null,
+        reconnectDue: false,
       };
     }
   } else if (isBankType(account.account_type)) {
@@ -278,6 +319,8 @@ export function providerState(
           : p.disconnected_at
             ? ReconnectReason.Disconnected
             : ReconnectReason.Expired,
+        consentExpiresAt: p.is_active ? p.consent_expires_at : null,
+        reconnectDue: p.reconnect_due,
       };
     }
   }
@@ -291,6 +334,8 @@ export function providerState(
     connectable:
       !archived && (isBankType(account.account_type) || isInvestmentType(account.account_type)),
     reconnect: null,
+    consentExpiresAt: null,
+    reconnectDue: false,
   };
 }
 

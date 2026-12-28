@@ -85,6 +85,15 @@ pub trait BankProvider: Send + Sync {
         ))
     }
 
+    /// When the consent behind this token lapses and the user has to confirm
+    /// access again. `None` when the provider or bank does not say.
+    async fn fetch_consent_expiry(
+        &self,
+        _access_token: &str,
+    ) -> Result<Option<DateTime<Utc>>, BankProviderError> {
+        Ok(None)
+    }
+
     /// Fetch all accounts from the connected bank
     ///
     /// # Arguments

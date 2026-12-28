@@ -27,8 +27,8 @@ use master_of_coin_backend::{
     DbPool,
     errors::ApiError,
     models::{
-        BankProviderRecord, BankSyncMetadata, CreateTransactionRequest, NewAccount,
-        bank_sync::BankSyncReport,
+        BankLinkRequest, BankProviderRecord, BankSyncMetadata, CreateTransactionRequest,
+        NewAccount, bank_sync::BankSyncReport,
     },
     repositories,
     schema::{bank_sync_records, transactions},
@@ -765,6 +765,7 @@ async fn bulk(f: &Fixture, ids: &[&str]) -> Result<transaction_service::BulkCrea
         Some(BankSyncMetadata {
             bank_provider_id: f.provider_id,
             external_transaction_ids: ids.iter().map(|s| s.to_string()).collect(),
+            links: vec![],
         }),
     )
     .await
@@ -784,6 +785,54 @@ async fn bulk_import_twice_creates_no_duplicates_and_keeps_links() {
     for (k, v) in &original {
         assert_eq!(links(&f)[k], *v, "link for {k} must not be re-pointed");
     }
+}
+
+/// #183: a bank row linked to a transaction the user already had is imported as
+/// far as the next sync is concerned, and no second transaction appears.
+#[tokio::test]
+async fn a_row_linked_to_an_existing_transaction_is_imported_on_the_next_sync() {
+    let f = fixture("bank183a", later()).await;
+    let by_hand = transaction_service::bulk_create_transactions(
+        &f.pool,
+        f.user_id,
+        f.account_id,
+        vec![create_req(&f, "By hand", "-10.50")],
+        None,
+    )
+    .await
+    .unwrap()
+    .transactions[0]
+        .id;
+    let report = sync(&f, three_txns(), Race::None).await.unwrap();
+    assert_eq!(report.summary.new_transactions, 3);
+
+    let done = transaction_service::bulk_create_transactions(
+        &f.pool,
+        f.user_id,
+        f.account_id,
+        vec![],
+        Some(BankSyncMetadata {
+            bank_provider_id: f.provider_id,
+            external_transaction_ids: vec![],
+            links: vec![BankLinkRequest {
+                external_transaction_id: "tl-txn-1".into(),
+                transaction_id: by_hand,
+            }],
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!((done.linked, done.transactions.len()), (1, 0));
+
+    let report = sync(&f, three_txns(), Race::None).await.unwrap();
+    let imported: Vec<&str> = report
+        .transactions
+        .iter()
+        .filter(|t| t.already_imported)
+        .map(|t| t.external_id.as_str())
+        .collect();
+    assert_eq!(imported, ["tl-txn-1"]);
+    assert_eq!(live_txn_ids(&f), [by_hand]);
 }
 
 #[tokio::test]
@@ -808,6 +857,7 @@ async fn bulk_import_refuses_another_users_connection() {
         Some(BankSyncMetadata {
             bank_provider_id: other.provider_id,
             external_transaction_ids: vec!["x-1".into()],
+            links: vec![],
         }),
     )
     .await

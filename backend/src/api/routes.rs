@@ -258,6 +258,7 @@ fn api_routes() -> RouteTable {
         .get("/bank-providers/truelayer/auth-url", ACCOUNTS_WRITE, handlers::bank_providers::get_truelayer_auth_url)
         .get("/bank-providers/truelayer/callback", Public, handlers::bank_providers::truelayer_oauth_callback)
         .get("/bank-providers/sync/:job_id", TRANSACTIONS_READ, handlers::bank_providers::get_sync_job)
+        .get("/bank-providers/sync/:job_id/matches", TRANSACTIONS_READ, handlers::bank_providers::get_sync_matches)
         .post("/bank-providers/sync/:job_id/import", TRANSACTIONS_WRITE, handlers::bank_providers::import_transactions)
         .delete("/bank-providers/:id", ACCOUNTS_WRITE, handlers::bank_providers::disconnect_bank_provider)
         .post("/bank-providers/:id/sync", ACCOUNTS_WRITE, handlers::bank_providers::start_sync)

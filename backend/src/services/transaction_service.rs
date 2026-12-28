@@ -11,8 +11,8 @@ use crate::{
     config::Config,
     errors::ApiError,
     models::{
-        BankSyncMetadata, CreateTransactionRequest, NewTransaction, NewTransactionSplit,
-        TransactionFilter, TransactionResponse, UpdateTransactionRequest,
+        BankLinkError, BankSyncMetadata, CreateTransactionRequest, NewTransaction,
+        NewTransactionSplit, TransactionFilter, TransactionResponse, UpdateTransactionRequest,
     },
     repositories,
 };
@@ -1431,11 +1431,11 @@ pub async fn bulk_create_transactions(
     requests: Vec<CreateTransactionRequest>,
     bank_sync_metadata: Option<BankSyncMetadata>,
 ) -> Result<BulkCreated, ApiError> {
-    if requests.is_empty() {
-        return Ok(BulkCreated {
-            transactions: Vec::new(),
-            already_imported: Vec::new(),
-        });
+    let has_links = bank_sync_metadata
+        .as_ref()
+        .is_some_and(|m| !m.links.is_empty());
+    if requests.is_empty() && !has_links {
+        return Ok(BulkCreated::default());
     }
 
     // Validate bank sync metadata array length matches transactions
@@ -1516,10 +1516,25 @@ pub async fn bulk_create_transactions(
             )
             .collect();
 
+        let link_ids: Vec<String> = metadata
+            .links
+            .iter()
+            .map(|l| l.external_transaction_id.clone())
+            .collect();
+        let links = metadata
+            .links
+            .into_iter()
+            .map(|l| repositories::bank_sync::LinkExistingRow {
+                external_id: l.external_transaction_id,
+                transaction_id: l.transaction_id,
+            })
+            .collect();
+
         let outcomes = repositories::bank_sync::import_linked(
             pool,
             user_id,
             metadata.bank_provider_id,
+            links,
             rows,
             repositories::bank_sync::RowFailure::AbortAll,
         )
@@ -1528,7 +1543,7 @@ pub async fn bulk_create_transactions(
 
         let mut created = Vec::new();
         let mut already_imported = Vec::new();
-        for (index, outcome) in outcomes.into_iter().enumerate() {
+        for (index, outcome) in outcomes.rows.into_iter().enumerate() {
             match outcome {
                 repositories::bank_sync::LinkedImportOutcome::Created(t) => {
                     created.push(TransactionResponse::from(t))
@@ -1543,17 +1558,33 @@ pub async fn bulk_create_transactions(
             }
         }
 
+        let link_errors: Vec<BankLinkError> = link_ids
+            .into_iter()
+            .zip(&outcomes.links)
+            .filter_map(|(external_transaction_id, outcome)| {
+                outcome.err().map(|refusal| BankLinkError {
+                    external_transaction_id,
+                    error: refusal.message().to_string(),
+                })
+            })
+            .collect();
+        let linked = outcomes.links.len() - link_errors.len();
+
         tracing::info!(
-            "Bulk created {} bank transactions for user {} in account {} ({} already imported)",
+            "Bulk created {} bank transactions for user {} in account {} ({} already imported, {} linked to existing, {} links refused)",
             created.len(),
             user_id,
             account_id,
-            already_imported.len()
+            already_imported.len(),
+            linked,
+            link_errors.len()
         );
 
         return Ok(BulkCreated {
             transactions: created,
             already_imported,
+            linked,
+            link_errors,
         });
     }
 
@@ -1576,17 +1607,21 @@ pub async fn bulk_create_transactions(
 
     Ok(BulkCreated {
         transactions: responses,
-        already_imported: Vec::new(),
+        ..Default::default()
     })
 }
 
 /// Result of [`bulk_create_transactions`].
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct BulkCreated {
     /// The transactions that were created.
     pub transactions: Vec<TransactionResponse>,
     /// Request indexes skipped because that bank transaction is already imported.
     pub already_imported: Vec<usize>,
+    /// How many bank transactions were linked to an existing transaction.
+    pub linked: usize,
+    /// Links that were refused, with the reason to show.
+    pub link_errors: Vec<BankLinkError>,
 }
 
 impl BulkCreated {

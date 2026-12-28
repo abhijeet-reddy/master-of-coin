@@ -3,8 +3,9 @@ use diesel::{Identifiable, Insertable, Queryable, Selectable};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::models::TransferInfo;
 use crate::schema::bank_sync_records;
-use crate::types::{BankProviderType, JobStatus};
+use crate::types::{BankProviderType, ConfidenceLevel, JobStatus};
 
 // --- Database models ---
 
@@ -89,6 +90,35 @@ pub struct BankSyncJobResponse {
     pub result: Option<BankSyncReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// Response for GET /api/v1/bank-providers/sync/:job_id/matches
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BankMatchesResponse {
+    /// Only the bank transactions that have at least one candidate
+    pub matches: Vec<BankTransactionMatches>,
+}
+
+/// Existing transactions one bank transaction may already be, best match first
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BankTransactionMatches {
+    pub external_id: String,
+    pub candidates: Vec<BankMatchCandidate>,
+}
+
+/// An existing transaction with the same amount on the same account
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BankMatchCandidate {
+    pub transaction_id: Uuid,
+    pub title: String,
+    pub date: DateTime<Utc>,
+    pub amount: String,
+    /// HIGH or MEDIUM on the same day, LOW when the days differ
+    pub confidence: ConfidenceLevel,
+    pub days_apart: i64,
+    /// Set when the transaction is one side of a transfer
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transfer_info: Option<TransferInfo>,
 }
 
 /// Response for POST /api/v1/bank-providers/:id/sync (202 Accepted)

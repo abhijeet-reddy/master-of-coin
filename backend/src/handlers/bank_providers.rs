@@ -17,10 +17,12 @@ use crate::{
             BankAuthUrlResponse, BankProviderResponse, BankSyncImportRequest, BankSyncRequest,
             ExternalBankAccountResponse, LinkExternalAccountRequest, NewBankProvider,
         },
-        bank_sync::{BankSyncJobResponse, BankSyncReport, StartBankSyncResponse},
+        bank_sync::{
+            BankMatchesResponse, BankSyncJobResponse, BankSyncReport, StartBankSyncResponse,
+        },
     },
     repositories,
-    services::bank_sync_service,
+    services::{bank_sync_service, import_service},
     types::{BankProviderType, JobStatus, JobType},
     utils,
 };
@@ -232,6 +234,44 @@ pub async fn get_sync_job(
         result,
         error: job.error,
     }))
+}
+
+/// Existing transactions the new rows of a sync job may already be.
+///
+/// Read when the import review opens, against live data rather than the saved
+/// job result, so the user can link a row instead of importing it twice.
+///
+/// GET /api/v1/bank-providers/sync/:job_id/matches
+pub async fn get_sync_matches(
+    State(state): State<AppState>,
+    Extension(auth_context): Extension<AuthContext>,
+    Path(job_id): Path<Uuid>,
+) -> Result<Json<BankMatchesResponse>, ApiError> {
+    let user_id = auth_context.user_id();
+
+    let job = repositories::background_job::BackgroundJobRepository::find_by_id(&state.db, job_id)?
+        .ok_or_else(|| ApiError::NotFound("Job not found".to_string()))?;
+
+    if job.user_id != user_id || job.job_type != JobType::BankSync {
+        return Err(ApiError::NotFound("Job not found".to_string()));
+    }
+
+    let report = bank_sync_service::get_sync_report_with_live_status(&state.db, &job.result)
+        .await
+        .ok_or_else(|| ApiError::BadRequest("Job is not completed yet".to_string()))?;
+
+    let account_id = Uuid::parse_str(&report.account_id)
+        .map_err(|_| ApiError::InternalWithMessage("Invalid account_id in report".to_string()))?;
+
+    let new_rows: Vec<_> = report
+        .transactions
+        .into_iter()
+        .filter(|t| !t.already_imported)
+        .collect();
+    let matches =
+        import_service::find_bank_matches(&state.db, user_id, account_id, &new_rows).await?;
+
+    Ok(Json(BankMatchesResponse { matches }))
 }
 
 /// Import selected transactions from a sync job result.

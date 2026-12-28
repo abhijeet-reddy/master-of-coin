@@ -669,6 +669,7 @@ pub async fn import_transactions(
         pool,
         user_id,
         bank_provider_id,
+        Vec::new(),
         rows,
         RowFailure::SkipRow,
     )
@@ -677,7 +678,7 @@ pub async fn import_transactions(
 
     let mut imported_count: i64 = 0;
     let mut skipped_count: i64 = 0;
-    for (external_id, outcome) in external_ids.iter().zip(outcomes) {
+    for (external_id, outcome) in external_ids.iter().zip(outcomes.rows) {
         match outcome {
             LinkedImportOutcome::Created(_) => imported_count += 1,
             LinkedImportOutcome::AlreadyImported => skipped_count += 1,

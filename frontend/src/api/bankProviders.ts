@@ -7,6 +7,7 @@ import type {
   BankSyncRequest,
   StartBankSyncResponse,
   BankSyncJobResponse,
+  BankMatchesResponse,
   BankBalanceResponse,
   ExternalBankAccount,
   LinkExternalAccountRequest,
@@ -65,6 +66,18 @@ export async function startSync(
  */
 export async function getSyncJob(jobId: string): Promise<BankSyncJobResponse> {
   const response = await apiClient.get<BankSyncJobResponse>(`/bank-providers/sync/${jobId}`);
+  return response.data;
+}
+
+/**
+ * Find existing transactions that a sync job's new rows may already be
+ * @param jobId - Bank sync job ID
+ * @returns Candidates per bank row, checked against live transactions
+ */
+export async function getSyncMatches(jobId: string): Promise<BankMatchesResponse> {
+  const response = await apiClient.get<BankMatchesResponse>(
+    `/bank-providers/sync/${jobId}/matches`
+  );
   return response.data;
 }
 

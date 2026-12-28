@@ -11,6 +11,10 @@ import {
   defaultSelection,
   editSelected,
   importSummary,
+  MatchAction,
+  toggleAllRows,
+  type RowChoice,
+  type RowChoices,
   type RowEdit,
   type RowEdits,
 } from '../lib/importModel';
@@ -33,7 +37,9 @@ interface State {
   accountId: string;
   rows: ParsedTransaction[];
   edits: RowEdits;
+  /** Rows that will be created. Linked rows are never in here. */
   selected: ReadonlySet<string>;
+  choices: RowChoices;
   metadata?: BankSyncMetadata;
   result: BulkCreateResponse['data'] | null;
 }
@@ -45,6 +51,7 @@ type Action =
   | { type: 'editSelected'; patch: RowEdit }
   | { type: 'toggle'; id: string; on: boolean }
   | { type: 'toggleAll'; on: boolean }
+  | { type: 'choose'; id: string; choice: RowChoice }
   | { type: 'done'; result: BulkCreateResponse['data'] }
   | { type: 'back' }
   | { type: 'reset'; accountId?: string };
@@ -55,6 +62,7 @@ const initial = (accountId = ''): State => ({
   rows: [],
   edits: {},
   selected: new Set(),
+  choices: {},
   result: null,
 });
 
@@ -81,7 +89,13 @@ function reducer(s: State, a: Action): State {
       return { ...s, selected: next };
     }
     case 'toggleAll':
-      return { ...s, selected: a.on ? new Set(s.rows.map((r) => r.temp_id)) : new Set() };
+      return { ...s, selected: toggleAllRows(s.rows, s.selected, a.on) };
+    case 'choose': {
+      const selected = new Set(s.selected);
+      if (a.choice.action === MatchAction.New) selected.add(a.id);
+      else selected.delete(a.id);
+      return { ...s, selected, choices: { ...s.choices, [a.id]: a.choice } };
+    }
     case 'done':
       return { ...s, step: ImportStep.Done, result: a.result };
     case 'back':
@@ -119,7 +133,14 @@ export function useImport(defaultAccountId = '', preload?: ImportPreload) {
   const commit = useMutation({
     mutationFn: async () => {
       const res = await bulkCreateTransactions(
-        buildBulkRequest(state.accountId, state.rows, state.edits, state.selected, state.metadata)
+        buildBulkRequest(
+          state.accountId,
+          state.rows,
+          state.edits,
+          state.selected,
+          state.metadata,
+          state.choices
+        )
       );
       if (!res.success || !res.data) throw new Error('The import did not complete.');
       return res.data;
@@ -132,8 +153,12 @@ export function useImport(defaultAccountId = '', preload?: ImportPreload) {
         // The bank sync report re-checks which rows are imported.
         void qc.invalidateQueries({ queryKey: keys.jobs.all });
       }
+      const refused = data.link_errors?.length ?? 0;
       toast.success('Import complete', {
-        description: `${data.created} imported, ${data.failed} failed.`,
+        description:
+          data.linked || refused
+            ? `${data.created} imported, ${data.linked} linked, ${data.failed + refused} failed.`
+            : `${data.created} imported, ${data.failed} failed.`,
       });
     },
   });
@@ -165,6 +190,7 @@ export function useImport(defaultAccountId = '', preload?: ImportPreload) {
     editSelected: (patch: RowEdit) => dispatch({ type: 'editSelected', patch }),
     toggle: (id: string, on: boolean) => dispatch({ type: 'toggle', id, on }),
     toggleAll: (on: boolean) => dispatch({ type: 'toggleAll', on }),
+    choose: (id: string, choice: RowChoice) => dispatch({ type: 'choose', id, choice }),
     back: () => {
       parse.reset();
       dispatch({ type: 'back' });

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use diesel::prelude::*;
 use uuid::Uuid;
@@ -48,6 +48,84 @@ pub async fn find_imported_ids(
     })
 }
 
+/// Which of `transaction_ids` a bank transaction (of any connection) is linked to.
+pub async fn find_linked_transaction_ids(
+    pool: &DbPool,
+    transaction_ids: Vec<Uuid>,
+) -> Result<HashSet<Uuid>, ApiError> {
+    let mut conn = pool.get().map_err(|e| {
+        tracing::error!("Failed to get DB connection: {}", e);
+        ApiError::InternalWithMessage("Failed to get database connection".to_string())
+    })?;
+
+    tokio::task::spawn_blocking(move || linked_transaction_ids(&mut conn, &transaction_ids))
+        .await
+        .map_err(|e| {
+            tracing::error!("Task join error: {}", e);
+            ApiError::InternalWithMessage("Task execution error".to_string())
+        })?
+        .map_err(|e| {
+            tracing::error!("Database error loading linked transactions: {}", e);
+            ApiError::from(e)
+        })
+}
+
+/// [`find_linked_transaction_ids`] on `conn`.
+fn linked_transaction_ids(
+    conn: &mut PgConnection,
+    transaction_ids: &[Uuid],
+) -> QueryResult<HashSet<Uuid>> {
+    Ok(bank_sync_records::table
+        .filter(bank_sync_records::transaction_id.eq_any(transaction_ids))
+        .select(bank_sync_records::transaction_id)
+        .load::<Option<Uuid>>(conn)?
+        .into_iter()
+        .flatten()
+        .collect())
+}
+
+/// One bank transaction the user matched to a transaction they already have.
+pub struct LinkExistingRow {
+    pub external_id: String,
+    pub transaction_id: Uuid,
+}
+
+/// Why a [`LinkExistingRow`] was not linked. Nothing is written for such a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkRefusal {
+    /// The bank transaction is already linked to a live transaction.
+    AlreadyImported,
+    /// No such transaction, or it is another user's.
+    NotFound,
+    /// The transaction was moved to the trash since the review opened.
+    Deleted,
+    /// The transaction is not on the bank connection's account.
+    OtherAccount,
+    /// Another bank transaction is linked to it, maybe from this same request.
+    TransactionTaken,
+}
+
+impl LinkRefusal {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::AlreadyImported => "Already imported, skipped.",
+            Self::NotFound => "The transaction to link to was not found.",
+            Self::Deleted => "The transaction to link to is in the trash.",
+            Self::OtherAccount => "The transaction to link to is on another account.",
+            Self::TransactionTaken => {
+                "The transaction to link to is already linked to another bank transaction."
+            }
+        }
+    }
+}
+
+/// Outcomes of [`import_linked`], each list parallel to its input.
+#[derive(Debug)]
+pub struct ImportOutcomes {
+    pub links: Vec<Result<(), LinkRefusal>>,
+    pub rows: Vec<LinkedImportOutcome>,
+}
+
 /// One bank transaction to import: its external ID and the local transaction to create.
 pub struct LinkedImportRow {
     pub external_id: String,
@@ -83,15 +161,20 @@ pub enum RowFailure {
 /// record inside a savepoint, so a failed record write never leaves an unlinked
 /// transaction behind.
 ///
+/// `links` attach bank transactions to transactions that already exist (#183).
+/// They write only the sync record, never the transaction. Every rule is checked
+/// here, after locking the transactions, because the review the user chose from
+/// may be stale; a link that breaks one is refused and the other rows go on.
+///
 /// Returns `None` when the provider does not exist or is not the user's.
-/// Outcomes are parallel to `rows`.
 pub async fn import_linked(
     pool: &DbPool,
     user_id: Uuid,
     bank_provider_id: Uuid,
+    links: Vec<LinkExistingRow>,
     rows: Vec<LinkedImportRow>,
     on_failure: RowFailure,
-) -> Result<Option<Vec<LinkedImportOutcome>>, ApiError> {
+) -> Result<Option<ImportOutcomes>, ApiError> {
     let mut conn = pool.get().map_err(|e| {
         tracing::error!("Failed to get DB connection: {}", e);
         ApiError::InternalWithMessage("Failed to get database connection".to_string())
@@ -102,17 +185,26 @@ pub async fn import_linked(
             let locked = bank_providers::table
                 .filter(bank_providers::id.eq(bank_provider_id))
                 .filter(bank_providers::user_id.eq(user_id))
-                .select(bank_providers::id)
+                .select(bank_providers::account_id)
                 .for_update()
                 .first::<Uuid>(conn)
                 .optional()?;
-            if locked.is_none() {
+            let Some(account_id) = locked else {
                 return Ok(None);
-            }
+            };
 
             let mut linked: HashSet<String> = live_linked_ids(conn, bank_provider_id)?
                 .into_iter()
                 .collect();
+
+            let link_outcomes = link_existing(
+                conn,
+                user_id,
+                bank_provider_id,
+                account_id,
+                links,
+                &mut linked,
+            )?;
 
             let mut outcomes = Vec::with_capacity(rows.len());
             for row in rows {
@@ -133,7 +225,10 @@ pub async fn import_linked(
                     Err(e) => return Err(e),
                 }
             }
-            Ok(Some(outcomes))
+            Ok(Some(ImportOutcomes {
+                links: link_outcomes,
+                rows: outcomes,
+            }))
         })
     })
     .await
@@ -161,6 +256,75 @@ fn live_linked_ids(conn: &mut PgConnection, bank_provider_id: Uuid) -> QueryResu
         .load::<String>(conn)
 }
 
+/// Link bank transactions to existing transactions, inside [`import_linked`].
+///
+/// The transactions are locked in id order first. The provider lock alone does
+/// not cover a second connection or a delete arriving at the same moment; two
+/// requests for one transaction now run one after the other.
+fn link_existing(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    bank_provider_id: Uuid,
+    account_id: Uuid,
+    links: Vec<LinkExistingRow>,
+    imported: &mut HashSet<String>,
+) -> QueryResult<Vec<Result<(), LinkRefusal>>> {
+    if links.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<Uuid> = links.iter().map(|l| l.transaction_id).collect();
+    // id → (account, in the trash)
+    let targets: HashMap<Uuid, (Uuid, bool)> = transactions::table
+        .filter(transactions::id.eq_any(&ids))
+        .filter(transactions::user_id.eq(user_id))
+        .order(transactions::id)
+        .select((
+            transactions::id,
+            transactions::account_id,
+            transactions::deleted_at.is_not_null(),
+        ))
+        .for_update()
+        .load::<(Uuid, Uuid, bool)>(conn)?
+        .into_iter()
+        .map(|(id, account, deleted)| (id, (account, deleted)))
+        .collect();
+    let mut taken = linked_transaction_ids(conn, &ids)?;
+
+    let mut outcomes = Vec::with_capacity(links.len());
+    for link in links {
+        let refusal = if imported.contains(&link.external_id) {
+            Some(LinkRefusal::AlreadyImported)
+        } else {
+            match targets.get(&link.transaction_id) {
+                None => Some(LinkRefusal::NotFound),
+                Some((_, true)) => Some(LinkRefusal::Deleted),
+                Some((account, _)) if *account != account_id => Some(LinkRefusal::OtherAccount),
+                Some(_) if taken.contains(&link.transaction_id) => {
+                    Some(LinkRefusal::TransactionTaken)
+                }
+                Some(_) => None,
+            }
+        };
+        if let Some(refusal) = refusal {
+            outcomes.push(Err(refusal));
+            continue;
+        }
+        if point_record(
+            conn,
+            bank_provider_id,
+            &link.external_id,
+            link.transaction_id,
+        )? {
+            taken.insert(link.transaction_id);
+            imported.insert(link.external_id);
+            outcomes.push(Ok(()));
+        } else {
+            outcomes.push(Err(LinkRefusal::AlreadyImported));
+        }
+    }
+    Ok(outcomes)
+}
+
 /// Why a row's savepoint was rolled back.
 enum RowRollback {
     AlreadyLinked,
@@ -173,13 +337,59 @@ impl From<diesel::result::Error> for RowRollback {
     }
 }
 
-/// Create one transaction and its sync record inside a savepoint.
+/// Point the sync record of one bank transaction at `transaction_id`.
 ///
 /// Conflict rule: an existing record is re-pointed only when its transaction is
 /// soft-deleted (re-importing a deleted transaction keeps working). If it still
-/// points at a live transaction, the row counts as already imported and the new
-/// transaction is rolled back (`Ok(None)`). The unique
-/// `(bank_provider_id, external_transaction_id)` constraint stays the final check.
+/// points at a live transaction nothing changes and this returns `false`. The
+/// unique `(bank_provider_id, external_transaction_id)` constraint stays the
+/// final check.
+fn point_record(
+    conn: &mut PgConnection,
+    bank_provider_id: Uuid,
+    external_id: &str,
+    transaction_id: Uuid,
+) -> QueryResult<bool> {
+    // The record as it was, so a re-point can remember what it took over.
+    let previous = bank_sync_records::table
+        .filter(bank_sync_records::bank_provider_id.eq(bank_provider_id))
+        .filter(bank_sync_records::external_transaction_id.eq(external_id))
+        .select((bank_sync_records::id, bank_sync_records::transaction_id))
+        .first::<(Uuid, Option<Uuid>)>(conn)
+        .optional()?;
+
+    // Rows affected: 1 when inserted or re-pointed, 0 when the existing
+    // record still points at a live transaction.
+    let linked = diesel::sql_query(
+        "INSERT INTO bank_sync_records (bank_provider_id, external_transaction_id, transaction_id) \
+         VALUES ($1, $2, $3) \
+         ON CONFLICT (bank_provider_id, external_transaction_id) DO UPDATE \
+         SET transaction_id = EXCLUDED.transaction_id, imported_at = NOW() \
+         WHERE bank_sync_records.transaction_id IS NULL \
+            OR EXISTS (SELECT 1 FROM transactions t \
+                       WHERE t.id = bank_sync_records.transaction_id \
+                         AND t.deleted_at IS NOT NULL)",
+    )
+    .bind::<diesel::sql_types::Uuid, _>(bank_provider_id)
+    .bind::<diesel::sql_types::Text, _>(external_id)
+    .bind::<diesel::sql_types::Uuid, _>(transaction_id)
+    .execute(conn)?;
+
+    if linked == 0 {
+        return Ok(false);
+    }
+    // A re-point took the link from a trashed transaction: remember that, so
+    // restoring it later can't leave two live copies of one bank row (#58).
+    if let Some((record_id, Some(old_txn))) = previous {
+        supersede(conn, old_txn, record_id)?;
+    }
+    Ok(true)
+}
+
+/// Create one transaction and its sync record inside a savepoint.
+///
+/// When the bank transaction is already linked to a live transaction (see
+/// [`point_record`]) the new transaction is rolled back and this is `Ok(None)`.
 fn insert_linked(
     conn: &mut PgConnection,
     bank_provider_id: Uuid,
@@ -191,38 +401,8 @@ fn insert_linked(
             .values(&new_txn)
             .get_result::<Transaction>(conn)?;
 
-        // The record as it was, so a re-point can remember what it took over.
-        let previous = bank_sync_records::table
-            .filter(bank_sync_records::bank_provider_id.eq(bank_provider_id))
-            .filter(bank_sync_records::external_transaction_id.eq(external_id))
-            .select((bank_sync_records::id, bank_sync_records::transaction_id))
-            .first::<(Uuid, Option<Uuid>)>(conn)
-            .optional()?;
-
-        // Rows affected: 1 when inserted or re-pointed, 0 when the existing
-        // record still points at a live transaction.
-        let linked = diesel::sql_query(
-            "INSERT INTO bank_sync_records (bank_provider_id, external_transaction_id, transaction_id) \
-             VALUES ($1, $2, $3) \
-             ON CONFLICT (bank_provider_id, external_transaction_id) DO UPDATE \
-             SET transaction_id = EXCLUDED.transaction_id, imported_at = NOW() \
-             WHERE bank_sync_records.transaction_id IS NULL \
-                OR EXISTS (SELECT 1 FROM transactions t \
-                           WHERE t.id = bank_sync_records.transaction_id \
-                             AND t.deleted_at IS NOT NULL)",
-        )
-        .bind::<diesel::sql_types::Uuid, _>(bank_provider_id)
-        .bind::<diesel::sql_types::Text, _>(external_id)
-        .bind::<diesel::sql_types::Uuid, _>(created.id)
-        .execute(conn)?;
-
-        if linked == 0 {
+        if !point_record(conn, bank_provider_id, external_id, created.id)? {
             return Err(RowRollback::AlreadyLinked);
-        }
-        // A re-point took the link from a trashed transaction: remember that, so
-        // restoring it later can't leave two live copies of one bank row (#58).
-        if let Some((record_id, Some(old_txn))) = previous {
-            supersede(conn, old_txn, record_id)?;
         }
         Ok(created)
     });

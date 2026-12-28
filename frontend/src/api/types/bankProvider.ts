@@ -1,4 +1,5 @@
 // Bank provider types matching backend DTOs
+import type { BankMatchCandidate } from './statementImport';
 
 /** Supported bank provider types */
 export enum BankProviderType {
@@ -88,6 +89,11 @@ export interface BankSyncJobResponse {
   completed_at?: string;
   result?: BankSyncReport;
   error?: string;
+}
+
+/** Response for GET /bank-providers/sync/:job_id/matches: only rows with a candidate. */
+export interface BankMatchesResponse {
+  matches: Array<{ external_id: string; candidates: BankMatchCandidate[] }>;
 }
 
 /** Request for POST /bank-providers/sync/:job_id/import */

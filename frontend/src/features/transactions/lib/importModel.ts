@@ -18,6 +18,42 @@ export type RowEdit = Partial<
 >;
 export type RowEdits = Readonly<Record<string, RowEdit>>;
 
+/** What to do with a bank row that may already be in the ledger (#183). */
+export enum MatchAction {
+  Link = 'link',
+  New = 'new',
+  Skip = 'skip',
+}
+export type RowChoice =
+  | { action: MatchAction.Link; transactionId: string }
+  | { action: MatchAction.New }
+  | { action: MatchAction.Skip };
+/** Keyed by temp_id. A row with matches and no entry is still waiting for the user. */
+export type RowChoices = Readonly<Record<string, RowChoice>>;
+
+/** Rows the user has to decide on, because an existing transaction looks the same. */
+export const hasMatches = (r: ParsedTransaction) => !!r.matches?.length;
+
+/** Existing transaction id -> the row number (from 1) that is being linked to it. */
+export function linkedRows(
+  rows: readonly ParsedTransaction[],
+  choices: RowChoices
+): Map<string, number> {
+  const out = new Map<string, number>();
+  rows.forEach((r, i) => {
+    const c = choices[r.temp_id];
+    if (c?.action === MatchAction.Link) out.set(c.transactionId, i + 1);
+  });
+  return out;
+}
+
+/** The submit button: what is created and what is only linked. */
+export function importLabel(create: number, link: number): string {
+  const rows = (n: number) => `${n} ${n === 1 ? 'row' : 'rows'}`;
+  if (link === 0) return `Import ${rows(create)}`;
+  return create === 0 ? `Link ${rows(link)}` : `Import ${create}, link ${link}`;
+}
+
 /** The rows as the user sees them: originals with edits laid over. */
 export function applyEdits(
   rows: readonly ParsedTransaction[],
@@ -37,9 +73,24 @@ export function editSelected(
   return next;
 }
 
-/** Valid, non-duplicate rows start selected. */
+/** Valid rows start selected, unless they look like a transaction the user already has. */
 export function defaultSelection(rows: readonly ParsedTransaction[]): Set<string> {
-  return new Set(rows.filter((r) => r.is_valid && !r.is_potential_duplicate).map((r) => r.temp_id));
+  return new Set(
+    rows
+      .filter((r) => r.is_valid && !r.is_potential_duplicate && !hasMatches(r))
+      .map((r) => r.temp_id)
+  );
+}
+
+/** "Select all" leaves rows with matches alone: only their own choice can import them. */
+export function toggleAllRows(
+  rows: readonly ParsedTransaction[],
+  selected: ReadonlySet<string>,
+  on: boolean
+): Set<string> {
+  return new Set(
+    rows.filter((r) => (hasMatches(r) ? selected.has(r.temp_id) : on)).map((r) => r.temp_id)
+  );
 }
 
 /** Totals of the SELECTED rows, computed from the EDITED values. */
@@ -74,14 +125,16 @@ export function rowProblem(r: ParsedTransaction): string | null {
  * The bulk-create request for the selected rows, in their original order.
  * `bank_sync_metadata.external_transaction_ids` must stay parallel to
  * `transactions`, so each selected row's external id is looked up by its
- * temp_id (the metadata list is parallel to the ORIGINAL rows).
+ * temp_id (the metadata list is parallel to the ORIGINAL rows). Rows linked to
+ * an existing transaction go in `bank_sync_metadata.links` and create nothing.
  */
 export function buildBulkRequest(
   accountId: string,
   original: readonly ParsedTransaction[],
   edits: RowEdits,
   selected: ReadonlySet<string>,
-  metadata?: BankSyncMetadata
+  metadata?: BankSyncMetadata,
+  choices: RowChoices = {}
 ): BulkCreateRequest {
   const externalByTemp = new Map<string, string>();
   if (metadata) {
@@ -105,14 +158,21 @@ export function buildBulkRequest(
   if (metadata) {
     // A bank row sent without its external id would import unlinked and come
     // back as new on the next sync (#70), so refuse rather than drop the link.
-    const ids = chosen.map((r) => {
+    const externalId = (r: ParsedTransaction) => {
       const ext = externalByTemp.get(r.temp_id);
       if (!ext) throw new Error(`"${r.title.trim()}" lost its bank link. Run the sync again.`);
       return ext;
+    };
+    const links = original.flatMap((r) => {
+      const c = choices[r.temp_id];
+      return c?.action === MatchAction.Link
+        ? [{ external_transaction_id: externalId(r), transaction_id: c.transactionId }]
+        : [];
     });
     request.bank_sync_metadata = {
       bank_provider_id: metadata.bank_provider_id,
-      external_transaction_ids: ids,
+      external_transaction_ids: chosen.map(externalId),
+      ...(links.length ? { links } : {}),
     };
   }
   return request;

@@ -1818,12 +1818,17 @@ async fn test_retry_after_linking_the_person_pushes_their_share() {
         BigDecimal::from_str("20.03").unwrap(),
         "The payer keeps only their own share"
     );
+    let records = fx.records(transaction);
     assert!(
-        fx.records(transaction)
-            .iter()
-            .all(|r| r.sync_status == "synced"),
+        records.iter().all(|r| r.sync_status == "synced"),
         "Every split is synced after the retry"
     );
+    for record in &records {
+        assert_eq!(
+            record.last_error, None,
+            "A synced record must not keep the reason of the earlier failure (#146)"
+        );
+    }
 }
 
 // ============================================================================

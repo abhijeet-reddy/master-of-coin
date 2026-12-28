@@ -5608,6 +5608,10 @@ async fn test_retrying_a_linked_record_updates_its_expense_instead_of_creating_a
     assert_eq!(fx.stub.updated_expense_ids(), vec![expense_id.clone()]);
     assert_eq!(retried.sync_status, "synced");
     assert_eq!(retried.external_expense_id, Some(expense_id));
+    assert_eq!(
+        retried.last_error, None,
+        "a successful re-push clears the old failure reason (#146)"
+    );
 }
 
 // ============================================================================

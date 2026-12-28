@@ -46,8 +46,8 @@ export function netsByCurrency(
 
 /**
  * One person's balance in the default currency. Whatever the loaded splits do not explain
- * (older rows past the page cap) is taken to be in the default currency, so a person whose
- * splits are all in it gets exactly the server's figure.
+ * (a failed read, an account with no known currency) is taken to be in the default currency,
+ * so a person whose splits are all in it gets exactly the server's figure.
  */
 export function balanceOf(
   serverNet: number | string | null | undefined,

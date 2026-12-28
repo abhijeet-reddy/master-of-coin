@@ -37,10 +37,13 @@ async fn status_responses(
             let provider = providers
                 .get(&record.split_provider_id)
                 .ok_or_else(|| ApiError::NotFound("Split provider not found".to_string()))?;
-            let external_url = record
-                .external_expense_id
-                .as_deref()
-                .and_then(|id| split_provider::expense_url(provider, id));
+            let external_url = record.external_expense_id.as_deref().and_then(|id| {
+                split_provider::expense_url(
+                    provider,
+                    id,
+                    state.config.splitpro_public_url.as_deref(),
+                )
+            });
 
             Ok(SplitSyncStatusResponse {
                 id: record.id,

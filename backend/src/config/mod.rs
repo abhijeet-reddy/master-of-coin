@@ -21,6 +21,7 @@
 //! - `SPLITWISE_CLIENT_ID`: Splitwise OAuth2 client ID
 //! - `SPLITWISE_CLIENT_SECRET`: Splitwise OAuth2 client secret
 //! - `SPLITWISE_REDIRECT_URI`: Splitwise OAuth2 redirect URI
+//! - `SPLITPRO_PUBLIC_URL`: Address a browser opens SplitPro at, used only for expense links
 
 use serde::Deserialize;
 
@@ -33,6 +34,9 @@ pub struct Config {
     pub import: ImportConfig,
     pub splitwise: Option<SplitwiseConfig>,
     pub encryption_key_configured: bool,
+    /// Address people open SplitPro at, without a trailing slash. `None` links to the
+    /// address the server calls it on.
+    pub splitpro_public_url: Option<String>,
     /// Number of days to retain soft-deleted transactions before permanent purge
     pub soft_delete_retention_days: i64,
 }
@@ -160,6 +164,9 @@ impl Config {
             },
             splitwise,
             encryption_key_configured,
+            splitpro_public_url: std::env::var("SPLITPRO_PUBLIC_URL")
+                .ok()
+                .and_then(|raw| parse_public_url(&raw)),
             soft_delete_retention_days: std::env::var("SOFT_DELETE_RETENTION_DAYS")
                 .unwrap_or_else(|_| "30".to_string())
                 .parse()
@@ -239,6 +246,25 @@ impl Config {
 
         Ok(())
     }
+}
+
+/// Read a web address used for links, without its trailing slash.
+///
+/// Blank means unset: docker-compose passes an empty value for a variable that isn't
+/// defined. Anything that isn't a full http(s) address is ignored with a warning, because
+/// a browser would open it as a page of this app.
+pub fn parse_public_url(raw: &str) -> Option<String> {
+    let url = raw.trim().trim_end_matches('/');
+    if url.is_empty() {
+        return None;
+    }
+    let is_web_address =
+        reqwest::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
+    if !is_web_address {
+        tracing::warn!("Ignoring SPLITPRO_PUBLIC_URL: it must start with http:// or https://");
+        return None;
+    }
+    Some(url.to_string())
 }
 
 /// Configuration errors

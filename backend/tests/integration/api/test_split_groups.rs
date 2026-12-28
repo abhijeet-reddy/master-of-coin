@@ -5643,6 +5643,18 @@ async fn sync_status_via_api(
     statuses.remove(0)
 }
 
+/// A server whose SplitPro links use `public_url` (#212).
+async fn server_with_splitpro_public_url(
+    service: &SplitSyncService,
+    public_url: &str,
+) -> axum_test::TestServer {
+    create_test_server_with_state(|state| {
+        state.split_sync = Some(service.clone());
+        state.config.splitpro_public_url = Some(public_url.to_string());
+    })
+    .await
+}
+
 /// Every record used to be reported as Splitwise and linked to splitwise.com, so a
 /// SplitPro split opened a stranger's Splitwise expense, or none at all.
 #[tokio::test]
@@ -5757,6 +5769,90 @@ async fn test_sync_status_has_no_link_when_the_splitpro_address_is_unknown() {
         assert_eq!(status["provider_type"], "splitpro", "{}", credentials);
         assert!(status["external_expense_id"].is_string());
         assert!(status["external_url"].is_null(), "{}", status);
+    }
+}
+
+/// The address the server calls SplitPro on is often a Docker name no browser can open,
+/// so with a public address both endpoints link there. The stored one stays for API calls,
+/// and Splitwise links don't change (#212).
+#[tokio::test]
+async fn test_splitpro_links_use_the_public_address() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let arpit = fx.person_ids[0];
+    let (service, _splitpro, splitpro_id, nikil) = with_splitpro_nikil(&fx);
+    let transaction = fx.add_transaction_with_group(
+        "SplitPro public link",
+        "-212.00",
+        "2026-12-01T12:00:00Z",
+        None,
+        &[arpit, nikil],
+    );
+    service.sync_transaction(transaction).await.unwrap();
+    let server = server_with_splitpro_public_url(&service, "https://split.example.com").await;
+    let token = fixture_token(&fx);
+    let record = record_for(&fx, transaction, nikil, splitpro_id).expect("record");
+    let splitpro_link = format!(
+        "https://split.example.com/expenses/{}",
+        record.external_expense_id.as_deref().expect("linked")
+    );
+    let splitwise_link = format!(
+        "https://www.splitwise.com/expenses/{}",
+        record_for(&fx, transaction, arpit, fx.provider_id)
+            .and_then(|r| r.external_expense_id)
+            .expect("linked")
+    );
+
+    for (person, link) in [(nikil, &splitpro_link), (arpit, &splitwise_link)] {
+        let split_id = split_id_for(&fx, transaction, person);
+        let path = format!("/api/v1/splits/{}/sync-status", split_id);
+        let response = get_authenticated(&server, &path, &token).await;
+        assert_status(&response, 200);
+        let statuses: Vec<serde_json::Value> = extract_json(response);
+        assert_eq!(statuses.len(), 1, "{:?}", statuses);
+        assert_eq!(statuses[0]["external_url"], json!(link));
+    }
+
+    let path = format!("/api/v1/splits/{}/retry-sync", record.id);
+    let response = post_authenticated(&server, &path, &token, &json!({})).await;
+    assert_status(&response, 200);
+    let retried: serde_json::Value = extract_json(response);
+    assert_eq!(retried["external_url"], json!(splitpro_link));
+
+    let mut conn = fx.pool.get().unwrap();
+    let credentials: serde_json::Value = split_providers::table
+        .find(splitpro_id)
+        .select(split_providers::credentials)
+        .first(&mut conn)
+        .unwrap();
+    let stored =
+        encryption::decrypt_credentials(credentials["encrypted"].as_str().unwrap()).unwrap();
+    assert_eq!(stored["base_url"], "http://splitpro.test:3002/");
+}
+
+/// Blank is what docker-compose passes for an undefined variable, and an address without
+/// http(s) would open as a page of this app, so both count as unset (#212).
+#[test]
+fn test_splitpro_public_url_accepts_only_web_addresses() {
+    use master_of_coin_backend::config::parse_public_url;
+
+    for (raw, expected) in [
+        ("https://split.example.com", "https://split.example.com"),
+        (" https://split.example.com/ ", "https://split.example.com"),
+        ("http://192.0.2.10:3000", "http://192.0.2.10:3000"),
+        ("https://example.com/split/", "https://example.com/split"),
+    ] {
+        assert_eq!(parse_public_url(raw).as_deref(), Some(expected), "{raw:?}");
+    }
+    for raw in [
+        "",
+        "  ",
+        "/",
+        "https://",
+        "split.example.com",
+        "split.example.com:3000",
+        "javascript:alert(1)",
+    ] {
+        assert_eq!(parse_public_url(raw), None, "{raw:?}");
     }
 }
 

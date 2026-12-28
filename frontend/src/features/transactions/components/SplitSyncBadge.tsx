@@ -6,7 +6,10 @@ import { Badge, IconButton, Tone, toast } from '@/ui';
 import { useSplitSyncStatus } from '../hooks/useTxQueries';
 import styles from './Transactions.module.css';
 
-/** Provider sync state for one split: not synced, synced (links out), syncing, or failed with retry. */
+/**
+ * Provider sync state for one split: not synced, synced (links out), syncing, or failed with retry.
+ * Always says something, so nobody in a split is left without a tag (#69).
+ */
 export function SplitSyncBadge({ splitId }: { splitId: string }) {
   const qc = useQueryClient();
   const status = useSplitSyncStatus(splitId);
@@ -21,7 +24,10 @@ export function SplitSyncBadge({ splitId }: { splitId: string }) {
   });
   if (status.isLoading) return <Badge>Checking</Badge>;
   const rec = status.data?.[0];
-  if (!rec) return <Badge>Not synced</Badge>;
+  // A lookup that failed is not proof that the person is not synced.
+  if (!rec && status.isError) return <Badge tone={Tone.Warn}>Sync unknown</Badge>;
+  // `deleted`: the expense was removed from the provider, e.g. the transaction is in Trash.
+  if (!rec || rec.sync_status === 'deleted') return <Badge>Not synced</Badge>;
   if (rec.sync_status === 'synced')
     return rec.external_url ? (
       <a
@@ -40,19 +46,17 @@ export function SplitSyncBadge({ splitId }: { splitId: string }) {
       </Badge>
     );
   if (rec.sync_status === 'pending') return <Badge tone={Tone.Warn}>Syncing...</Badge>;
-  if (rec.sync_status === 'failed')
-    return (
-      <span className={styles.syncFail} title={rec.last_error || 'Sync failed'}>
-        <Badge tone={Tone.Crit} icon={<TriangleAlert aria-hidden />}>
-          Failed
-        </Badge>
-        <IconButton
-          label="Retry sync"
-          icon={<RefreshCw />}
-          onClick={() => retry.mutate(rec.id)}
-          disabled={retry.isPending}
-        />
-      </span>
-    );
-  return null;
+  return (
+    <span className={styles.syncFail} title={rec.last_error || 'Sync failed'}>
+      <Badge tone={Tone.Crit} icon={<TriangleAlert aria-hidden />}>
+        Failed
+      </Badge>
+      <IconButton
+        label="Retry sync"
+        icon={<RefreshCw />}
+        onClick={() => retry.mutate(rec.id)}
+        disabled={retry.isPending}
+      />
+    </span>
+  );
 }

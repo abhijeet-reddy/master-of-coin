@@ -711,7 +711,8 @@ pub async fn update_transaction(
                 names.push(rules::stranger_name(
                     repositories::person::find_by_id(pool, person_id).await,
                     person_id,
-                ));
+                    user_id,
+                )?);
             }
             return Err(check.refusal(&names));
         }
@@ -819,7 +820,8 @@ pub async fn update_transaction(
 
             // ---- SHARED RULES (`transaction_rules`, #112), in the order update applies them
             //   1. group belongs to the caller   (`resolve_group_members`, before the transaction)
-            //   2. group members only, pre-check (`MembershipCheck::for_update`, before it)
+            //   2. group members only, pre-check (`MembershipCheck::for_update`, before it;
+            //      a non-member who is not the caller's is a 401, never named: #174)
             //   3. shares fit the amount, 2dp    (`check_split_sum`, effective values, before it)
             //   4. no person twice               (`split_shares`, here)
             //   5. every person is the caller's, (`check_split_rows`, here, on the re-read rows,

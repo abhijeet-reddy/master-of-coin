@@ -4,6 +4,7 @@ import { DateStyle } from '@/lib/format';
 import { usePreferences } from '@/lib/preferences';
 import { Button, Meter } from '@/ui';
 import { useBudgetDialogs } from '../hooks/budgetDialogs';
+import { scopeOf } from '../lib/budgetScope';
 import { PACE_LABEL, PERIOD_LABEL, Pace, type BudgetStats } from '../lib/budgetsModel';
 import { healthTone } from '../lib/health';
 import { CategoryTag, HealthBadge } from './BudgetTags';
@@ -26,7 +27,7 @@ export function BudgetSummary({ s, categories, showName = true }: Props) {
   return (
     <div className={styles.summary}>
       <div className={styles.sumTop}>
-        <CategoryTag categoryId={b.filters?.category_id} categories={categories} />
+        <CategoryTag ids={scopeOf(b.filters).categoryIds} categories={categories} wrap />
         <HealthBadge health={s.health} />
       </div>
       {showName ? <p className={styles.bigName}>{b.name}</p> : null}

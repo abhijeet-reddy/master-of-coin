@@ -398,10 +398,20 @@
   font-size: 11px;
   line-height: 1;
 }
+.catIcons {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+}
 .catName {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.catWrap .catName {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* ---------- summary (side panel and detail) ---------- */

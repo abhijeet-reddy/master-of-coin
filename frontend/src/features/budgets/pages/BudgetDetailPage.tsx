@@ -9,7 +9,7 @@ import { BudgetDialogsProvider } from '../components/BudgetDialogsProvider';
 import { BudgetSummary } from '../components/BudgetSummary';
 import { PacePanel, RangeHistoryPanel } from '../components/DetailPanels';
 import { useBudgetDialogs } from '../hooks/budgetDialogs';
-import { useBudget, useCategories } from '../hooks/useBudgetQueries';
+import { useBudget, useCategories, useCountedScope } from '../hooks/useBudgetQueries';
 import { budgetStats } from '../lib/budgetsModel';
 import styles from '../components/Budgets.module.css';
 import { cx } from '@/ui/cx';
@@ -30,6 +30,7 @@ function BudgetDetailView() {
   const budget = useBudget(id);
   const categories = useCategories();
   const b = budget.data;
+  const scope = useCountedScope(b?.filters);
   const s = useMemo(() => (b ? budgetStats(b) : null), [b]);
   const catMap = useMemo(
     () => new Map((categories.data ?? []).map((c) => [c.id, c])),
@@ -77,14 +78,14 @@ function BudgetDetailView() {
           <RangeHistoryPanel budget={b} />
         </GridCell>
       </PanelGrid>
-      {s.active && s.start && s.end ? (
+      {s.active && s.start && s.end && scope.ready ? (
         <section aria-label="Transactions this period" className={cx(styles.ledger, 'moc-sweep')}>
           <BudgetLedger
             budget={b}
             start={s.start}
             end={s.end}
-            categoryId={b.filters?.category_id}
-            accountId={b.filters?.account_id}
+            categoryIds={scope.categoryIds}
+            accountIds={scope.accountIds}
           />
         </section>
       ) : null}

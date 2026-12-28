@@ -115,11 +115,40 @@ impl<'a> SpendContext<'a> {
     }
 }
 
-fn filter_uuid(filters: &serde_json::Value, key: &str) -> Option<Uuid> {
-    filters
-        .get(key)
-        .and_then(|v| v.as_str())
-        .and_then(|s| Uuid::parse_str(s).ok())
+/// The ids a budget is narrowed to; empty means everything.
+///
+/// `list_key` (e.g. `category_ids`) decides whenever it holds a list. Budgets
+/// saved before lists existed carry one id under `single_key` instead.
+fn filter_ids(filters: &serde_json::Value, list_key: &str, single_key: &str) -> Vec<Uuid> {
+    let parse = |v: &serde_json::Value| v.as_str().and_then(|s| Uuid::parse_str(s).ok());
+    match filters.get(list_key).and_then(|v| v.as_array()) {
+        Some(ids) => ids.iter().filter_map(parse).collect(),
+        None => filters
+            .get(single_key)
+            .and_then(parse)
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// Refuse a malformed id list on write: dropping a bad id later would quietly
+/// change what the budget counts.
+fn validate_filters(filters: &serde_json::Value) -> Result<(), ApiError> {
+    for key in ["category_ids", "account_ids"] {
+        let valid = match filters.get(key) {
+            None | Some(serde_json::Value::Null) => true,
+            Some(serde_json::Value::Array(ids)) => ids
+                .iter()
+                .all(|v| v.as_str().is_some_and(|s| Uuid::parse_str(s).is_ok())),
+            Some(_) => false,
+        };
+        if !valid {
+            return Err(ApiError::Validation(format!(
+                "{key}: must be a list of ids"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Spend for the range's current period window, in the user's currency.
@@ -142,8 +171,8 @@ async fn period_spend(
     let spending_by_currency = repositories::budget::calculate_spending_by_currency(
         pool,
         ctx.user_id,
-        filter_uuid(filters, "category_id"),
-        filter_uuid(filters, "account_id"),
+        filter_ids(filters, "category_ids", "category_id"),
+        filter_ids(filters, "account_ids", "account_id"),
         start_date,
         end_date,
         ctx.exclude_category_ids.clone(),
@@ -279,6 +308,7 @@ pub async fn create_budget(
         tracing::warn!("Budget validation failed: {}", e);
         ApiError::Validation(e.to_string())
     })?;
+    validate_filters(&request.filters)?;
 
     // Create budget
     let new_budget = NewBudget {
@@ -410,6 +440,9 @@ pub async fn update_budget(
         tracing::warn!("Budget update validation failed: {}", e);
         ApiError::Validation(e.to_string())
     })?;
+    if let Some(filters) = &request.filters {
+        validate_filters(filters)?;
+    }
 
     // Fetch and verify ownership
     let budget = repositories::budget::find_by_id(pool, budget_id).await?;

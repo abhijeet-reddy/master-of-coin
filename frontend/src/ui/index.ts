@@ -6,6 +6,7 @@ export { Field, type FieldProps } from './Field';
 export { Input, Textarea, type InputProps } from './Input';
 export { Select, type SelectProps } from './Select';
 export { Combobox, type ComboboxProps } from './Combobox';
+export { MultiCombobox, type MultiComboboxProps } from './MultiCombobox';
 export { Checkbox, type CheckboxProps, type CheckedState } from './Checkbox';
 export { Switch, type SwitchProps } from './Switch';
 export { Dialog, Drawer, Sheet, type OverlayProps } from './Overlay';

@@ -7,9 +7,8 @@ import {
   buildBudgetRequest,
   buildRangeFromBudget,
   rangeChanged,
-  ALL_SPENDING,
-  ANY_ACCOUNT,
 } from '@/features/budgets/forms/budgetForm';
+import { dropDeleted, scopeOf } from '@/features/budgets/lib/budgetScope';
 import { buildRangeRequest, rangeSchema } from '@/features/budgets/forms/rangeForm';
 import {
   budgetStats,
@@ -281,8 +280,8 @@ describe('budget form', () => {
     );
     expect(v).toMatchObject({
       name: 'Groceries',
-      category: 'c1',
-      account: ANY_ACCOUNT,
+      categories: ['c1'],
+      accounts: [],
       limit_amount: '250.5',
       start_date: '2026-07-01',
     });
@@ -292,10 +291,27 @@ describe('budget form', () => {
     const v = {
       ...budgetDefaults(),
       name: ' Everything ',
-      category: ALL_SPENDING,
-      account: ANY_ACCOUNT,
+      categories: [],
+      accounts: [],
     };
     expect(buildBudgetRequest(v)).toEqual({ name: 'Everything', filters: {} });
+  });
+
+  it('sends one or several categories and accounts as lists', () => {
+    const v = { ...budgetDefaults(), name: 'Eating', categories: ['c1', 'c2'], accounts: ['a1'] };
+    expect(buildBudgetRequest(v).filters).toEqual({
+      category_ids: ['c1', 'c2'],
+      account_ids: ['a1'],
+    });
+  });
+
+  it('opens a budget stored with lists, and ignores the order they were picked in', () => {
+    const b = { ...budget(), filters: { category_ids: ['c1', 'c2'], account_ids: ['a1', 'a2'] } };
+    const v = budgetDefaults(b, range());
+    expect(v).toMatchObject({ categories: ['c1', 'c2'], accounts: ['a1', 'a2'] });
+    expect(budgetChanged({ ...v, categories: ['c2', 'c1'] }, b)).toBe(false);
+    expect(budgetChanged({ ...v, categories: ['c1'] }, b)).toBe(true);
+    expect(budgetChanged({ ...v, accounts: [] }, b)).toBe(true);
   });
 
   it('keeps the stored end date and spots what changed', () => {
@@ -306,7 +322,7 @@ describe('budget form', () => {
     expect(rangeChanged(req, r)).toBe(false);
     expect(rangeChanged({ ...req, limit_amount: 301 }, r)).toBe(true);
     expect(budgetChanged(v, budget())).toBe(false);
-    expect(budgetChanged({ ...v, account: 'a9' }, budget())).toBe(true);
+    expect(budgetChanged({ ...v, accounts: ['a9'] }, budget())).toBe(true);
   });
 
   it('rejects a zero limit and a blank name', () => {
@@ -314,6 +330,31 @@ describe('budget form', () => {
     expect(r.success).toBe(false);
     const paths = r.success ? [] : r.error.issues.map((i) => i.path[0]);
     expect(paths).toEqual(expect.arrayContaining(['name', 'limit_amount']));
+  });
+});
+
+describe('budget scope', () => {
+  it('reads lists, the older single ids, and nothing', () => {
+    expect(scopeOf({ category_id: 'c1', account_id: 'a1' })).toEqual({
+      categoryIds: ['c1'],
+      accountIds: ['a1'],
+    });
+    expect(scopeOf({ category_ids: ['c1', 'c2'], category_id: 'c9' }).categoryIds).toEqual([
+      'c1',
+      'c2',
+    ]);
+    // An empty list means everything, as the server reads it.
+    expect(scopeOf({ category_ids: [], category_id: 'c9' }).categoryIds).toEqual([]);
+    expect(scopeOf(undefined)).toEqual({ categoryIds: [], accountIds: [] });
+  });
+
+  it('leaves a deleted id out of the query while others remain', () => {
+    const known = [{ id: 'c1' }, { id: 'c2' }];
+    expect(dropDeleted(['c1', 'gone'], known)).toEqual(['c1']);
+    // Dropping the only id would widen the query to everything.
+    expect(dropDeleted(['gone'], known)).toEqual(['gone']);
+    expect(dropDeleted(['gone', 'gone2'], known)).toEqual(['gone', 'gone2']);
+    expect(dropDeleted(['c1', 'gone'], undefined)).toEqual(['c1', 'gone']);
   });
 });
 

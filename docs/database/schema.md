@@ -225,6 +225,11 @@ Stores budget definitions with flexible filtering.
 - `idx_budgets_user_id` on user_id
 - `idx_budgets_filters` GIN index on filters (for JSONB queries)
 
+**Filters:**
+
+- `category_ids`, `account_ids`: arrays of UUIDs. Missing or empty counts everything; one or more ids count only those.
+- `category_id`, `account_id`: the older single-id form. Still honoured, and ignored when the matching list is present.
+
 **Triggers:**
 
 - `update_budgets_updated_at` - Automatically updates updated_at on row modification

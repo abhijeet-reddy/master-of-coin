@@ -9,13 +9,10 @@ import type {
   CreateBudgetRequest,
 } from '@/api/types';
 import type { SelectOption } from '@/ui';
+import { sameIds, scopeOf } from '../lib/budgetScope';
 import { PERIODS, PERIOD_LABEL, todayUtc } from '../lib/budgetsModel';
 
 export const NAME_MAX = 100;
-/** Picker value for "no category filter": the budget counts all spending. */
-export const ALL_SPENDING = '__all';
-/** Picker value for "no account filter". */
-export const ANY_ACCOUNT = '__any';
 
 const positive = (v: string) => {
   const n = Number(v.trim());
@@ -38,8 +35,10 @@ export const budgetSchema = z.object({
     .trim()
     .min(1, 'Name is required')
     .max(NAME_MAX, `Keep the name under ${NAME_MAX} characters`),
-  category: z.string(),
-  account: z.string(),
+  /** Empty counts all spending. */
+  categories: z.array(z.string()),
+  /** Empty counts any account. */
+  accounts: z.array(z.string()),
   period: periodField,
   limit_amount: limitField,
   start_date: dateField,
@@ -57,10 +56,11 @@ export const monthStart = (today: string = todayUtc()) => `${today.slice(0, 7)}-
  */
 export function budgetDefaults(budget?: Budget, range?: BudgetRange): BudgetFormValues {
   const r = range ?? budget?.active_range ?? undefined;
+  const scope = scopeOf(budget?.filters);
   return {
     name: budget?.name ?? '',
-    category: budget?.filters?.category_id ?? ALL_SPENDING,
-    account: budget?.filters?.account_id ?? ANY_ACCOUNT,
+    categories: scope.categoryIds,
+    accounts: scope.accountIds,
     period: r?.period ?? 'MONTHLY',
     limit_amount: r ? String(Number(r.limit_amount)) : '',
     start_date: r?.start_date ?? monthStart(),
@@ -69,8 +69,8 @@ export function budgetDefaults(budget?: Budget, range?: BudgetRange): BudgetForm
 
 export function buildFilters(v: BudgetFormValues): BudgetFilters {
   const f: BudgetFilters = {};
-  if (v.category && v.category !== ALL_SPENDING) f.category_id = v.category;
-  if (v.account && v.account !== ANY_ACCOUNT) f.account_id = v.account;
+  if (v.categories.length) f.category_ids = v.categories;
+  if (v.accounts.length) f.account_ids = v.accounts;
   return f;
 }
 
@@ -88,9 +88,11 @@ export function buildRangeFromBudget(v: BudgetFormValues, keep?: BudgetRange): B
   };
 }
 
-const sameFilters = (a: BudgetFilters, b: BudgetFilters) =>
-  (a.category_id ?? null) === (b.category_id ?? null) &&
-  (a.account_id ?? null) === (b.account_id ?? null);
+/** Compares what is counted, so a budget stored with a single id is not a change. */
+function sameFilters(a: BudgetFilters, b: BudgetFilters) {
+  const [x, y] = [scopeOf(a), scopeOf(b)];
+  return sameIds(x.categoryIds, y.categoryIds) && sameIds(x.accountIds, y.accountIds);
+}
 
 /** True when name or filters changed, so PUT /budgets/:id is needed. */
 export function budgetChanged(v: BudgetFormValues, before: Budget): boolean {

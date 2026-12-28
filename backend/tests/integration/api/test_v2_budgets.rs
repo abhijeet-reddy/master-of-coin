@@ -443,3 +443,146 @@ async fn test_dashboard_budget_statuses_use_real_periods() {
     assert_eq!(s["period_start"], json!(month_start().to_string()));
     assert_eq!(s["status"], json!("on_track"));
 }
+
+// ============================================================================
+// Several categories and accounts (#39)
+// ============================================================================
+
+async fn budget_with_range(server: &axum_test::TestServer, token: &str, filters: Value) -> String {
+    let budget = create_budget(server, token, "Scoped", filters).await;
+    let id = str_of(&budget, "id").to_string();
+    let start = month_start().to_string();
+    let r = add_range(server, token, &id, 1000.0, "MONTHLY", &start, None).await;
+    assert_status(&r, 201);
+    id
+}
+
+async fn spent(server: &axum_test::TestServer, token: &str, id: &str) -> bigdecimal::BigDecimal {
+    let response = get_authenticated(server, &format!("/api/v1/budgets/{id}"), token).await;
+    assert_status(&response, 200);
+    let one: Value = extract_json(response);
+    let listed = list_budgets(server, token).await;
+    let in_list = listed.iter().find(|b| b["id"] == json!(id)).unwrap();
+    assert_eq!(
+        dec(&one, "current_spending"),
+        dec(in_list, "current_spending")
+    );
+    dec(&one, "current_spending")
+}
+
+#[tokio::test]
+async fn test_budget_sums_several_categories_and_accounts() {
+    let server = create_test_server().await;
+    let user = new_user(&server, "budmulti").await;
+    let t = user.token();
+    let mut cats = Vec::new();
+    for name in ["Food", "Fuel", "Fun"] {
+        let c = create_category(&server, t, name).await;
+        cats.push(str_of(&c, "id").to_string());
+    }
+    let mut accs = Vec::new();
+    for name in ["Main", "Joint", "Card"] {
+        let a = create_account(&server, t, name, "CHECKING", "EUR").await;
+        accs.push(str_of(&a, "id").to_string());
+    }
+    // One distinct power of two per (account, category) pair, so a total names
+    // exactly the pairs it counted. The last one has no category.
+    let now = Utc::now().to_rfc3339();
+    let mut amount = 1.0;
+    for a in &accs {
+        for c in &cats {
+            create_tx(&server, t, a, -amount, &now, Some(c)).await;
+            amount *= 2.0;
+        }
+    }
+    create_tx(&server, t, &accs[0], -512.0, &now, None).await;
+
+    let (food, fuel, main, joint) = (&cats[0], &cats[1], &accs[0], &accs[1]);
+    let cases = [
+        // Rows per account: Main 1 2 4, Joint 8 16 32, Card 64 128 256.
+        (json!({}), "1023"),
+        (json!({"category_ids": [], "account_ids": []}), "1023"),
+        (json!({"category_ids": null, "account_ids": null}), "1023"),
+        (json!({"category_ids": [food]}), "73"),
+        (json!({"category_ids": [food, fuel]}), "219"),
+        (json!({"account_ids": [main, joint]}), "575"),
+        (
+            json!({"category_ids": [food, fuel], "account_ids": [main, joint]}),
+            "27",
+        ),
+        // Budgets saved before lists existed.
+        (json!({"category_id": food}), "73"),
+        (json!({"category_id": fuel, "account_id": joint}), "16"),
+        // The list decides when both are there, even when it is empty.
+        (
+            json!({"category_ids": [food, fuel], "category_id": cats[2]}),
+            "219",
+        ),
+        (json!({"category_ids": [], "category_id": food}), "1023"),
+    ];
+    for (filters, want) in cases {
+        let id = budget_with_range(&server, t, filters.clone()).await;
+        assert_eq!(spent(&server, t, &id).await, dec_str(want), "{filters}");
+    }
+
+    // Editing a stored single-category budget to several.
+    let id = budget_with_range(&server, t, json!({"category_id": food})).await;
+    let body = json!({"filters": {"category_ids": [food, fuel]}});
+    let r = put_authenticated(&server, &format!("/api/v1/budgets/{id}"), t, &body).await;
+    assert_status(&r, 200);
+    assert_eq!(spent(&server, t, &id).await, dec_str("219"));
+}
+
+/// Categories excluded from analysis leave overall budgets, but one the budget
+/// names is counted, alone or among several.
+#[tokio::test]
+async fn test_budget_counts_an_excluded_category_it_names() {
+    let server = create_test_server().await;
+    let user = new_user(&server, "budmultiexcl").await;
+    let t = user.token();
+    let food = create_category(&server, t, "Food").await;
+    let moves = create_category(&server, t, "Moves").await;
+    // The flag can only be set on an existing category.
+    let path = format!("/api/v1/categories/{}", str_of(&moves, "id"));
+    let r = put_authenticated(
+        &server,
+        &path,
+        t,
+        &json!({"is_excluded_from_analysis": true}),
+    )
+    .await;
+    assert_status(&r, 200);
+    let account = create_account(&server, t, "Main", "CHECKING", "EUR").await;
+    let acc = str_of(&account, "id");
+    let now = Utc::now().to_rfc3339();
+    create_tx(&server, t, acc, -10.0, &now, Some(str_of(&food, "id"))).await;
+    create_tx(&server, t, acc, -5.0, &now, Some(str_of(&moves, "id"))).await;
+
+    let overall = budget_with_range(&server, t, json!({"category_ids": []})).await;
+    assert_eq!(spent(&server, t, &overall).await, dec_str("10"));
+    let both = json!({"category_ids": [food["id"], moves["id"]]});
+    let named = budget_with_range(&server, t, both).await;
+    assert_eq!(spent(&server, t, &named).await, dec_str("15"));
+}
+
+#[tokio::test]
+async fn test_budget_refuses_a_malformed_id_list() {
+    let server = create_test_server().await;
+    let user = new_user(&server, "budmultibad").await;
+    let t = user.token();
+    let budget = create_budget(&server, t, "Fine", json!({})).await;
+    let path = format!("/api/v1/budgets/{}", str_of(&budget, "id"));
+    let id = uuid::Uuid::new_v4().to_string();
+    for filters in [
+        json!({"category_ids": id}),
+        json!({"category_ids": [id, "groceries"]}),
+        json!({"account_ids": [1]}),
+    ] {
+        let create = json!({"name": "Bad", "filters": filters});
+        let r = post_authenticated(&server, "/api/v1/budgets", t, &create).await;
+        assert_status(&r, 422);
+        let r = put_authenticated(&server, &path, t, &json!({"filters": filters})).await;
+        assert_status(&r, 422);
+    }
+    assert_eq!(list_budgets(&server, t).await.len(), 1);
+}

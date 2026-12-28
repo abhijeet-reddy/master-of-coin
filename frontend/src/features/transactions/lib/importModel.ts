@@ -26,6 +26,17 @@ export function applyEdits(
   return rows.map((r) => (edits[r.temp_id] ? { ...r, ...edits[r.temp_id] } : r));
 }
 
+/** The same patch laid over every selected row; the other rows and their edits stay as they are. */
+export function editSelected(
+  edits: RowEdits,
+  selected: ReadonlySet<string>,
+  patch: RowEdit
+): RowEdits {
+  const next: Record<string, RowEdit> = { ...edits };
+  for (const id of selected) next[id] = { ...next[id], ...patch };
+  return next;
+}
+
 /** Valid, non-duplicate rows start selected. */
 export function defaultSelection(rows: readonly ParsedTransaction[]): Set<string> {
   return new Set(rows.filter((r) => r.is_valid && !r.is_potential_duplicate).map((r) => r.temp_id));

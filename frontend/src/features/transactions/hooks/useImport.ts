@@ -9,6 +9,7 @@ import {
   applyEdits,
   buildBulkRequest,
   defaultSelection,
+  editSelected,
   importSummary,
   type RowEdit,
   type RowEdits,
@@ -41,6 +42,7 @@ type Action =
   | { type: 'account'; accountId: string }
   | { type: 'load'; rows: ParsedTransaction[]; accountId: string; metadata?: BankSyncMetadata }
   | { type: 'edit'; id: string; patch: RowEdit }
+  | { type: 'editSelected'; patch: RowEdit }
   | { type: 'toggle'; id: string; on: boolean }
   | { type: 'toggleAll'; on: boolean }
   | { type: 'done'; result: BulkCreateResponse['data'] }
@@ -70,6 +72,8 @@ function reducer(s: State, a: Action): State {
       };
     case 'edit':
       return { ...s, edits: { ...s.edits, [a.id]: { ...s.edits[a.id], ...a.patch } } };
+    case 'editSelected':
+      return { ...s, edits: editSelected(s.edits, s.selected, a.patch) };
     case 'toggle': {
       const next = new Set(s.selected);
       if (a.on) next.add(a.id);
@@ -157,6 +161,8 @@ export function useImport(defaultAccountId = '', preload?: ImportPreload) {
     load: (rows: ParsedTransaction[], accountId: string, metadata?: BankSyncMetadata) =>
       dispatch({ type: 'load', rows, accountId, metadata }),
     edit: (id: string, patch: RowEdit) => dispatch({ type: 'edit', id, patch }),
+    /** Lay one patch over every ticked row. */
+    editSelected: (patch: RowEdit) => dispatch({ type: 'editSelected', patch }),
     toggle: (id: string, on: boolean) => dispatch({ type: 'toggle', id, on }),
     toggleAll: (on: boolean) => dispatch({ type: 'toggleAll', on }),
     back: () => {

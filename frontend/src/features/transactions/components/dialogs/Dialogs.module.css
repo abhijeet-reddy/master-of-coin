@@ -326,6 +326,16 @@
   margin: 0;
   font: 600 var(--t-lead) / 1.1 var(--mono);
 }
+.bulk {
+  display: grid;
+  grid-template-columns: minmax(0, 300px) minmax(0, 1fr);
+  align-items: end;
+  gap: 6px 12px;
+}
+.bulk > p {
+  /* Centred on the control beside it. */
+  padding-bottom: calc((var(--ctl-h) - 1.45em) / 2);
+}
 .tableWrap {
   max-height: min(48dvh, 460px);
   overflow: auto;
@@ -382,6 +392,20 @@
 .preview input[aria-invalid='true'] {
   border-color: var(--crit);
 }
+/* The category picker reads like the other cells: no box until hover or focus. */
+.category {
+  width: 240px;
+  min-width: 150px;
+}
+.preview .category [role='combobox'] {
+  height: 28px;
+  padding: 0 6px;
+  font: inherit;
+}
+.preview .category [role='combobox']:not(:hover, :focus-visible, [aria-expanded='true']) {
+  border-color: transparent;
+  background: transparent;
+}
 .rowOff td:not(:first-child) {
   opacity: 0.5;
 }
@@ -429,6 +453,92 @@
   }
   .partRow {
     grid-template-columns: minmax(0, 1fr) 80px 80px;
+  }
+  .bulk {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .bulk > p {
+    padding: 0;
+  }
+
+  /* Import review: each row becomes a small card, so nothing hides past the right edge. */
+  .preview,
+  .preview tbody {
+    display: block;
+  }
+  .preview thead {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: block;
+  }
+  .preview thead tr {
+    display: flex;
+  }
+  .preview thead th {
+    display: none;
+  }
+  .preview thead th:first-child {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .preview thead th:first-child::after {
+    content: 'All rows';
+  }
+  .preview tbody tr {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr) 100px;
+    align-items: center;
+    gap: 0 8px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  .preview tbody tr:last-child {
+    border-bottom: 0;
+  }
+  .preview tbody td {
+    padding: 0;
+    border: 0;
+  }
+  .preview tbody td:nth-child(1) {
+    grid-area: 1 / 1;
+  }
+  .preview tbody td:nth-child(2) {
+    grid-area: 3 / 2;
+  }
+  .preview tbody td:nth-child(3) {
+    grid-area: 1 / 2;
+  }
+  .preview tbody .category {
+    grid-area: 2 / 2 / auto / -1;
+    width: auto;
+  }
+  .preview tbody td:nth-child(5) {
+    grid-area: 1 / 3;
+  }
+  .preview tbody td:nth-child(6) {
+    grid-area: 3 / 3;
+    justify-self: end;
+  }
+  .preview input,
+  .preview .category [role='combobox'] {
+    height: 44px;
+    font-size: 16px;
+  }
+}
+
+/* The narrowest phones: the date needs the full line, so the status drops below it. */
+@media (max-width: 360px) {
+  .preview tbody td:nth-child(2),
+  .preview tbody td:nth-child(6) {
+    grid-column: 2 / -1;
+  }
+  .preview tbody td:nth-child(6) {
+    grid-row: 4;
+    justify-self: start;
+    padding: 0 6px 6px;
   }
 }
 

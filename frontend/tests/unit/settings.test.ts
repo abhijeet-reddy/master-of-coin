@@ -16,6 +16,8 @@ import {
 import { driftDefaults, driftSchema } from '@/features/settings/forms/integrationForms';
 import {
   createPayload,
+  PERMISSIONS,
+  RESOURCES,
   emptyScopes,
   ExpiryChoice,
   hasAnyScope,
@@ -58,6 +60,23 @@ describe('api key scopes', () => {
     expect(s.budgets).toEqual([]);
     expect(scopeSummary(s)).toBe('Transactions read and write, People read');
     expect(scopeSummary(emptyScopes())).toBe('No access');
+  });
+});
+
+describe('api key permission descriptions', () => {
+  const covers = (key: string) => RESOURCES.find((r) => r.key === key)!.covers;
+
+  it('describes every permission of every resource', () => {
+    expect(RESOURCES.map((r) => r.key).sort()).toEqual(Object.keys(emptyScopes()).sort());
+    const texts = RESOURCES.flatMap((r) => PERMISSIONS.map((p) => r.covers[p]));
+    expect(new Set(texts).size).toBe(10);
+  });
+
+  it('names the connections that hide behind People and Accounts', () => {
+    for (const p of PERMISSIONS) {
+      expect(covers('people')[p]).toMatch(/Splitwise and SplitPro/);
+      expect(covers('accounts')[p]).toMatch(/bank/);
+    }
   });
 });
 

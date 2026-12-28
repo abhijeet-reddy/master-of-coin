@@ -11,12 +11,60 @@ import { Tone } from '@/ui/types';
 
 export type ScopeResource = keyof ApiKeyScopes;
 
-export const RESOURCES: ReadonlyArray<{ key: ScopeResource; label: string }> = [
-  { key: 'transactions', label: 'Transactions' },
-  { key: 'accounts', label: 'Accounts' },
-  { key: 'budgets', label: 'Budgets' },
-  { key: 'categories', label: 'Categories' },
-  { key: 'people', label: 'People' },
+interface Resource {
+  key: ScopeResource;
+  label: string;
+  /** What each permission lets a key do, in plain words. Mirrors the server's route policies. */
+  covers: Record<ScopePermission, string>;
+}
+
+export const RESOURCES: readonly Resource[] = [
+  {
+    key: 'transactions',
+    label: 'Transactions',
+    covers: {
+      [ScopePermission.Read]:
+        'See transactions, transfers, reports, sync jobs and schedules, and check for drift.',
+      [ScopePermission.Write]:
+        'Add, edit and delete transactions, transfers and schedules, import from a file or bank sync, and sync splits.',
+    },
+  },
+  {
+    key: 'accounts',
+    label: 'Accounts',
+    covers: {
+      [ScopePermission.Read]:
+        'See accounts and balances, bank and investment connections, and portfolio syncs.',
+      [ScopePermission.Write]:
+        'Add, edit, archive and delete accounts, connect or disconnect banks and investment providers, and sync them.',
+    },
+  },
+  {
+    key: 'budgets',
+    label: 'Budgets',
+    covers: {
+      [ScopePermission.Read]: 'See budgets and what is spent against them.',
+      [ScopePermission.Write]: 'Add, edit and delete budgets.',
+    },
+  },
+  {
+    key: 'categories',
+    label: 'Categories',
+    covers: {
+      [ScopePermission.Read]: 'See categories.',
+      [ScopePermission.Write]: 'Add, edit and delete categories.',
+    },
+  },
+  {
+    key: 'people',
+    label: 'People',
+    covers: {
+      [ScopePermission.Read]:
+        'See people, debts and split groups, and Splitwise and SplitPro connections, friends and groups.',
+      [ScopePermission.Write]:
+        'Add, edit and delete people and split groups, and connect or disconnect Splitwise and SplitPro.',
+    },
+  },
 ];
 
 export const PERMISSIONS = [ScopePermission.Read, ScopePermission.Write] as const;
@@ -28,6 +76,14 @@ export const emptyScopes = (): ApiKeyScopes => ({
   categories: [],
   people: [],
 });
+
+/** Rules that span more than one permission. */
+export const SCOPE_NOTES: readonly string[] = [
+  'The dashboard needs read for Transactions, Accounts, Budgets and People.',
+  'Settling a debt needs write for People and Transactions.',
+  'Scheduling a bank or portfolio sync needs write for Transactions and Accounts.',
+  'No key can manage API keys, or change your profile, password or preferences.',
+];
 
 /** Copy with one permission switched on or off, kept in read-then-write order. */
 export function toggleScope(

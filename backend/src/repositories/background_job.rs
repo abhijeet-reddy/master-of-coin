@@ -61,15 +61,14 @@ impl BackgroundJobRepository {
         Ok(jobs)
     }
 
-    /// List jobs for a user with optional type filter and pagination.
+    /// List a user's jobs of the given types, with pagination.
     ///
     /// Returns jobs ordered by `created_at DESC` with `LIMIT` and `OFFSET`
-    /// applied for pagination. If `job_type` is `Some`, only jobs of that
-    /// type are returned.
+    /// applied for pagination. An empty `job_types` returns nothing.
     pub fn list_by_user(
         pool: &DbPool,
         user_id: Uuid,
-        job_type: Option<JobType>,
+        job_types: &[JobType],
         limit: i64,
         offset: i64,
     ) -> ApiResult<Vec<BackgroundJob>> {
@@ -78,16 +77,10 @@ impl BackgroundJobRepository {
             ApiError::Internal
         })?;
 
-        let mut query = background_jobs::table
+        let jobs = background_jobs::table
             .filter(background_jobs::user_id.eq(user_id))
+            .filter(background_jobs::job_type.eq_any(job_types.to_vec()))
             .order(background_jobs::created_at.desc())
-            .into_boxed();
-
-        if let Some(jt) = job_type {
-            query = query.filter(background_jobs::job_type.eq(jt));
-        }
-
-        let jobs = query
             .limit(limit)
             .offset(offset)
             .load::<BackgroundJob>(&mut conn)?;

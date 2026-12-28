@@ -11,6 +11,7 @@ export interface CheckboxProps {
   /** Visible label. Pass `aria-label` instead for icon-only table cells. */
   label?: ReactNode;
   'aria-label'?: string;
+  'aria-describedby'?: string;
   disabled?: boolean;
   name?: string;
 }
@@ -33,6 +34,7 @@ export function Checkbox({
       disabled={disabled}
       name={name}
       aria-label={label ? undefined : rest['aria-label']}
+      aria-describedby={rest['aria-describedby']}
     >
       <RCheckbox.Indicator>
         {checked === 'indeterminate' ? <Minus aria-hidden /> : <Check aria-hidden />}

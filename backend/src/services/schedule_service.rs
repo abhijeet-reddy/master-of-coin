@@ -11,7 +11,7 @@ use crate::{
         background_job::{BackgroundJob, NewBackgroundJob},
         schedule::Schedule,
     },
-    repositories::{background_job::BackgroundJobRepository, schedule::ScheduleRepository},
+    repositories::background_job::BackgroundJobRepository,
     types::{JobStatus, JobType},
 };
 
@@ -121,13 +121,9 @@ pub async fn should_skip_run(pool: &DbPool, schedule: &Schedule) -> Result<bool,
 }
 
 /// Queue a job for the schedule now, without moving its `next_run_at`.
-/// Works for paused schedules too. 404 when missing or not the user's.
-pub fn run_now(pool: &DbPool, user_id: Uuid, schedule_id: Uuid) -> Result<BackgroundJob, ApiError> {
-    let schedule = ScheduleRepository::find_by_id(pool, schedule_id)?
-        .filter(|s| s.user_id == user_id)
-        .ok_or_else(|| ApiError::NotFound("Schedule not found".to_string()))?;
-
-    let job = BackgroundJobRepository::create_job(pool, new_job_for(&schedule, Utc::now()))?;
+/// Works for paused schedules too. The caller has checked who owns the schedule.
+pub fn run_now(pool: &DbPool, schedule: &Schedule) -> Result<BackgroundJob, ApiError> {
+    let job = BackgroundJobRepository::create_job(pool, new_job_for(schedule, Utc::now()))?;
     tracing::info!(
         "Queued job {} ({:?}) from schedule {} on demand",
         job.id,

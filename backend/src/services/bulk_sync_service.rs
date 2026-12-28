@@ -42,6 +42,10 @@ pub async fn execute_bulk_sync(
     user_id: Uuid,
     items: Vec<SyncItem>,
 ) -> BulkSyncReport {
+    // One provider-groups cache for the whole job, so N grouped pushes make one
+    // `get_groups` call per provider rather than N (#113).
+    let run_service = sync_service.for_sync_run();
+    let sync_service = &run_service;
     let total = items.len();
     let mut results: Vec<SyncItemResult> = Vec::with_capacity(total);
     let mut succeeded = 0usize;

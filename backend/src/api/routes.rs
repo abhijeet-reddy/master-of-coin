@@ -1,66 +1,54 @@
 //! API routing configuration.
 //!
-//! This module defines all HTTP routes for the application, organized into
-//! public and protected route groups.
+//! Every route is declared once, in [`api_routes`] or [`root_routes`], with its method,
+//! path, access policy and handler:
 //!
-//! ## Route Structure
+//! ```text
+//! .get("/transactions", TRANSACTIONS_READ, handlers::transactions::list)
+//! ```
 //!
-//! All routes are prefixed with `/api/v1`:
+//! ## Access policies
 //!
-//! ### Public Routes (No Authentication)
-//! - `POST /api/v1/auth/register` - User registration
-//! - `POST /api/v1/auth/login` - User login
-//! - `GET /api/v1/integrations/splitwise/callback` - Handle Splitwise OAuth callback (user identified via encrypted state)
+//! See [`crate::auth::policy`] for the definitions.
 //!
-//! ### Protected Routes (Authentication Required)
-//! - `GET /api/v1/auth/me` - Get current user
-//! - `GET /api/v1/dashboard` - Dashboard summary
-//! - `/api/v1/transactions/*` - Transaction management
-//! - `/api/v1/accounts/*` - Account management
-//! - `/api/v1/budgets/*` - Budget management
-//! - `/api/v1/people/*` - People and debt management
-//! - `/api/v1/categories/*` - Category management
-//! - `/api/v1/api-keys/*` - API key management
-//! - `/api/v1/integrations/*` - Split provider integrations
+//! - `Policy::Public`: no sign-in. Register, login, `/health`, and the two OAuth
+//!   callbacks (browser redirects from the provider; the encrypted `state` parameter
+//!   identifies the user).
+//! - `Policy::AnyKey`: any valid API key or session. `GET /auth/me`,
+//!   `GET /preferences`, `GET /version` and `GET /exchange-rates` only.
+//! - `Policy::SessionOnly`: signed-in session; every API key gets 403. API key
+//!   management, profile, password and saving preferences.
+//! - `Policy::Scopes` (the `*_READ` / `*_WRITE` constants): a session, or an API key
+//!   with every listed permission. Write does not include read.
 //!
-//! ### Integration Routes (Authentication Required)
-//! - `GET /api/v1/integrations/splitwise/auth-url` - Get Splitwise OAuth URL
-//! - `GET /api/v1/integrations/splitwise/callback` - Handle Splitwise OAuth callback
-//! - `GET /api/v1/integrations/splitwise/friends` - List Splitwise friends
-//! - `GET /api/v1/integrations/providers` - List configured providers
-//! - `DELETE /api/v1/integrations/providers/:id` - Disconnect a provider
-//! - `GET /api/v1/integrations/providers/:id/friends` - Get provider friends
+//! What each permission covers beyond its own resource:
 //!
-//! ### Person Split Config Routes (Authentication Required)
-//! - `PUT /api/v1/people/:id/split-config` - Set split provider config for person
-//! - `GET /api/v1/people/:id/split-config` - Get split provider config for person
-//! - `DELETE /api/v1/people/:id/split-config` - Delete split provider config for person
+//! - **Transactions**: analytics, transfers, debt transactions, CSV and bank imports,
+//!   drift detection, split sync, background jobs and schedules
+//! - **Accounts**: bank connections, investment providers and portfolio sync
+//! - **People**: debts, split groups, and Splitwise and SplitPro connections
 //!
-//! ### Split Sync Routes (Authentication Required)
-//! - `GET /api/v1/splits/:id/sync-status` - Get sync status for a split
-//! - `POST /api/v1/splits/:id/retry-sync` - Retry a failed sync
+//! `/jobs` and `/schedules` serve every job type, so their handlers also apply
+//! `job_type_read_policy` / `job_type_start_policy` for the type at hand.
 //!
-//! Protected routes automatically require a valid JWT token or API key in the
-//! `Authorization: Bearer <token>` header.
-//!
-//! ## Scope Enforcement
-//!
-//! API keys are subject to scope-based authorization. Each route checks if the
-//! API key has the required permission (read or write) for the resource type.
-//! JWT tokens have full access to all resources.
+//! Sessions (JWT) have full access. Callers authenticate with
+//! `Authorization: Bearer <JWT or API key>`.
 use crate::{
     AppState,
+    api::route_table::{RouteEntry, RouteTable},
+    auth::policy::{
+        ACCOUNTS_READ, ACCOUNTS_WRITE, BUDGETS_READ, BUDGETS_WRITE, CATEGORIES_READ,
+        CATEGORIES_WRITE, DASHBOARD_READ, PEOPLE_READ, PEOPLE_WRITE,
+        Policy::{AnyKey, Public, SessionOnly},
+        SETTLE_DEBT, TRANSACTIONS_READ, TRANSACTIONS_WRITE,
+    },
     errors::ApiError,
     handlers,
-    middleware::{auth::require_auth, scope::require_scope},
-    models::{OperationType, ResourceType},
 };
 use axum::{
     Router,
     extract::Request,
-    middleware,
     response::{IntoResponse, Response},
-    routing::{delete, get, post, put},
 };
 use http::StatusCode;
 use std::{convert::Infallible, path::PathBuf};
@@ -71,9 +59,6 @@ use tower_http::services::{ServeDir, ServeFile};
 const STATIC_DIR: &str = "/app/static";
 
 /// Creates the main application router with all API routes.
-///
-/// This function sets up both public and protected routes, applies authentication
-/// middleware to protected routes, and nests everything under the `/api/v1` prefix.
 ///
 /// # Arguments
 ///
@@ -90,1026 +75,195 @@ pub fn create_router(state: AppState) -> Router {
 ///
 /// Exists so tests can point the SPA fallback at a temporary directory.
 pub fn create_router_with_static_dir(state: AppState, static_dir: impl Into<PathBuf>) -> Router {
-    let static_dir = static_dir.into();
-    // Public routes (no authentication required)
-    let auth_routes = Router::new()
-        .route("/auth/register", post(handlers::auth::register))
-        .route("/auth/login", post(handlers::auth::login))
-        // Splitwise OAuth callback - must be public since it's a browser redirect from Splitwise
-        // User identity is verified via encrypted state parameter
-        .route(
-            "/integrations/splitwise/callback",
-            get(handlers::splitwise_integration::oauth_callback),
-        )
-        // TrueLayer OAuth callback - must be public since it's a browser redirect from TrueLayer
-        // User identity is verified via encrypted state parameter (embeds user_id + account_id)
-        .route(
-            "/bank-providers/truelayer/callback",
-            get(handlers::bank_providers::truelayer_oauth_callback),
-        );
+    // API routes and the health check take precedence; everything else goes to the frontend.
+    Router::new()
+        .merge(api_routes().into_router(state.clone()))
+        .merge(root_routes().into_router(state))
+        .fallback_service(frontend_service(static_dir.into()))
+}
 
-    // Protected routes (authentication required)
-    let protected_routes = Router::new()
-        // Auth routes (no scope check needed - always accessible)
-        .route(
-            "/auth/me",
-            get(handlers::auth::get_current_user).patch(handlers::auth::update_current_user),
-        )
-        // Password change and preferences (session only: API keys get 403 in the handler)
-        .route(
-            "/auth/change-password",
-            post(handlers::auth::change_password),
-        )
-        .route(
-            "/preferences",
-            get(handlers::preferences::get).put(handlers::preferences::update),
-        )
-        // Analytics series (derived from transactions: Transactions read scope)
-        .route(
-            "/analytics/net-worth-history",
-            get(handlers::analytics::net_worth_history).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(
-                        ResourceType::Transactions,
-                        OperationType::Read,
-                        auth,
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        .route(
-            "/analytics/monthly",
-            get(handlers::analytics::monthly).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(
-                    ResourceType::Transactions,
-                    OperationType::Read,
-                    auth,
-                    req,
-                    next,
-                )
-            })),
-        )
-        .route(
-            "/analytics/spending-trend",
-            get(handlers::analytics::spending_trend).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(
-                        ResourceType::Transactions,
-                        OperationType::Read,
-                        auth,
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        // Dashboard (no scope check - read-only summary)
-        .route("/dashboard", get(handlers::dashboard::get_summary))
-        // Deployed build version (no scope check - authenticated read-only, issue #83)
-        .route("/version", get(handlers::version::get))
-        // Exchange rates (no scope check - read-only utility)
-        .route(
-            "/exchange-rates",
-            get(handlers::exchange_rates::get_exchange_rates),
-        )
-        // Transactions - with scope enforcement
-        .route(
-            "/transactions",
-            get(handlers::transactions::list).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(
-                    ResourceType::Transactions,
-                    OperationType::Read,
-                    auth,
-                    req,
-                    next,
-                )
-            })),
-        )
-        .route(
-            "/transactions",
-            post(handlers::transactions::create).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(
-                    ResourceType::Transactions,
-                    OperationType::Write,
-                    auth,
-                    req,
-                    next,
-                )
-            })),
-        )
-        .route(
-            "/transactions/:id",
-            get(handlers::transactions::get).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(
-                    ResourceType::Transactions,
-                    OperationType::Read,
-                    auth,
-                    req,
-                    next,
-                )
-            })),
-        )
-        .route(
-            "/transactions/:id",
-            put(handlers::transactions::update).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(
-                    ResourceType::Transactions,
-                    OperationType::Write,
-                    auth,
-                    req,
-                    next,
-                )
-            })),
-        )
-        .route(
-            "/transactions/:id",
-            delete(handlers::transactions::delete).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(
-                    ResourceType::Transactions,
-                    OperationType::Write,
-                    auth,
-                    req,
-                    next,
-                )
-            })),
-        )
-        .route(
-            "/transactions/:id/restore",
-            post(handlers::transactions::restore).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(
-                    ResourceType::Transactions,
-                    OperationType::Write,
-                    auth,
-                    req,
-                    next,
-                )
-            })),
-        )
-        // Transfers (account-to-account)
-        .route(
-            "/transfers",
-            post(handlers::transfers::create).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(
-                    ResourceType::Transactions,
-                    OperationType::Write,
-                    auth,
-                    req,
-                    next,
-                )
-            })),
-        )
-        // Convert an existing transaction into a transfer
-        .route(
-            "/transactions/:id/convert-to-transfer",
-            post(handlers::transfers::convert_to_transfer).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(
-                        ResourceType::Transactions,
-                        OperationType::Write,
-                        auth,
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        // Debt transactions (paid by others)
-        .route(
-            "/debt-transactions",
-            post(handlers::debt_transactions::create).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(
-                        ResourceType::Transactions,
-                        OperationType::Write,
-                        auth,
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        .route(
-            "/debt-transactions/:id/metadata",
-            put(handlers::debt_transactions::update_metadata).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(
-                        ResourceType::Transactions,
-                        OperationType::Write,
-                        auth,
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        // Jobs listing - all background jobs for current user
-        .route(
-            "/jobs/:id",
-            get(handlers::jobs::get_job).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(
-                    ResourceType::Transactions,
-                    OperationType::Read,
-                    auth,
-                    req,
-                    next,
-                )
-            })),
-        )
-        .route(
-            "/jobs",
-            get(handlers::jobs::list_jobs).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(
-                    ResourceType::Transactions,
-                    OperationType::Read,
-                    auth,
-                    req,
-                    next,
-                )
-            })),
-        )
-        // Drift detection - async job-based
-        .route(
-            "/drift-detection",
-            post(handlers::drift_detection::start_drift_detection).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(
-                        ResourceType::Transactions,
-                        OperationType::Read,
-                        auth,
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        .route(
-            "/drift-detection/:job_id",
-            get(handlers::drift_detection::get_drift_detection).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(
-                        ResourceType::Transactions,
-                        OperationType::Read,
-                        auth,
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        .route(
-            "/drift-detection/:job_id/retry",
-            post(handlers::drift_detection::retry_drift_detection).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(
-                        ResourceType::Transactions,
-                        OperationType::Read,
-                        auth,
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        // Bulk sync - async job-based
-        .route(
-            "/sync",
-            post(handlers::bulk_sync::start_bulk_sync).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(
-                        ResourceType::Transactions,
-                        OperationType::Write,
-                        auth,
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        .route(
-            "/sync/:job_id",
-            get(handlers::bulk_sync::get_bulk_sync).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(
-                        ResourceType::Transactions,
-                        OperationType::Read,
-                        auth,
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        .route(
-            "/sync/:job_id/retry",
-            post(handlers::bulk_sync::retry_bulk_sync).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(
-                        ResourceType::Transactions,
-                        OperationType::Write,
-                        auth,
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        // Schedules CRUD
-        .route(
-            "/schedules",
-            post(handlers::schedules::create_schedule).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(
-                        ResourceType::Transactions,
-                        OperationType::Write,
-                        auth,
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        .route(
-            "/schedules",
-            get(handlers::schedules::list_schedules).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(
-                        ResourceType::Transactions,
-                        OperationType::Read,
-                        auth,
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        .route(
-            "/schedules/:id/run",
-            post(handlers::schedules::run_schedule).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(
-                        ResourceType::Transactions,
-                        OperationType::Write,
-                        auth,
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        .route(
-            "/schedules/:id",
-            get(handlers::schedules::get_schedule).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(
-                    ResourceType::Transactions,
-                    OperationType::Read,
-                    auth,
-                    req,
-                    next,
-                )
-            })),
-        )
-        .route(
-            "/schedules/:id",
-            put(handlers::schedules::update_schedule).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(
-                        ResourceType::Transactions,
-                        OperationType::Write,
-                        auth,
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        .route(
-            "/schedules/:id",
-            delete(handlers::schedules::delete_schedule).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(
-                        ResourceType::Transactions,
-                        OperationType::Write,
-                        auth,
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        // Bulk soft delete (max 500, one DB transaction)
-        .route(
-            "/transactions/bulk-delete",
-            post(handlers::transactions::bulk_delete).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(
-                        ResourceType::Transactions,
-                        OperationType::Write,
-                        auth,
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        // Bulk create transactions (general purpose)
-        .route(
-            "/transactions/bulk-create",
-            post(handlers::transactions::bulk_create).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(
-                        ResourceType::Transactions,
-                        OperationType::Write,
-                        auth,
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        // Import routes - CSV parsing
-        .route(
-            "/transactions/import/parse",
-            post(handlers::import::parse_csv).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(
-                    ResourceType::Transactions,
-                    OperationType::Write,
-                    auth,
-                    req,
-                    next,
-                )
-            })),
-        )
-        // Accounts - with scope enforcement
-        .route(
-            "/accounts",
-            get(handlers::accounts::list).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(ResourceType::Accounts, OperationType::Read, auth, req, next)
-            })),
-        )
-        .route(
-            "/accounts",
-            post(handlers::accounts::create).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(
-                    ResourceType::Accounts,
-                    OperationType::Write,
-                    auth,
-                    req,
-                    next,
-                )
-            })),
-        )
-        .route(
-            "/accounts/:id",
-            get(handlers::accounts::get).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(ResourceType::Accounts, OperationType::Read, auth, req, next)
-            })),
-        )
-        .route(
-            "/accounts/:id",
-            put(handlers::accounts::update).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(
-                    ResourceType::Accounts,
-                    OperationType::Write,
-                    auth,
-                    req,
-                    next,
-                )
-            })),
-        )
-        .route(
-            "/accounts/:id",
-            delete(handlers::accounts::delete).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(
-                    ResourceType::Accounts,
-                    OperationType::Write,
-                    auth,
-                    req,
-                    next,
-                )
-            })),
-        )
-        .route(
-            "/accounts/:id/balance",
-            put(handlers::accounts::set_balance).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(
-                    ResourceType::Accounts,
-                    OperationType::Write,
-                    auth,
-                    req,
-                    next,
-                )
-            })),
-        )
-        .route(
-            "/accounts/:id/archive",
-            post(handlers::accounts::archive).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(
-                    ResourceType::Accounts,
-                    OperationType::Write,
-                    auth,
-                    req,
-                    next,
-                )
-            })),
-        )
-        .route(
-            "/accounts/:id/unarchive",
-            post(handlers::accounts::unarchive).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(
-                    ResourceType::Accounts,
-                    OperationType::Write,
-                    auth,
-                    req,
-                    next,
-                )
-            })),
-        )
-        // Budgets - with scope enforcement
-        .route(
-            "/budgets",
-            get(handlers::budgets::list).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(ResourceType::Budgets, OperationType::Read, auth, req, next)
-            })),
-        )
-        .route(
-            "/budgets",
-            post(handlers::budgets::create).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(ResourceType::Budgets, OperationType::Write, auth, req, next)
-            })),
-        )
-        .route(
-            "/budgets/:id",
-            get(handlers::budgets::get).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(ResourceType::Budgets, OperationType::Read, auth, req, next)
-            })),
-        )
-        .route(
-            "/budgets/:id",
-            put(handlers::budgets::update).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(ResourceType::Budgets, OperationType::Write, auth, req, next)
-            })),
-        )
-        .route(
-            "/budgets/:id",
-            delete(handlers::budgets::delete).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(ResourceType::Budgets, OperationType::Write, auth, req, next)
-            })),
-        )
-        .route(
-            "/budgets/:id/ranges",
-            post(handlers::budgets::add_range).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(ResourceType::Budgets, OperationType::Write, auth, req, next)
-            })),
-        )
-        .route(
-            "/budgets/:id/ranges",
-            get(handlers::budgets::list_ranges).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(ResourceType::Budgets, OperationType::Read, auth, req, next)
-            })),
-        )
-        .route(
-            "/budgets/:id/ranges/:range_id",
-            put(handlers::budgets::update_range).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(ResourceType::Budgets, OperationType::Write, auth, req, next)
-            })),
-        )
-        .route(
-            "/budgets/:id/ranges/:range_id",
-            delete(handlers::budgets::delete_range).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(ResourceType::Budgets, OperationType::Write, auth, req, next)
-                },
-            )),
-        )
-        // People - with scope enforcement
-        .route(
-            "/people",
-            get(handlers::people::list).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(ResourceType::People, OperationType::Read, auth, req, next)
-            })),
-        )
-        .route(
-            "/people",
-            post(handlers::people::create).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(ResourceType::People, OperationType::Write, auth, req, next)
-            })),
-        )
-        .route(
-            "/people/:id",
-            get(handlers::people::get).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(ResourceType::People, OperationType::Read, auth, req, next)
-            })),
-        )
-        .route(
-            "/people/:id",
-            put(handlers::people::update).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(ResourceType::People, OperationType::Write, auth, req, next)
-            })),
-        )
-        .route(
-            "/people/:id",
-            delete(handlers::people::delete).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(ResourceType::People, OperationType::Write, auth, req, next)
-            })),
-        )
-        .route(
-            "/people/:id/debts",
-            get(handlers::people::get_debts).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(ResourceType::People, OperationType::Read, auth, req, next)
-            })),
-        )
-        .route(
-            "/people/:id/settle",
-            post(handlers::people::settle_debt).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(ResourceType::People, OperationType::Write, auth, req, next)
-            })),
-        )
-        // Split groups - with scope enforcement.
+/// Every route the application registers, with its declared policy.
+pub fn route_policies() -> Vec<RouteEntry> {
+    [api_routes(), root_routes()]
+        .iter()
+        .flat_map(|table| table.entries().to_vec())
+        .collect()
+}
+
+/// Routes outside the API prefix.
+fn root_routes() -> RouteTable {
+    // Used by Docker and load balancers
+    RouteTable::new("").get("/health", Public, handlers::health::check)
+}
+
+/// Everything under `/api/v1`.
+#[rustfmt::skip] // one route per line, so policies can be read down the column
+fn api_routes() -> RouteTable {
+    RouteTable::new("/api/v1")
+        // Sign-in
+        .post("/auth/register", Public, handlers::auth::register)
+        .post("/auth/login", Public, handlers::auth::login)
+
+        // The signed-in user
+        .get("/auth/me", AnyKey, handlers::auth::get_current_user)
+        .patch("/auth/me", SessionOnly, handlers::auth::update_current_user)
+        .post("/auth/change-password", SessionOnly, handlers::auth::change_password)
+        .get("/preferences", AnyKey, handlers::preferences::get)
+        .put("/preferences", SessionOnly, handlers::preferences::update)
+
+        // API keys: a key can never list, create, change or revoke keys
+        .get("/api-keys", SessionOnly, handlers::api_keys::list)
+        .post("/api-keys", SessionOnly, handlers::api_keys::create)
+        .get("/api-keys/:id", SessionOnly, handlers::api_keys::get)
+        .patch("/api-keys/:id", SessionOnly, handlers::api_keys::update)
+        .delete("/api-keys/:id", SessionOnly, handlers::api_keys::revoke)
+
+        // Utilities
+        .get("/version", AnyKey, handlers::version::get)
+        .get("/exchange-rates", AnyKey, handlers::exchange_rates::get_exchange_rates)
+
+        // Dashboard and analytics
+        .get("/dashboard", DASHBOARD_READ, handlers::dashboard::get_summary)
+        .get("/analytics/net-worth-history", TRANSACTIONS_READ, handlers::analytics::net_worth_history)
+        .get("/analytics/monthly", TRANSACTIONS_READ, handlers::analytics::monthly)
+        .get("/analytics/spending-trend", TRANSACTIONS_READ, handlers::analytics::spending_trend)
+
+        // Transactions
+        .get("/transactions", TRANSACTIONS_READ, handlers::transactions::list)
+        .post("/transactions", TRANSACTIONS_WRITE, handlers::transactions::create)
+        .get("/transactions/:id", TRANSACTIONS_READ, handlers::transactions::get)
+        .put("/transactions/:id", TRANSACTIONS_WRITE, handlers::transactions::update)
+        .delete("/transactions/:id", TRANSACTIONS_WRITE, handlers::transactions::delete)
+        .post("/transactions/:id/restore", TRANSACTIONS_WRITE, handlers::transactions::restore)
+        // Max 500, one DB transaction
+        .post("/transactions/bulk-delete", TRANSACTIONS_WRITE, handlers::transactions::bulk_delete)
+        .post("/transactions/bulk-create", TRANSACTIONS_WRITE, handlers::transactions::bulk_create)
+        .post("/transactions/import/parse", TRANSACTIONS_WRITE, handlers::import::parse_csv)
+
+        // Transfers and debt transactions (paid by others)
+        .post("/transfers", TRANSACTIONS_WRITE, handlers::transfers::create)
+        .post("/transactions/:id/convert-to-transfer", TRANSACTIONS_WRITE, handlers::transfers::convert_to_transfer)
+        .post("/debt-transactions", TRANSACTIONS_WRITE, handlers::debt_transactions::create)
+        .put("/debt-transactions/:id/metadata", TRANSACTIONS_WRITE, handlers::debt_transactions::update_metadata)
+
+        // Background jobs. The handlers also check the job type's own policy.
+        .get("/jobs", TRANSACTIONS_READ, handlers::jobs::list_jobs)
+        .get("/jobs/:id", TRANSACTIONS_READ, handlers::jobs::get_job)
+
+        // Drift detection. Read is enough to start one: it only compares.
+        .post("/drift-detection", TRANSACTIONS_READ, handlers::drift_detection::start_drift_detection)
+        .get("/drift-detection/:job_id", TRANSACTIONS_READ, handlers::drift_detection::get_drift_detection)
+        .post("/drift-detection/:job_id/retry", TRANSACTIONS_READ, handlers::drift_detection::retry_drift_detection)
+
+        // Bulk split sync
+        .post("/sync", TRANSACTIONS_WRITE, handlers::bulk_sync::start_bulk_sync)
+        .get("/sync/:job_id", TRANSACTIONS_READ, handlers::bulk_sync::get_bulk_sync)
+        .post("/sync/:job_id/retry", TRANSACTIONS_WRITE, handlers::bulk_sync::retry_bulk_sync)
+
+        // Schedules. The handlers also check the scheduled job type's own policy.
+        .get("/schedules", TRANSACTIONS_READ, handlers::schedules::list_schedules)
+        .post("/schedules", TRANSACTIONS_WRITE, handlers::schedules::create_schedule)
+        .get("/schedules/:id", TRANSACTIONS_READ, handlers::schedules::get_schedule)
+        .put("/schedules/:id", TRANSACTIONS_WRITE, handlers::schedules::update_schedule)
+        .delete("/schedules/:id", TRANSACTIONS_WRITE, handlers::schedules::delete_schedule)
+        .post("/schedules/:id/run", TRANSACTIONS_WRITE, handlers::schedules::run_schedule)
+
+        // Accounts
+        .get("/accounts", ACCOUNTS_READ, handlers::accounts::list)
+        .post("/accounts", ACCOUNTS_WRITE, handlers::accounts::create)
+        .get("/accounts/:id", ACCOUNTS_READ, handlers::accounts::get)
+        .put("/accounts/:id", ACCOUNTS_WRITE, handlers::accounts::update)
+        .delete("/accounts/:id", ACCOUNTS_WRITE, handlers::accounts::delete)
+        .put("/accounts/:id/balance", ACCOUNTS_WRITE, handlers::accounts::set_balance)
+        .post("/accounts/:id/archive", ACCOUNTS_WRITE, handlers::accounts::archive)
+        .post("/accounts/:id/unarchive", ACCOUNTS_WRITE, handlers::accounts::unarchive)
+
+        // Budgets
+        .get("/budgets", BUDGETS_READ, handlers::budgets::list)
+        .post("/budgets", BUDGETS_WRITE, handlers::budgets::create)
+        .get("/budgets/:id", BUDGETS_READ, handlers::budgets::get)
+        .put("/budgets/:id", BUDGETS_WRITE, handlers::budgets::update)
+        .delete("/budgets/:id", BUDGETS_WRITE, handlers::budgets::delete)
+        .get("/budgets/:id/ranges", BUDGETS_READ, handlers::budgets::list_ranges)
+        .post("/budgets/:id/ranges", BUDGETS_WRITE, handlers::budgets::add_range)
+        .put("/budgets/:id/ranges/:range_id", BUDGETS_WRITE, handlers::budgets::update_range)
+        .delete("/budgets/:id/ranges/:range_id", BUDGETS_WRITE, handlers::budgets::delete_range)
+
+        // Categories
+        .get("/categories", CATEGORIES_READ, handlers::categories::list)
+        .post("/categories", CATEGORIES_WRITE, handlers::categories::create)
+        .put("/categories/:id", CATEGORIES_WRITE, handlers::categories::update)
+        .delete("/categories/:id", CATEGORIES_WRITE, handlers::categories::delete)
+
+        // People and debts
+        .get("/people", PEOPLE_READ, handlers::people::list)
+        .post("/people", PEOPLE_WRITE, handlers::people::create)
+        .get("/people/:id", PEOPLE_READ, handlers::people::get)
+        .put("/people/:id", PEOPLE_WRITE, handlers::people::update)
+        .delete("/people/:id", PEOPLE_WRITE, handlers::people::delete)
+        .get("/people/:id/debts", PEOPLE_READ, handlers::people::get_debts)
+        .post("/people/:id/settle", SETTLE_DEBT, handlers::people::settle_debt)
+        .get("/people/:id/split-config", PEOPLE_READ, handlers::people::get_split_config)
+        .put("/people/:id/split-config", PEOPLE_WRITE, handlers::people::set_split_config)
+        .delete("/people/:id/split-config", PEOPLE_WRITE, handlers::people::delete_split_config)
+
+        // Split groups.
         //
-        // Reuses ResourceType::People rather than adding a SplitGroups resource. A new
+        // Reuses the People permission rather than adding a SplitGroups resource. A new
         // resource type would mean edits in four places (the enum, the ApiKeyScopes
         // struct, has_permission, and the "at least one scope" guard in
         // api_key_service) and, because scopes are stored as JSONB per key, every
         // EXISTING api key would silently lack the new scope and start getting 403s.
         // A split group is made of the same people the People scope already governs.
-        .route(
-            "/split-groups",
-            get(handlers::split_groups::list).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(ResourceType::People, OperationType::Read, auth, req, next)
-            })),
-        )
-        .route(
-            "/split-groups",
-            post(handlers::split_groups::create).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(ResourceType::People, OperationType::Write, auth, req, next)
-            })),
-        )
-        .route(
-            "/split-groups/:id",
-            get(handlers::split_groups::get).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(ResourceType::People, OperationType::Read, auth, req, next)
-            })),
-        )
-        .route(
-            "/split-groups/:id",
-            put(handlers::split_groups::update).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(ResourceType::People, OperationType::Write, auth, req, next)
-            })),
-        )
-        .route(
-            "/split-groups/:id",
-            delete(handlers::split_groups::delete).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(ResourceType::People, OperationType::Write, auth, req, next)
-            })),
-        )
-        .route(
-            "/split-groups/:id/members",
-            put(handlers::split_groups::set_members).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(ResourceType::People, OperationType::Write, auth, req, next)
-                },
-            )),
-        )
-        .route(
-            "/split-groups/:id/config",
-            get(handlers::split_groups::get_config).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(ResourceType::People, OperationType::Read, auth, req, next)
-                },
-            )),
-        )
-        .route(
-            "/split-groups/:id/config",
-            put(handlers::split_groups::set_config).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(ResourceType::People, OperationType::Write, auth, req, next)
-                },
-            )),
-        )
-        .route(
-            "/split-groups/:id/config",
-            delete(handlers::split_groups::delete_config).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(ResourceType::People, OperationType::Write, auth, req, next)
-                },
-            )),
-        )
-        // Person split config routes - with scope enforcement (uses People scope)
-        .route(
-            "/people/:id/split-config",
-            get(handlers::people::get_split_config).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(ResourceType::People, OperationType::Read, auth, req, next)
-                },
-            )),
-        )
-        .route(
-            "/people/:id/split-config",
-            put(handlers::people::set_split_config).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(ResourceType::People, OperationType::Write, auth, req, next)
-                },
-            )),
-        )
-        .route(
-            "/people/:id/split-config",
-            delete(handlers::people::delete_split_config).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(ResourceType::People, OperationType::Write, auth, req, next)
-                },
-            )),
-        )
-        // Categories - with scope enforcement
-        .route(
-            "/categories",
-            get(handlers::categories::list).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(
-                    ResourceType::Categories,
-                    OperationType::Read,
-                    auth,
-                    req,
-                    next,
-                )
-            })),
-        )
-        .route(
-            "/categories",
-            post(handlers::categories::create).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(
-                    ResourceType::Categories,
-                    OperationType::Write,
-                    auth,
-                    req,
-                    next,
-                )
-            })),
-        )
-        .route(
-            "/categories/:id",
-            put(handlers::categories::update).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(
-                    ResourceType::Categories,
-                    OperationType::Write,
-                    auth,
-                    req,
-                    next,
-                )
-            })),
-        )
-        .route(
-            "/categories/:id",
-            delete(handlers::categories::delete).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(
-                    ResourceType::Categories,
-                    OperationType::Write,
-                    auth,
-                    req,
-                    next,
-                )
-            })),
-        )
-        // Split sync status - with scope enforcement (uses Transactions scope)
-        .route(
-            "/splits/:id/sync-status",
-            get(handlers::split_sync::get_sync_status).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(
-                        ResourceType::Transactions,
-                        OperationType::Read,
-                        auth,
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        .route(
-            "/splits/:id/retry-sync",
-            post(handlers::split_sync::retry_sync).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(
-                    ResourceType::Transactions,
-                    OperationType::Write,
-                    auth,
-                    req,
-                    next,
-                )
-            })),
-        )
-        // Transaction split sync (single entry point)
-        .route(
-            "/transactions/:id/sync-split",
-            post(handlers::split_sync::sync_split).layer(middleware::from_fn(|auth, req, next| {
-                require_scope(
-                    ResourceType::Transactions,
-                    OperationType::Write,
-                    auth,
-                    req,
-                    next,
-                )
-            })),
-        )
-        .route(
-            "/transactions/:id/resolve-split-mismatch",
-            post(handlers::split_sync::resolve_split_mismatch).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(
-                        ResourceType::Transactions,
-                        OperationType::Write,
-                        auth,
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        // Splitwise OAuth integration routes (no scope check - always accessible)
-        // Note: callback route is in public routes (auth_routes) since it's a browser redirect
-        .route(
-            "/integrations/splitwise/auth-url",
-            get(handlers::splitwise_integration::get_auth_url),
-        )
-        .route(
-            "/integrations/splitwise/friends",
-            get(handlers::splitwise_integration::list_splitwise_friends),
-        )
-        // Sync an external Splitwise expense as a "paid by others" debt transaction
-        .route(
-            "/integrations/splitwise/sync-external-expense",
-            post(handlers::split_sync::sync_external_expense),
-        )
-        // SplitPro integration routes (no scope check - always accessible)
-        .route(
-            "/integrations/splitpro/connect",
-            post(handlers::splitpro_integration::connect_splitpro),
-        )
-        .route(
-            "/integrations/splitpro/friends",
-            get(handlers::splitpro_integration::list_splitpro_friends),
-        )
-        // Provider management routes (no scope check - always accessible)
-        .route(
-            "/integrations/providers",
-            get(handlers::split_providers::list_providers),
-        )
-        .route(
-            "/integrations/providers/:id",
-            delete(handlers::split_providers::disconnect_provider),
-        )
-        .route(
-            "/integrations/providers/:id/friends",
-            get(handlers::split_providers::get_provider_friends),
-        )
-        .route(
-            "/integrations/providers/:id/groups",
-            get(handlers::split_groups::get_provider_groups),
-        )
-        // Investment providers - with scope enforcement (uses Accounts scope)
-        .route(
-            "/investment-providers",
-            post(handlers::investment_providers::connect_provider).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(
-                        ResourceType::Accounts,
-                        OperationType::Write,
-                        auth,
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        .route(
-            "/investment-providers",
-            get(handlers::investment_providers::list_providers).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(ResourceType::Accounts, OperationType::Read, auth, req, next)
-                },
-            )),
-        )
-        .route(
-            "/investment-providers/:id",
-            delete(handlers::investment_providers::disconnect_provider).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(
-                        ResourceType::Accounts,
-                        OperationType::Write,
-                        auth,
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        // Bank providers - Open Banking integrations (no scope check - always accessible)
-        .route(
-            "/bank-providers",
-            get(handlers::bank_providers::list_bank_providers),
-        )
-        .route(
-            "/bank-providers/truelayer/auth-url",
-            get(handlers::bank_providers::get_truelayer_auth_url),
-        )
-        .route(
-            "/bank-providers/sync/:job_id",
-            get(handlers::bank_providers::get_sync_job),
-        )
-        .route(
-            "/bank-providers/sync/:job_id/import",
-            post(handlers::bank_providers::import_transactions),
-        )
-        .route(
-            "/bank-providers/:id",
-            delete(handlers::bank_providers::disconnect_bank_provider),
-        )
-        .route(
-            "/bank-providers/:id/sync",
-            post(handlers::bank_providers::start_sync),
-        )
-        .route(
-            "/bank-providers/:id/balance",
-            get(handlers::bank_providers::get_balance),
-        )
-        .route(
-            "/bank-providers/:id/accounts",
-            get(handlers::bank_providers::list_external_accounts),
-        )
-        .route(
-            "/bank-providers/:id/link-account",
-            put(handlers::bank_providers::link_external_account),
-        )
-        // Portfolio sync - async job-based (uses Accounts scope)
-        .route(
-            "/portfolio-sync",
-            post(handlers::portfolio_sync::start_portfolio_sync).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(
-                        ResourceType::Accounts,
-                        OperationType::Write,
-                        auth,
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        .route(
-            "/portfolio-sync/:job_id",
-            get(handlers::portfolio_sync::get_portfolio_sync).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(ResourceType::Accounts, OperationType::Read, auth, req, next)
-                },
-            )),
-        )
-        .route(
-            "/portfolio-sync/:job_id/retry",
-            post(handlers::portfolio_sync::retry_portfolio_sync).layer(middleware::from_fn(
-                |auth, req, next| {
-                    require_scope(
-                        ResourceType::Accounts,
-                        OperationType::Write,
-                        auth,
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        // API Keys - no scope enforcement (always accessible to authenticated users)
-        // API keys cannot manage other API keys via API key authentication
-        .route(
-            "/api-keys",
-            get(handlers::api_keys::list).post(handlers::api_keys::create),
-        )
-        .route(
-            "/api-keys/:id",
-            get(handlers::api_keys::get)
-                .patch(handlers::api_keys::update)
-                .delete(handlers::api_keys::revoke),
-        )
-        // Apply authentication middleware to all protected routes
-        .layer(middleware::from_fn_with_state(
-            state.db.clone(),
-            require_auth,
-        ));
+        .get("/split-groups", PEOPLE_READ, handlers::split_groups::list)
+        .post("/split-groups", PEOPLE_WRITE, handlers::split_groups::create)
+        .get("/split-groups/:id", PEOPLE_READ, handlers::split_groups::get)
+        .put("/split-groups/:id", PEOPLE_WRITE, handlers::split_groups::update)
+        .delete("/split-groups/:id", PEOPLE_WRITE, handlers::split_groups::delete)
+        .put("/split-groups/:id/members", PEOPLE_WRITE, handlers::split_groups::set_members)
+        .get("/split-groups/:id/config", PEOPLE_READ, handlers::split_groups::get_config)
+        .put("/split-groups/:id/config", PEOPLE_WRITE, handlers::split_groups::set_config)
+        .delete("/split-groups/:id/config", PEOPLE_WRITE, handlers::split_groups::delete_config)
 
-    // API routes under /api/v1 prefix
-    let api_routes = Router::new()
-        .nest("/api/v1", auth_routes.merge(protected_routes))
-        .with_state(state.clone());
+        // Split sync of single transactions
+        .get("/splits/:id/sync-status", TRANSACTIONS_READ, handlers::split_sync::get_sync_status)
+        .post("/splits/:id/retry-sync", TRANSACTIONS_WRITE, handlers::split_sync::retry_sync)
+        .post("/transactions/:id/sync-split", TRANSACTIONS_WRITE, handlers::split_sync::sync_split)
+        .post("/transactions/:id/resolve-split-mismatch", TRANSACTIONS_WRITE, handlers::split_sync::resolve_split_mismatch)
 
-    // Health check route (no auth, outside /api/v1 prefix — used by Docker/load balancers)
-    let health_route = Router::new()
-        .route("/health", get(handlers::health::check))
-        .with_state(state.clone());
+        // Split providers. Fetching an auth URL starts a connection, so it needs write.
+        .get("/integrations/splitwise/auth-url", PEOPLE_WRITE, handlers::splitwise_integration::get_auth_url)
+        .get("/integrations/splitwise/callback", Public, handlers::splitwise_integration::oauth_callback)
+        .get("/integrations/splitwise/friends", PEOPLE_READ, handlers::splitwise_integration::list_splitwise_friends)
+        // Creates a "paid by others" debt transaction from the expense
+        .post("/integrations/splitwise/sync-external-expense", TRANSACTIONS_WRITE, handlers::split_sync::sync_external_expense)
+        .post("/integrations/splitpro/connect", PEOPLE_WRITE, handlers::splitpro_integration::connect_splitpro)
+        .get("/integrations/splitpro/friends", PEOPLE_READ, handlers::splitpro_integration::list_splitpro_friends)
+        .get("/integrations/providers", PEOPLE_READ, handlers::split_providers::list_providers)
+        .delete("/integrations/providers/:id", PEOPLE_WRITE, handlers::split_providers::disconnect_provider)
+        .get("/integrations/providers/:id/friends", PEOPLE_READ, handlers::split_providers::get_provider_friends)
+        .get("/integrations/providers/:id/groups", PEOPLE_READ, handlers::split_groups::get_provider_groups)
 
-    // Combine API routes, health check, and static file serving.
-    // API routes and health check take precedence; everything else goes to the frontend.
-    Router::new()
-        .merge(api_routes)
-        .merge(health_route)
-        .fallback_service(frontend_service(static_dir))
+        // Investment providers and portfolio sync
+        .get("/investment-providers", ACCOUNTS_READ, handlers::investment_providers::list_providers)
+        .post("/investment-providers", ACCOUNTS_WRITE, handlers::investment_providers::connect_provider)
+        .delete("/investment-providers/:id", ACCOUNTS_WRITE, handlers::investment_providers::disconnect_provider)
+        .post("/portfolio-sync", ACCOUNTS_WRITE, handlers::portfolio_sync::start_portfolio_sync)
+        .get("/portfolio-sync/:job_id", ACCOUNTS_READ, handlers::portfolio_sync::get_portfolio_sync)
+        .post("/portfolio-sync/:job_id/retry", ACCOUNTS_WRITE, handlers::portfolio_sync::retry_portfolio_sync)
+
+        // Bank providers (Open Banking). A sync job holds transactions, so reading and
+        // importing it are Transactions permissions.
+        .get("/bank-providers", ACCOUNTS_READ, handlers::bank_providers::list_bank_providers)
+        .get("/bank-providers/truelayer/auth-url", ACCOUNTS_WRITE, handlers::bank_providers::get_truelayer_auth_url)
+        .get("/bank-providers/truelayer/callback", Public, handlers::bank_providers::truelayer_oauth_callback)
+        .get("/bank-providers/sync/:job_id", TRANSACTIONS_READ, handlers::bank_providers::get_sync_job)
+        .post("/bank-providers/sync/:job_id/import", TRANSACTIONS_WRITE, handlers::bank_providers::import_transactions)
+        .delete("/bank-providers/:id", ACCOUNTS_WRITE, handlers::bank_providers::disconnect_bank_provider)
+        .post("/bank-providers/:id/sync", ACCOUNTS_WRITE, handlers::bank_providers::start_sync)
+        .get("/bank-providers/:id/balance", ACCOUNTS_READ, handlers::bank_providers::get_balance)
+        .get("/bank-providers/:id/accounts", ACCOUNTS_READ, handlers::bank_providers::list_external_accounts)
+        .put("/bank-providers/:id/link-account", ACCOUNTS_WRITE, handlers::bank_providers::link_external_account)
 }
 
 /// Serves the built frontend with an SPA fallback.

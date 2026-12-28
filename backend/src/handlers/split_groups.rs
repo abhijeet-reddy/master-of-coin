@@ -13,9 +13,10 @@
 use axum::{Extension, response::IntoResponse};
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
 };
+use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -122,6 +123,53 @@ async fn build_group_response(
     Ok(response)
 }
 
+/// The most people one split group may list (the owner is implicit and not counted).
+///
+/// Far above any real group, and far below a payload that turns member validation into
+/// thousands of sequential queries.
+pub const MAX_SPLIT_GROUP_MEMBERS: usize = 100;
+
+/// `?split_provider_id=` on `GET`/`DELETE /split-groups/:id/config`.
+#[derive(Debug, Default, Deserialize)]
+pub struct SplitGroupConfigQuery {
+    pub split_provider_id: Option<Uuid>,
+}
+
+/// The one mapping a config request acts on.
+///
+/// Named provider: that provider's mapping, or 404. No provider named: the group's only
+/// mapping, or 404 when it has none. A group mapped on more than one provider is refused
+/// with a 422 rather than resolved to whichever mapping sorts first, because an unlink is
+/// visible to the other members (`PRINCIPLES.md` principle 1) and must not be guessed.
+async fn config_for_request(
+    state: &AppState,
+    group_id: Uuid,
+    query: &SplitGroupConfigQuery,
+) -> Result<crate::models::split_group_config::SplitGroupConfig, ApiError> {
+    if let Some(provider_id) = query.split_provider_id {
+        return repositories::split_group_config::find_by_group_and_provider(
+            &state.db,
+            group_id,
+            provider_id,
+        )
+        .await?
+        .ok_or_else(|| ApiError::NotFound("Split group config not found".to_string()));
+    }
+
+    let mut configs = repositories::split_group_config::list_by_group(&state.db, group_id).await?;
+    match configs.len() {
+        0 => Err(ApiError::NotFound(
+            "Split group config not found".to_string(),
+        )),
+        1 => Ok(configs.remove(0)),
+        _ => Err(ApiError::Validation(
+            "This split group is mapped on more than one provider. Name the mapping with \
+             ?split_provider_id=<provider id>."
+                .to_string(),
+        )),
+    }
+}
+
 /// Confirm every id is a person belonging to the caller.
 ///
 /// Returns a validation error for a duplicate, or `Forbidden` for a person belonging
@@ -131,6 +179,14 @@ async fn validate_person_ownership(
     user_id: Uuid,
     person_ids: &[Uuid],
 ) -> Result<(), ApiError> {
+    // Checked before anything touches the database: the loop below is one query per id,
+    // so an uncapped list is an uncapped number of round trips (#113).
+    if person_ids.len() > MAX_SPLIT_GROUP_MEMBERS {
+        return Err(ApiError::Validation(format!(
+            "A split group can have at most {} members",
+            MAX_SPLIT_GROUP_MEMBERS
+        )));
+    }
     let unique: HashSet<Uuid> = person_ids.iter().copied().collect();
     if unique.len() != person_ids.len() {
         return Err(ApiError::Validation(
@@ -413,33 +469,17 @@ pub async fn get_config(
     State(state): State<AppState>,
     Extension(auth_context): Extension<AuthContext>,
     Path(group_id): Path<Uuid>,
+    Query(query): Query<SplitGroupConfigQuery>,
 ) -> Result<Json<SplitGroupConfigResponse>, ApiError> {
     let user_id = auth_context.user_id();
     tracing::debug!("Fetching config for split group {}", group_id);
 
     owned_group(&state, user_id, group_id).await?;
 
-    let configs = repositories::split_group_config::list_by_group(&state.db, group_id).await?;
-
-    // ⛔ THE OLDEST MAPPING WINS, DETERMINISTICALLY AND ON PURPOSE.
-    //
-    // `list_by_group` orders by `(created_at ASC, id ASC)` -- explicitly, in the query, not by
-    // whatever Postgres happens to return -- so `.next()` here is the FIRST mapping the group
-    // ever had. That is the rule: a group's original provider link is the one reported.
-    //
-    // There used to be a `configs.len() > 1` refusal above this. It was deleted on
-    // 2026-12-12 as dead code guarding a hypothetical: the composite UNIQUE(group, provider)
-    // permits two mappings, but **no code can create the second one** -- SplitPro's
-    // `get_groups` returns `NotSupported`, so there is nothing to map onto, and the refusal
-    // was unreachable and untested.
-    //
-    // ⇒ When a second provider can list its groups, this endpoint takes a `provider_id`
-    // parameter and returns the mapping asked for, AND it arrives with a test. Until then an
-    // ordered pick is honest and a 422 on an impossible state is not.
-    let config = configs
-        .into_iter()
-        .next()
-        .ok_or_else(|| ApiError::NotFound("Split group config not found".to_string()))?;
+    // The composite UNIQUE(group, provider) allows one mapping per provider. Only
+    // Splitwise can be mapped today (SplitPro cannot list its groups), but the endpoint
+    // does not rely on that: a second mapping must be named, never picked (#113).
+    let config = config_for_request(&state, group_id, &query).await?;
 
     let provider = repositories::split_provider::find_by_id(&state.db, config.split_provider_id)
         .await?
@@ -522,30 +562,17 @@ pub async fn delete_config(
     State(state): State<AppState>,
     Extension(auth_context): Extension<AuthContext>,
     Path(group_id): Path<Uuid>,
+    Query(query): Query<SplitGroupConfigQuery>,
 ) -> Result<StatusCode, ApiError> {
     let user_id = auth_context.user_id();
     tracing::info!("Removing config for split group {}", group_id);
 
     owned_group(&state, user_id, group_id).await?;
 
-    let configs = repositories::split_group_config::list_by_group(&state.db, group_id).await?;
-
-    // ⛔ THE DESTRUCTIVE HALF, SO THE DETERMINISM MATTERS MORE HERE THAN IN `get_config`.
-    //
-    // Same rule, same ordering guarantee: `list_by_group` orders by `(created_at ASC, id ASC)`
-    // in the query, so this unlinks the group's ORIGINAL provider mapping, and the repository
-    // call below deletes **that provider's row only** -- it takes a `split_provider_id` and
-    // filters on it, so there is no path here that drops more than one mapping.
-    //
-    // A `configs.len() > 1` refusal stood here until 2026-12-12 and was deleted with its twin
-    // in `get_config`: unreachable (SplitPro cannot list groups, so a second mapping cannot be
-    // created) and untested. ⇒ Under `PRINCIPLES.md` principle 1 an unlink is visible to the
-    // other members, so when a second provider becomes mappable this endpoint must name the
-    // provider rather than infer it -- with a test.
-    let config = configs
-        .into_iter()
-        .next()
-        .ok_or_else(|| ApiError::NotFound("Split group config not found".to_string()))?;
+    // The destructive half: with two mappings this used to unlink whichever sorted first.
+    // Now the caller names the provider, or the group must have exactly one mapping, and
+    // the repository call deletes that provider's row only (#113).
+    let config = config_for_request(&state, group_id, &query).await?;
 
     repositories::split_group_config::delete_config(&state.db, group_id, config.split_provider_id)
         .await?;

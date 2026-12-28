@@ -1,3 +1,9 @@
+//! Schedule endpoints.
+//!
+//! A schedule starts a background job, so on top of the route's own policy each handler
+//! checks the job type's: an API key can only see and run through a schedule what it
+//! could see and run directly.
+
 use axum::{
     Json,
     extract::{Extension, Path, State},
@@ -8,7 +14,10 @@ use uuid::Uuid;
 
 use crate::{
     AppState,
-    auth::context::AuthContext,
+    auth::{
+        context::AuthContext,
+        policy::{job_type_read_policy, job_type_start_policy},
+    },
     errors::ApiError,
     models::{
         job_summary::{BackgroundJobSummary, parse_job_type},
@@ -48,6 +57,7 @@ pub async fn create_schedule(
 
     // Parse job_type string to enum
     let job_type = parse_job_type(&body.job_type)?;
+    job_type_start_policy(job_type).check(&auth_context)?;
 
     // Compute initial next_run_at
     let next_run_at = compute_next_run(&body.cron_expr).map_err(|e| ApiError::BadRequest(e))?;
@@ -76,7 +86,7 @@ pub async fn create_schedule(
     Ok((StatusCode::CREATED, Json(response)))
 }
 
-/// List all schedules for the current user.
+/// List the current user's schedules, leaving out job types the caller may not see.
 ///
 /// GET /api/v1/schedules
 pub async fn list_schedules(
@@ -89,6 +99,11 @@ pub async fn list_schedules(
 
     let responses: Vec<ScheduleResponse> = schedules
         .iter()
+        .filter(|s| {
+            job_type_read_policy(s.job_type)
+                .check(&auth_context)
+                .is_ok()
+        })
         .map(ScheduleResponse::from_schedule)
         .collect();
 
@@ -114,6 +129,7 @@ pub async fn get_schedule(
     if schedule.user_id != user_id {
         return Err(ApiError::NotFound("Schedule not found".to_string()));
     }
+    job_type_read_policy(schedule.job_type).check(&auth_context)?;
 
     // Query recent jobs triggered by this schedule
     let recent_jobs_raw = ScheduleRepository::find_jobs_by_schedule(&state.db, schedule_id, 20)?;
@@ -156,6 +172,7 @@ pub async fn update_schedule(
     if schedule.user_id != user_id {
         return Err(ApiError::NotFound("Schedule not found".to_string()));
     }
+    job_type_start_policy(schedule.job_type).check(&auth_context)?;
 
     // Validate name if provided
     if let Some(ref name) = body.name {
@@ -211,6 +228,7 @@ pub async fn delete_schedule(
     if schedule.user_id != user_id {
         return Err(ApiError::NotFound("Schedule not found".to_string()));
     }
+    job_type_start_policy(schedule.job_type).check(&auth_context)?;
 
     tracing::info!("Deleting schedule {} for user {}", schedule_id, user_id);
 
@@ -234,7 +252,13 @@ pub async fn run_schedule(
     Extension(auth_context): Extension<AuthContext>,
     Path(schedule_id): Path<Uuid>,
 ) -> Result<(StatusCode, Json<RunScheduleResponse>), ApiError> {
-    let job = schedule_service::run_now(&state.db, auth_context.user_id(), schedule_id)?;
+    let user_id = auth_context.user_id();
+    let schedule = ScheduleRepository::find_by_id(&state.db, schedule_id)?
+        .filter(|s| s.user_id == user_id)
+        .ok_or_else(|| ApiError::NotFound("Schedule not found".to_string()))?;
+    job_type_start_policy(schedule.job_type).check(&auth_context)?;
+
+    let job = schedule_service::run_now(&state.db, &schedule)?;
     Ok((
         StatusCode::ACCEPTED,
         Json(RunScheduleResponse { job_id: job.id }),

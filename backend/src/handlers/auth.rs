@@ -58,25 +58,23 @@ pub async fn get_current_user(
 }
 
 /// Update the current user's profile (name, email)
-/// PATCH /auth/me
+/// PATCH /auth/me (session only: declared in `api::routes`)
 pub async fn update_current_user(
     State(state): State<AppState>,
     Extension(auth_context): Extension<AuthContext>,
     Json(request): Json<UpdateProfileRequest>,
 ) -> Result<Json<UserResponse>, ApiError> {
-    auth_context.require_session()?;
     let user = auth_service::update_profile(&state.db, auth_context.user_id(), request).await?;
     Ok(Json(user))
 }
 
 /// Change the current user's password
-/// POST /auth/change-password
+/// POST /auth/change-password (session only: declared in `api::routes`)
 pub async fn change_password(
     State(state): State<AppState>,
     Extension(auth_context): Extension<AuthContext>,
     Json(request): Json<ChangePasswordRequest>,
 ) -> Result<StatusCode, ApiError> {
-    auth_context.require_session()?;
     auth_service::change_password(&state.db, auth_context.user_id(), request).await?;
     Ok(StatusCode::NO_CONTENT)
 }

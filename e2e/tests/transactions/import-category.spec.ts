@@ -6,7 +6,8 @@ import {
 } from "../../helpers/assertions";
 import { api } from "../../helpers/api";
 import { createCategory, removeCategory } from "../../helpers/categories";
-import { spendingAccounts, tag } from "../../helpers/transactions";
+import { openReview } from "../../helpers/import";
+import { tag } from "../../helpers/transactions";
 
 /** Picking categories in the import review (#182), through a real CSV import. */
 
@@ -14,31 +15,6 @@ interface ImportedTx {
   id: string;
   title: string;
   category_id: string | null;
-}
-
-/** Upload one CSV with these titles and stop at the review step. */
-async function openReview(page: Page, titles: string[]) {
-  const [account] = await spendingAccounts(page);
-  const time = new Date(Date.now() - 86_400_000).toISOString().slice(0, 19).replace("T", " ");
-  // Amounts no other row is likely to have, so nothing is flagged as a duplicate.
-  const base = 1000 + Math.floor(Math.random() * 8000);
-  const csv = [
-    "id,time,merchant,type,amount,card",
-    ...titles.map((t, i) => `${i},${time},${t},Purchase,€-${base + i}.37,1234`),
-  ].join("\n");
-
-  await page.goto("/transactions");
-  await page.waitForLoadState("networkidle");
-  await page.getByRole("button", { name: "Import", exact: true }).first().click();
-  const dialog = page.getByRole("dialog", { name: "Import transactions" });
-  await dialog.getByRole("combobox", { name: "Account" }).click();
-  await page.getByRole("option", { name: account.name }).first().click();
-  await dialog
-    .getByLabel("CSV file")
-    .setInputFiles({ name: "statement.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
-  await dialog.getByRole("button", { name: "Review rows" }).click();
-  await expect(dialog.getByLabel(`Title, row ${titles.length}`)).toBeVisible();
-  return dialog;
 }
 
 const rowCategory = (dialog: Locator, n: number) =>
@@ -68,7 +44,7 @@ for (const [size, viewport] of [
     let imported: ImportedTx[] = [];
 
     try {
-      const dialog = await openReview(page, titles);
+      const { dialog } = await openReview(page, titles);
       await expect(rowCategory(dialog, 1)).toContainText("Uncategorised");
       const box = await rowCategory(dialog, 1).boundingBox();
       expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width);
@@ -83,7 +59,7 @@ for (const [size, viewport] of [
         dialog.getByRole("combobox", { name: "Set category for selected rows" }),
         food.name,
       );
-      await expect(dialog.getByRole("status")).toHaveText(`${food.name} set on 2 rows.`);
+      await expect(dialog.getByText(`${food.name} set on 2 rows.`)).toBeVisible();
       await expect(rowCategory(dialog, 1)).toContainText(food.name);
       await expect(rowCategory(dialog, 2)).toContainText(food.name);
       await expect(rowCategory(dialog, 3)).toContainText(fun.name);

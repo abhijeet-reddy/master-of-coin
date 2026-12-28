@@ -276,6 +276,7 @@ pub async fn bulk_create(
         success: true,
         data: crate::models::BulkCreateData {
             created: count,
+            transfers: created_transactions.transfers,
             failed: 0,
             transactions: created_transactions.transactions,
             errors,

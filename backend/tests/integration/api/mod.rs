@@ -36,6 +36,7 @@ mod test_exchange_rates;
 mod test_harness;
 mod test_import_api;
 mod test_import_service;
+mod test_import_transfers;
 mod test_jobs;
 mod test_people;
 mod test_route_policies;

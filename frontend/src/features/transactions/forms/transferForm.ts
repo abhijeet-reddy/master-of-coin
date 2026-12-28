@@ -84,6 +84,33 @@ export interface ConvertChoice {
   different: boolean;
 }
 
+/** What the user has picked so far for the other side of a transfer. */
+export interface CounterpartDraft extends ConvertChoice {
+  /** The other account has nothing to suggest, so a new transaction is the only option. */
+  nothingToLink: boolean;
+}
+
+export const emptyCounterpart: CounterpartDraft = {
+  accountId: '',
+  candidateId: null,
+  createNew: false,
+  cross: false,
+  counterpartAmount: '',
+  different: false,
+  nothingToLink: false,
+};
+
+/** A new transaction will be made on the other account. */
+export const createsCounterpart = (d: CounterpartDraft) =>
+  d.createNew || (d.nothingToLink && !d.candidateId);
+
+/** Everything needed to make the transfer has been picked. */
+export function counterpartReady(d: CounterpartDraft): boolean {
+  if (!d.accountId) return false;
+  if (!createsCounterpart(d)) return !!d.candidateId;
+  return !(d.cross || d.different) || positive(d.counterpartAmount);
+}
+
 export function buildConvertRequest(c: ConvertChoice): ConvertToTransferRequest {
   if (c.candidateId && !c.createNew)
     return { account_id: c.accountId, counterpart_transaction_id: c.candidateId };

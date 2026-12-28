@@ -3,17 +3,36 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{CreateTransactionRequest, TransactionResponse};
+use super::{CreateTransactionRequest, TransactionResponse, transfer::ConvertToTransferRequest};
 
 /// Request for bulk create transactions
 #[derive(Debug, Deserialize)]
 pub struct BulkCreateRequest {
     pub account_id: Uuid,
-    pub transactions: Vec<CreateTransactionRequest>,
+    pub transactions: Vec<BulkCreateRow>,
     /// Optional bank sync metadata for creating bank_sync_records alongside transactions.
     /// When present, each created transaction is linked to its external bank transaction ID.
     #[serde(default)]
     pub bank_sync_metadata: Option<BankSyncMetadata>,
+}
+
+/// One transaction to create, optionally as one side of a transfer.
+#[derive(Debug, Deserialize)]
+pub struct BulkCreateRow {
+    #[serde(flatten)]
+    pub transaction: CreateTransactionRequest,
+    /// The other side, with the same fields and rules as convert-to-transfer.
+    #[serde(default)]
+    pub transfer: Option<ConvertToTransferRequest>,
+}
+
+impl From<CreateTransactionRequest> for BulkCreateRow {
+    fn from(transaction: CreateTransactionRequest) -> Self {
+        Self {
+            transaction,
+            transfer: None,
+        }
+    }
 }
 
 /// Bank sync metadata to link imported transactions to their external bank IDs.
@@ -50,8 +69,11 @@ pub struct BulkCreateResponse {
 /// Data payload for bulk create response
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BulkCreateData {
-    /// Number of successfully created transactions
+    /// Number of rows created. A counterpart created for a transfer is not a row.
     pub created: usize,
+    /// How many of the created rows are one side of a transfer
+    #[serde(default)]
+    pub transfers: usize,
     /// Number of failed transactions
     pub failed: usize,
     /// Successfully created transactions

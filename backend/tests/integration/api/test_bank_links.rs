@@ -22,16 +22,16 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 /// A user with one account that has a bank connection.
-struct Bank {
-    server: TestServer,
-    token: String,
-    user_id: Uuid,
-    account: AccountResponse,
-    provider_id: Uuid,
+pub(super) struct Bank {
+    pub server: TestServer,
+    pub token: String,
+    pub user_id: Uuid,
+    pub account: AccountResponse,
+    pub provider_id: Uuid,
     _cleanup: UserCleanup,
 }
 
-async fn connect(user_id: Uuid, account_id: Uuid) -> Uuid {
+pub(super) async fn connect(user_id: Uuid, account_id: Uuid) -> Uuid {
     let creds = json!({
         "access_token": "token-1",
         "refresh_token": "refresh-1",
@@ -45,7 +45,7 @@ async fn connect(user_id: Uuid, account_id: Uuid) -> Uuid {
 }
 
 impl Bank {
-    async fn new(label: &str) -> Self {
+    pub async fn new(label: &str) -> Self {
         let server = create_test_server().await;
         let suffix = format!("{label}_{}", Utc::now().timestamp_nanos_opt().unwrap());
         let auth = register_unique_test_user(&server, &suffix).await;
@@ -66,7 +66,7 @@ impl Bank {
     }
 
     /// Add a transaction by hand and return its id.
-    async fn add(&self, account_id: Uuid, title: &str, amount: &str, date: &str) -> Uuid {
+    pub async fn add(&self, account_id: Uuid, title: &str, amount: &str, date: &str) -> Uuid {
         let body = json!({
             "account_id": account_id, "title": title, "amount": amount, "date": date,
             "notes": "typed by hand",
@@ -79,7 +79,7 @@ impl Bank {
     }
 
     /// A finished bank sync job that returned these `(external id, amount, date)` rows.
-    fn job(&self, rows: &[(&str, &str, &str)]) -> Uuid {
+    pub fn job(&self, rows: &[(&str, &str, &str)]) -> Uuid {
         let transactions: Vec<Value> = rows
             .iter()
             .map(|(id, amount, date)| {
@@ -112,7 +112,7 @@ impl Bank {
         job.id
     }
 
-    async fn matches(&self, job_id: Uuid) -> BankMatchesResponse {
+    pub async fn matches(&self, job_id: Uuid) -> BankMatchesResponse {
         let path = format!("/api/v1/bank-providers/sync/{job_id}/matches");
         let resp = get_authenticated(&self.server, &path, &self.token).await;
         assert_status(&resp, 200);
@@ -120,7 +120,7 @@ impl Bank {
     }
 
     /// Submit the review: rows to create, and `(external id, transaction)` links.
-    async fn submit(&self, new: &[(&str, &str, &str)], links: &[(&str, Uuid)]) -> Value {
+    pub async fn submit(&self, new: &[(&str, &str, &str)], links: &[(&str, Uuid)]) -> Value {
         let transactions: Vec<Value> = new
             .iter()
             .map(|(id, amount, date)| {
@@ -150,19 +150,19 @@ impl Bank {
         extract_json::<Value>(resp)["data"].clone()
     }
 
-    async fn get(&self, path: &str) -> Value {
+    pub async fn get(&self, path: &str) -> Value {
         let resp = get_authenticated(&self.server, path, &self.token).await;
         assert_status(&resp, 200);
         extract_json(resp)
     }
 
-    async fn transactions(&self) -> Vec<Value> {
+    pub async fn transactions(&self) -> Vec<Value> {
         let path = format!("/api/v1/transactions?account_id={}", self.account.id);
         self.get(&path).await.as_array().unwrap().clone()
     }
 
     /// The transactions and accounts exactly as the API shows them.
-    async fn everything(&self) -> (Value, Value) {
+    pub async fn everything(&self) -> (Value, Value) {
         (
             self.get("/api/v1/transactions").await,
             self.get("/api/v1/accounts").await,
@@ -170,7 +170,7 @@ impl Bank {
     }
 
     /// external id → linked transaction, sorted.
-    fn links(&self) -> Vec<(String, Option<Uuid>)> {
+    pub fn links(&self) -> Vec<(String, Option<Uuid>)> {
         let mut conn = get_test_db_pool().get().unwrap();
         bank_sync_records::table
             .filter(bank_sync_records::bank_provider_id.eq(self.provider_id))
@@ -190,7 +190,7 @@ fn link_error(data: &Value) -> &str {
     errors[0]["error"].as_str().unwrap()
 }
 
-const DAY: &str = "2026-12-10T00:00:00Z";
+pub(super) const DAY: &str = "2026-12-10T00:00:00Z";
 
 #[tokio::test]
 async fn test_matches_label_same_day_strong_and_nearby_days_weak() {

@@ -755,7 +755,7 @@ async fn bulk(f: &Fixture, ids: &[&str]) -> Result<transaction_service::BulkCrea
     let reqs = ids
         .iter()
         .enumerate()
-        .map(|(i, id)| create_req(f, &format!("Bank {id}"), &format!("-{}.00", i + 1)))
+        .map(|(i, id)| create_req(f, &format!("Bank {id}"), &format!("-{}.00", i + 1)).into())
         .collect();
     transaction_service::bulk_create_transactions(
         &f.pool,
@@ -796,7 +796,7 @@ async fn a_row_linked_to_an_existing_transaction_is_imported_on_the_next_sync() 
         &f.pool,
         f.user_id,
         f.account_id,
-        vec![create_req(&f, "By hand", "-10.50")],
+        vec![create_req(&f, "By hand", "-10.50").into()],
         None,
     )
     .await
@@ -848,7 +848,7 @@ async fn bulk_import_rolls_back_when_a_record_write_fails() {
 async fn bulk_import_refuses_another_users_connection() {
     let f = fixture("bank141n", later()).await;
     let other = fixture("bank141o", later()).await;
-    let reqs = vec![create_req(&f, "Sneaky", "-1.00")];
+    let reqs = vec![create_req(&f, "Sneaky", "-1.00").into()];
     let err = transaction_service::bulk_create_transactions(
         &f.pool,
         f.user_id,

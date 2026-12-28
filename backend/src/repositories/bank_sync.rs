@@ -8,6 +8,7 @@ use crate::{
     errors::ApiError,
     models::bank_sync::BankSyncRecord,
     models::transaction::{NewTransaction, Transaction},
+    repositories::transfer::{OtherLeg, join_transfer_conn, lock_transactions_conn},
     schema::{bank_providers, bank_sync_records, bank_sync_superseded_links, transactions},
 };
 
@@ -130,12 +131,14 @@ pub struct ImportOutcomes {
 pub struct LinkedImportRow {
     pub external_id: String,
     pub transaction: NewTransaction,
+    /// Also make the new transaction one side of a transfer (#184).
+    pub transfer: Option<OtherLeg>,
 }
 
 /// What happened to one [`LinkedImportRow`].
 #[derive(Debug)]
 pub enum LinkedImportOutcome {
-    /// The transaction and its sync record were created together.
+    /// The transaction, its sync record and its transfer (if any) were created together.
     Created(Transaction),
     /// The external ID is already linked to a live transaction; nothing was created.
     AlreadyImported,
@@ -158,8 +161,8 @@ pub enum RowFailure {
 /// (`SELECT ... FOR UPDATE`), so concurrent imports for the same connection run
 /// one at a time. Already-linked external IDs are loaded live (never from a saved
 /// job result) and skipped. Each transaction is created together with its sync
-/// record inside a savepoint, so a failed record write never leaves an unlinked
-/// transaction behind.
+/// record, and its transfer when it is one, inside a savepoint, so a failed write
+/// never leaves an unlinked transaction or half a transfer behind.
 ///
 /// `links` attach bank transactions to transactions that already exist (#183).
 /// They write only the sync record, never the transaction. Every rule is checked
@@ -181,7 +184,7 @@ pub async fn import_linked(
     })?;
 
     tokio::task::spawn_blocking(move || {
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.transaction::<_, ApiError, _>(|conn| {
             let locked = bank_providers::table
                 .filter(bank_providers::id.eq(bank_provider_id))
                 .filter(bank_providers::user_id.eq(user_id))
@@ -192,6 +195,16 @@ pub async fn import_linked(
             let Some(account_id) = locked else {
                 return Ok(None);
             };
+
+            let existing: Vec<Uuid> = links
+                .iter()
+                .map(|l| l.transaction_id)
+                .chain(
+                    rows.iter()
+                        .filter_map(|r| r.transfer.as_ref()?.existing_id()),
+                )
+                .collect();
+            lock_transactions_conn(conn, user_id, &existing)?;
 
             let mut linked: HashSet<String> = live_linked_ids(conn, bank_provider_id)?
                 .into_iter()
@@ -212,14 +225,15 @@ pub async fn import_linked(
                     outcomes.push(LinkedImportOutcome::AlreadyImported);
                     continue;
                 }
-                match insert_linked(conn, bank_provider_id, &row.external_id, row.transaction) {
+                let external_id = row.external_id.clone();
+                match insert_linked(conn, bank_provider_id, row) {
                     Ok(Some(created)) => {
-                        linked.insert(row.external_id);
+                        linked.insert(external_id);
                         outcomes.push(LinkedImportOutcome::Created(created));
                     }
                     Ok(None) => outcomes.push(LinkedImportOutcome::AlreadyImported),
                     Err(e) if on_failure == RowFailure::SkipRow => {
-                        tracing::warn!("Bank import row {} rolled back: {}", row.external_id, e);
+                        tracing::warn!("Bank import row {} rolled back: {}", external_id, e);
                         outcomes.push(LinkedImportOutcome::Failed(e.to_string()));
                     }
                     Err(e) => return Err(e),
@@ -237,8 +251,8 @@ pub async fn import_linked(
         ApiError::InternalWithMessage("Task execution error".to_string())
     })?
     .map_err(|e| {
-        tracing::error!("Database error importing bank transactions: {}", e);
-        ApiError::from(e)
+        tracing::error!("Bank import rolled back: {}", e);
+        e
     })
 }
 
@@ -328,12 +342,12 @@ fn link_existing(
 /// Why a row's savepoint was rolled back.
 enum RowRollback {
     AlreadyLinked,
-    Db(diesel::result::Error),
+    Failed(ApiError),
 }
 
 impl From<diesel::result::Error> for RowRollback {
     fn from(e: diesel::result::Error) -> Self {
-        RowRollback::Db(e)
+        RowRollback::Failed(e.into())
     }
 }
 
@@ -386,23 +400,26 @@ fn point_record(
     Ok(true)
 }
 
-/// Create one transaction and its sync record inside a savepoint.
+/// Create one transaction, its sync record and its transfer inside a savepoint.
 ///
 /// When the bank transaction is already linked to a live transaction (see
 /// [`point_record`]) the new transaction is rolled back and this is `Ok(None)`.
 fn insert_linked(
     conn: &mut PgConnection,
     bank_provider_id: Uuid,
-    external_id: &str,
-    new_txn: NewTransaction,
-) -> QueryResult<Option<Transaction>> {
+    row: LinkedImportRow,
+) -> Result<Option<Transaction>, ApiError> {
     let result = conn.transaction::<_, RowRollback, _>(|conn| {
         let created = diesel::insert_into(transactions::table)
-            .values(&new_txn)
+            .values(&row.transaction)
             .get_result::<Transaction>(conn)?;
 
-        if !point_record(conn, bank_provider_id, external_id, created.id)? {
+        if !point_record(conn, bank_provider_id, &row.external_id, created.id)? {
             return Err(RowRollback::AlreadyLinked);
+        }
+        if let Some(other) = row.transfer {
+            join_transfer_conn(conn, &created, other)
+                .map_err(|e| RowRollback::Failed(e.about(&created.title)))?;
         }
         Ok(created)
     });
@@ -410,7 +427,7 @@ fn insert_linked(
     match result {
         Ok(created) => Ok(Some(created)),
         Err(RowRollback::AlreadyLinked) => Ok(None),
-        Err(RowRollback::Db(e)) => Err(e),
+        Err(RowRollback::Failed(e)) => Err(e),
     }
 }
 

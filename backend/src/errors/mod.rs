@@ -60,6 +60,20 @@ pub enum ApiError {
     InternalWithMessage(String),
 }
 
+impl ApiError {
+    /// Say which item of a batch the error is about. Errors whose text is not
+    /// shown to the caller are left as they are.
+    pub fn about(self, item: &str) -> Self {
+        let named = |msg: String| format!("{item}: {msg}");
+        match self {
+            Self::NotFound(msg) => Self::NotFound(named(msg)),
+            Self::Unauthorized(msg) => Self::Unauthorized(named(msg)),
+            Self::Validation(msg) => Self::Validation(named(msg)),
+            other => other,
+        }
+    }
+}
+
 /// Error response structure for JSON responses
 #[derive(Debug, Serialize)]
 pub struct ErrorResponse {

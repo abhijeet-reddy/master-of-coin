@@ -9,10 +9,9 @@ use crate::{
     models::{
         NewTransaction, TransactionResponse,
         account::Account,
-        transaction::Transaction,
         transfer::{ConvertToTransferRequest, CreateTransferRequest, TransferResponse},
     },
-    repositories,
+    repositories::{self, transfer::OtherLeg},
 };
 
 /// Create a transfer between two accounts owned by the same user.
@@ -265,258 +264,36 @@ pub async fn convert_transaction_to_transfer(
         ));
     }
 
-    // 6. Counterpart account must be different from the original's account and owned by the user.
-    if request.account_id == original.account_id {
-        return Err(ApiError::Validation(
-            "Counterpart account must be different from the transaction's account".to_string(),
-        ));
-    }
+    // 6. Work out the other leg. Direction comes from the original's sign.
     let original_account = repositories::account::find_by_id(pool, original.account_id).await?;
     let counterpart_account = repositories::account::find_by_id(pool, request.account_id).await?;
-    if counterpart_account.user_id != user_id {
-        tracing::warn!(
-            "User {} attempted to convert using counterpart account {} owned by {}",
-            user_id,
-            request.account_id,
-            counterpart_account.user_id
-        );
-        return Err(ApiError::Unauthorized(
-            "Account does not belong to user".to_string(),
-        ));
-    }
-
-    // 7. Direction from sign. `original_is_source` == original amount is negative.
     let original_is_source = original.amount < zero;
+    let other = resolve_other_leg(
+        &original.amount,
+        &original_account,
+        &counterpart_account,
+        &request,
+    )?;
 
-    // 7b. LINK PATH: if the caller chose an existing counterpart transaction,
-    // link the two rows instead of creating a new leg. Neither row is mutated.
-    if let Some(counterpart_txn_id) = request.counterpart_transaction_id {
-        return link_existing_counterpart(
-            pool,
-            user_id,
-            &original,
-            original_is_source,
-            &original_account,
-            &counterpart_account,
-            counterpart_txn_id,
-        )
-        .await;
-    }
-
-    // 8. Resolve the counterpart leg's amount (and the transfer's exchange rate).
-    // The original leg keeps its own signed amount; the new leg gets the opposite sign.
-    let original_abs = original.amount.abs();
-    let original_abs_f64 = f64::from_str(&original_abs.to_string()).map_err(|e| {
-        tracing::error!("Failed to parse original amount: {}", e);
-        ApiError::Internal
-    })?;
-
-    let same_currency = original_account.currency == counterpart_account.currency;
-    let (counterpart_abs, exchange_rate) = if same_currency {
-        // Same-currency: default the counterpart leg to the original amount, but
-        // honour an explicit different counterpart_amount so the legs can differ
-        // (discount/fee). No conversion, so exchange_rate stays 1.0.
-        if let Some(amt) = request.counterpart_amount {
-            if amt <= 0.0 {
-                return Err(ApiError::Validation(
-                    "counterpart_amount must be positive".to_string(),
-                ));
-            }
-            let amt_bd = BigDecimal::from_str(&format!("{}", amt))
-                .map_err(|_| ApiError::Validation("Invalid counterpart_amount".to_string()))?;
-            (amt_bd, 1.0_f64)
-        } else {
-            (original_abs.clone(), 1.0_f64)
-        }
-    } else if let Some(amt) = request.counterpart_amount {
-        if amt <= 0.0 {
-            return Err(ApiError::Validation(
-                "counterpart_amount must be positive".to_string(),
-            ));
-        }
-        let rate = amt / original_abs_f64;
-        let amt_bd = BigDecimal::from_str(&format!("{}", amt))
-            .map_err(|_| ApiError::Validation("Invalid counterpart_amount".to_string()))?;
-        (amt_bd, rate)
-    } else if let Some(rate) = request.exchange_rate {
-        if rate <= 0.0 {
-            return Err(ApiError::Validation(
-                "exchange_rate must be positive".to_string(),
-            ));
-        }
-        let amt_bd = BigDecimal::from_str(&format!("{}", original_abs_f64 * rate))
-            .map_err(|_| ApiError::Validation("Invalid exchange_rate".to_string()))?;
-        (amt_bd, rate)
-    } else {
-        return Err(ApiError::Validation(
-            "Cross-currency conversion requires either counterpart_amount or exchange_rate"
-                .to_string(),
-        ));
-    };
-
-    let exchange_rate_bd = BigDecimal::from_str(&format!("{}", exchange_rate))
-        .map_err(|_| ApiError::Validation("Invalid exchange_rate".to_string()))?;
-
-    // 9. Build the new opposite leg. Sign is opposite the original: if the
-    // original is the source (negative), the new counterpart leg is positive
-    // (inflow), and vice versa. Category is preserved from the original.
-    let new_leg_amount = if original_is_source {
-        counterpart_abs // positive inflow on destination
-    } else {
-        -counterpart_abs // negative outflow on source
-    };
-
-    let new_leg_title = if original_is_source {
-        format!("Transfer from {}", original_account.name)
-    } else {
-        format!("Transfer to {}", original_account.name)
-    };
-
-    let new_leg = NewTransaction {
-        user_id,
-        account_id: counterpart_account.id,
-        category_id: original.category_id,
-        title: new_leg_title,
-        amount: new_leg_amount,
-        date: original.date,
-        notes: original.notes.clone(),
-        split_group_id: None,
-    };
-
-    // 10. Atomically insert the new leg + the transfers row.
-    let (transfer, new_transaction) =
-        repositories::transfer::join_transaction_into_transfer_atomic(
-            pool,
-            original.id,
-            original_is_source,
-            new_leg,
-            exchange_rate_bd,
-        )
+    // 7. Atomically add the other leg (or link the existing one) and the transfers row.
+    let row = original.clone();
+    let (transfer, counterpart) =
+        repositories::in_transaction(pool, "convert to transfer", move |conn| {
+            repositories::transfer::join_transfer_conn(conn, &row, other)
+        })
         .await?;
 
     tracing::info!(
-        "Converted transaction {} into transfer {} for user {} (counterpart account {})",
+        "Converted transaction {} into transfer {} for user {} (counterpart {} in account {})",
         original.id,
         transfer.id,
         user_id,
+        counterpart.id,
         counterpart_account.id
     );
 
-    // 11. Build the response with the legs in from/to order.
+    // 8. Build the response with the legs in from/to order.
     let original_response = TransactionResponse::from(original);
-    let new_response = TransactionResponse::from(new_transaction);
-    let (from_response, to_response) = if original_is_source {
-        (original_response, new_response)
-    } else {
-        (new_response, original_response)
-    };
-
-    Ok(TransferResponse {
-        id: transfer.id,
-        from_transaction: from_response,
-        to_transaction: to_response,
-        exchange_rate: format!("{}", transfer.exchange_rate),
-        created_at: transfer.created_at,
-    })
-}
-
-/// Link an EXISTING counterpart transaction as the other leg of a transfer,
-/// instead of creating a new one. Both rows keep their own amount/category/
-/// notes/title/date; only the joining `transfers` row is inserted.
-///
-/// Re-validates the chosen counterpart at submit time (it could have changed
-/// since the candidate search): must be owned by the user, sit in the chosen
-/// counterpart account, have the opposite sign to the original, not be
-/// soft-deleted, not already belong to a transfer, and not have splits.
-async fn link_existing_counterpart(
-    pool: &DbPool,
-    user_id: Uuid,
-    original: &Transaction,
-    original_is_source: bool,
-    original_account: &Account,
-    counterpart_account: &Account,
-    counterpart_txn_id: Uuid,
-) -> Result<TransferResponse, ApiError> {
-    if counterpart_txn_id == original.id {
-        return Err(ApiError::Validation(
-            "Cannot link a transaction to itself".to_string(),
-        ));
-    }
-
-    // Load and validate the chosen counterpart (find_by_id excludes soft-deleted).
-    let counterpart = repositories::transaction::find_by_id(pool, counterpart_txn_id)
-        .await?
-        .transaction;
-    if counterpart.user_id != user_id {
-        return Err(ApiError::Unauthorized(
-            "Counterpart transaction does not belong to user".to_string(),
-        ));
-    }
-    if counterpart.account_id != counterpart_account.id {
-        return Err(ApiError::Validation(
-            "Counterpart transaction is not in the chosen account".to_string(),
-        ));
-    }
-
-    // Opposite sign is mandatory: two outflows (or two inflows) are not a transfer.
-    let zero = BigDecimal::from(0);
-    let counterpart_is_source = counterpart.amount < zero;
-    if counterpart.amount == zero || counterpart_is_source == original_is_source {
-        return Err(ApiError::Validation(
-            "Counterpart transaction must have the opposite sign to the original".to_string(),
-        ));
-    }
-
-    // Reject if the counterpart already belongs to a transfer.
-    if repositories::transfer::find_transfer_by_transaction_id(pool, counterpart_txn_id)
-        .await?
-        .is_some()
-    {
-        return Err(ApiError::Validation(
-            "Counterpart transaction is already part of a transfer".to_string(),
-        ));
-    }
-
-    // Reject if the counterpart has splits.
-    let splits =
-        repositories::transaction::list_splits_for_transaction(pool, counterpart_txn_id).await?;
-    if !splits.is_empty() {
-        return Err(ApiError::Validation(
-            "Cannot link a transaction with splits into a transfer".to_string(),
-        ));
-    }
-
-    // Assign from/to slots by the ORIGINAL's direction. The original keeps its
-    // side; the counterpart takes the opposite. The legs keep their own amounts,
-    // so no rate is computed here; store 1.0 as the marker, matching the
-    // same-currency create path. The delta display reads the two real amounts.
-    let (from_id, to_id) = if original_is_source {
-        (original.id, counterpart.id)
-    } else {
-        (counterpart.id, original.id)
-    };
-
-    let exchange_rate_bd = BigDecimal::from(1);
-    let transfer = repositories::transfer::link_existing_transactions_atomic(
-        pool,
-        from_id,
-        to_id,
-        exchange_rate_bd,
-    )
-    .await?;
-
-    tracing::info!(
-        "Linked transaction {} to existing transaction {} as transfer {} for user {}",
-        original.id,
-        counterpart.id,
-        transfer.id,
-        user_id
-    );
-
-    let _ = original_account; // kept for symmetry with the create-path signature
-
-    // Build the response with legs in from/to order.
-    let original_response = TransactionResponse::from(original.clone());
     let counterpart_response = TransactionResponse::from(counterpart);
     let (from_response, to_response) = if original_is_source {
         (original_response, counterpart_response)
@@ -531,4 +308,97 @@ async fn link_existing_counterpart(
         exchange_rate: format!("{}", transfer.exchange_rate),
         created_at: transfer.created_at,
     })
+}
+
+/// Turn a convert request into the other leg of a transfer, for a transaction of
+/// `amount` on `own`. Shared by convert-to-transfer and imports.
+///
+/// Money out (negative) goes to `other`, money in came from it. An existing
+/// counterpart is only named here; `join_transfer_conn` checks it under a lock.
+pub fn resolve_other_leg(
+    amount: &BigDecimal,
+    own: &Account,
+    other: &Account,
+    request: &ConvertToTransferRequest,
+) -> Result<OtherLeg, ApiError> {
+    if other.id == own.id {
+        return Err(ApiError::Validation(
+            "Counterpart account must be different from the transaction's account".to_string(),
+        ));
+    }
+    if other.user_id != own.user_id {
+        tracing::warn!(
+            "User {} attempted a transfer with account {} owned by {}",
+            own.user_id,
+            other.id,
+            other.user_id
+        );
+        return Err(ApiError::Unauthorized(
+            "Account does not belong to user".to_string(),
+        ));
+    }
+    if let Some(transaction_id) = request.counterpart_transaction_id {
+        return Ok(OtherLeg::Existing {
+            account_id: other.id,
+            transaction_id,
+        });
+    }
+
+    let original_is_source = *amount < BigDecimal::from(0);
+    let (counterpart_abs, exchange_rate) =
+        counterpart_amount(&amount.abs(), own.currency == other.currency, request)?;
+    let (title, amount) = if original_is_source {
+        (format!("Transfer from {}", own.name), counterpart_abs)
+    } else {
+        (format!("Transfer to {}", own.name), -counterpart_abs)
+    };
+    Ok(OtherLeg::New {
+        account_id: other.id,
+        title,
+        amount,
+        exchange_rate,
+    })
+}
+
+/// The absolute amount of a new counterpart leg, and the transfer's exchange rate.
+///
+/// Same currency: the original amount unless a different one is given (discount,
+/// fee); nothing is converted, so the rate stays 1. Different currencies need an
+/// amount or a rate.
+fn counterpart_amount(
+    original_abs: &BigDecimal,
+    same_currency: bool,
+    request: &ConvertToTransferRequest,
+) -> Result<(BigDecimal, BigDecimal), ApiError> {
+    let original_abs_f64 = f64::from_str(&original_abs.to_string()).map_err(|e| {
+        tracing::error!("Failed to parse original amount: {}", e);
+        ApiError::Internal
+    })?;
+    let decimal = |value: f64, field: &str| {
+        if value <= 0.0 {
+            return Err(ApiError::Validation(format!("{field} must be positive")));
+        }
+        BigDecimal::from_str(&format!("{}", value))
+            .map_err(|_| ApiError::Validation(format!("Invalid {field}")))
+    };
+
+    if let Some(amount) = request.counterpart_amount {
+        let amount_bd = decimal(amount, "counterpart_amount")?;
+        let rate = if same_currency {
+            BigDecimal::from(1)
+        } else {
+            decimal(amount / original_abs_f64, "exchange_rate")?
+        };
+        Ok((amount_bd, rate))
+    } else if same_currency {
+        Ok((original_abs.clone(), BigDecimal::from(1)))
+    } else if let Some(rate) = request.exchange_rate {
+        let rate_bd = decimal(rate, "exchange_rate")?;
+        Ok((decimal(original_abs_f64 * rate, "exchange_rate")?, rate_bd))
+    } else {
+        Err(ApiError::Validation(
+            "Cross-currency conversion requires either counterpart_amount or exchange_rate"
+                .to_string(),
+        ))
+    }
 }

@@ -36,6 +36,7 @@ import { accountOptions, categoryOptions, spendingAccounts } from '../../lib/opt
 import { AlertKind } from '../alertKind';
 import { FormAlert } from '../FormAlert';
 import { MatchIcon, MatchPicker } from './MatchPicker';
+import { TransferPicker, TransferToggle } from './TransferPicker';
 import styles from './Dialogs.module.css';
 
 export interface ImportDialogProps {
@@ -96,7 +97,9 @@ export function ImportDialog({
         )}
         <Button
           variant={ButtonVariant.Primary}
-          disabled={imp.summary.total + links === 0 || imp.summary.invalid > 0}
+          disabled={
+            imp.summary.total + links === 0 || imp.summary.invalid > 0 || imp.transfers.open > 0
+          }
           loading={imp.commit.isPending}
           onClick={() => imp.commit.mutate()}
         >
@@ -217,7 +220,7 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
   const account = accounts.data?.find((a) => a.id === imp.state.accountId);
   const currency = account ? String(account.currency) : prefs.default_currency;
   const s = imp.summary;
-  const { selected, choices } = imp.state;
+  const { selected, choices, transfers } = imp.state;
   // Rows with matches are decided one by one, so "select all" is about the others.
   const plain = imp.rows.filter((r) => !hasMatches(r));
   const all = plain.length > 0 && plain.every((r) => selected.has(r.temp_id));
@@ -246,6 +249,10 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
           <dd>
             <Money amount={s.expenses} currency={currency} sign={SignDisplay.Never} />
           </dd>
+        </div>
+        <div>
+          <dt>Transfers</dt>
+          <dd>{imp.transfers.total}</dd>
         </div>
         {imp.state.metadata ? (
           <div>
@@ -298,6 +305,7 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
                 Amount
               </th>
               <th scope="col">Status</th>
+              <th scope="col">Transfer</th>
             </tr>
           </thead>
           <tbody>
@@ -307,6 +315,7 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
               const ask = hasMatches(r);
               // A linked row creates nothing, so there is nothing to edit on it.
               const linked = choice?.action === MatchAction.Link;
+              const moving = on && !!transfers[r.temp_id];
               const off = ask ? choice?.action === MatchAction.Skip : !on;
               const problem =
                 rowProblem(r) ??
@@ -318,7 +327,7 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
                     className={cx(
                       off && styles.rowOff,
                       on && problem && styles.rowBad,
-                      ask && styles.rowAsk
+                      (ask || moving) && styles.rowAsk
                     )}
                   >
                     <td>
@@ -397,11 +406,21 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
                         {r.original_currency ? <Badge>{r.original_currency}</Badge> : null}
                       </span>
                     </td>
+                    <td>
+                      <TransferToggle imp={imp} row={r} n={n} />
+                    </td>
                   </tr>
                   {ask ? (
-                    <tr className={styles.matchRow}>
-                      <td colSpan={6}>
+                    <tr className={cx(styles.matchRow, moving && styles.rowAsk)}>
+                      <td colSpan={7}>
                         <MatchPicker imp={imp} row={r} n={n} currency={currency} />
+                      </td>
+                    </tr>
+                  ) : null}
+                  {moving ? (
+                    <tr className={styles.transferRow}>
+                      <td colSpan={7}>
+                        <TransferPicker imp={imp} row={r} n={n} />
                       </td>
                     </tr>
                   ) : null}
@@ -411,6 +430,11 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
           </tbody>
         </table>
       </div>
+      <p className={cx(styles.hint, styles.importStatus)} role="status">
+        {imp.transfers.open
+          ? `${imp.transfers.open} ${imp.transfers.open === 1 ? 'transfer is' : 'transfers are'} not finished. Pick the other account, then link a transaction or create one.`
+          : null}
+      </p>
       {imp.commit.isError ? <FormAlert>{toApiError(imp.commit.error).message}</FormAlert> : null}
     </div>
   );
@@ -458,6 +482,7 @@ function DoneStep({ imp }: { imp: ImportApi }) {
     <div className={styles.form}>
       <FormAlert kind={r.failed || refused.length ? AlertKind.Warn : AlertKind.Info}>
         {r.created} {r.created === 1 ? 'transaction' : 'transactions'} imported
+        {r.transfers ? `, ${r.transfers} as ${r.transfers === 1 ? 'a transfer' : 'transfers'}` : ''}
         {r.linked ? `, ${r.linked} linked to transactions you already had` : ''}
         {refused.length ? `, ${refused.length} not linked` : ''}
         {r.failed ? `, ${r.failed} failed.` : '.'}

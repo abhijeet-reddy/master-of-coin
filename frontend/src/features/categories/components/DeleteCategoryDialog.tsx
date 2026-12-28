@@ -24,8 +24,8 @@ export function DeleteCategoryDialog({ open, onOpenChange, category, onDeleted }
       }}
     >
       <p className={styles.confirmText}>
-        Its transactions stay and become uncategorised. A budget on this category stops matching
-        anything.
+        Its transactions stay and become uncategorised. A budget on only this category stops
+        matching anything.
       </p>
     </ConfirmDialog>
   );

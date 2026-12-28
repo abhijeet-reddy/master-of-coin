@@ -4,19 +4,20 @@ import type { Budget, BudgetRange } from '@/api/types';
 import {
   Button,
   ButtonVariant,
-  Combobox,
   DatePicker,
   Dialog,
   ErrorState,
   Field,
   Input,
+  MultiCombobox,
   Select,
   Skeleton,
   type SelectOption,
 } from '@/ui';
-import { ALL_SPENDING, ANY_ACCOUNT, PERIOD_OPTIONS } from '../forms/budgetForm';
+import { PERIOD_OPTIONS } from '../forms/budgetForm';
 import { useAccounts, useBudgetRanges, useCategories } from '../hooks/useBudgetQueries';
 import { useBudgetForm } from '../hooks/useBudgetForm';
+import { missingIds, scopeOf } from '../lib/budgetScope';
 import { currentRange } from '../lib/budgetsModel';
 import { Notice } from './Notice';
 import styles from './Budgets.module.css';
@@ -65,21 +66,19 @@ function BudgetForm({ open, onOpenChange, budget, range }: Props & { range?: Bud
   const accounts = useAccounts();
 
   const categoryOptions = useMemo<SelectOption[]>(() => {
-    const opts: SelectOption[] = [{ value: ALL_SPENDING, label: 'All spending' }];
+    const opts: SelectOption[] = [];
     for (const c of categories.data ?? []) opts.push({ value: c.id, label: c.name });
-    const id = budget?.filters?.category_id;
-    if (id && categories.data && !categories.data.some((c) => c.id === id))
+    for (const id of missingIds(scopeOf(budget?.filters).categoryIds, categories.data))
       opts.push({ value: id, label: 'Deleted category' });
     return opts;
   }, [categories.data, budget]);
 
   const accountOptions = useMemo<SelectOption[]>(() => {
-    const opts: SelectOption[] = [{ value: ANY_ACCOUNT, label: 'Any account' }];
+    const opts: SelectOption[] = [];
     for (const a of accounts.data ?? [])
       opts.push({ value: a.id, label: a.name, hint: String(a.currency) });
-    const id = budget?.filters?.account_id;
-    // The picker never offers archived accounts, but keep one a budget already uses.
-    if (id && accounts.data && !accounts.data.some((a) => a.id === id))
+    // The picker never offers archived accounts, but keep the ones a budget already uses.
+    for (const id of missingIds(scopeOf(budget?.filters).accountIds, accounts.data))
       opts.push({ value: id, label: 'Archived account' });
     return opts;
   }, [accounts.data, budget]);
@@ -91,7 +90,9 @@ function BudgetForm({ open, onOpenChange, budget, range }: Props & { range?: Bud
       onOpenChange={(o) => !f.saving && onOpenChange(o)}
       title={f.creating ? 'Create budget' : 'Edit budget'}
       description={
-        f.creating ? 'A spending limit for a period, on one category or on everything.' : undefined
+        f.creating
+          ? 'A spending limit for a period, on the categories you pick or on everything.'
+          : undefined
       }
       footer={
         <>
@@ -110,33 +111,35 @@ function BudgetForm({ open, onOpenChange, budget, range }: Props & { range?: Bud
         </Field>
         <div className={styles.two}>
           <Field
-            label="Category"
+            label="Categories"
             required
-            error={errors.category?.message}
+            error={errors.categories?.message}
             hint="All spending leaves out categories excluded from analysis."
           >
             <Controller
               control={control}
-              name="category"
+              name="categories"
               render={({ field }) => (
-                <Combobox
+                <MultiCombobox
                   value={field.value}
-                  onChange={(v) => field.onChange(v ?? ALL_SPENDING)}
+                  onChange={field.onChange}
                   options={categoryOptions}
+                  allLabel="All spending"
                   searchPlaceholder="Search categories"
                 />
               )}
             />
           </Field>
-          <Field label="Account" required error={errors.account?.message}>
+          <Field label="Accounts" required error={errors.accounts?.message}>
             <Controller
               control={control}
-              name="account"
+              name="accounts"
               render={({ field }) => (
-                <Combobox
+                <MultiCombobox
                   value={field.value}
-                  onChange={(v) => field.onChange(v ?? ANY_ACCOUNT)}
+                  onChange={field.onChange}
                   options={accountOptions}
+                  allLabel="Any account"
                   searchPlaceholder="Search accounts"
                 />
               )}

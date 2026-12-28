@@ -1,5 +1,7 @@
 .field {
   display: grid;
+  /* A long value is cut short by its control; it must not widen the column. */
+  grid-template-columns: minmax(0, 1fr);
   /* Keep rows packed at the top: a sibling with a hint must not push this control down. */
   align-content: start;
   gap: 6px;

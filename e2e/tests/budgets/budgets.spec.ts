@@ -4,6 +4,9 @@ import {
   expectNoConsoleErrors,
 } from "../../helpers/assertions";
 import { createAccount, removeAccount, uniqueName } from "../../helpers/accounts";
+import { tryApi } from "../../helpers/api";
+import { createCategory, removeCategory } from "../../helpers/categories";
+import { createTx } from "../../helpers/transactions";
 import {
   card,
   cardAction,
@@ -97,10 +100,11 @@ test.describe("Budgets", () => {
     const dialog = page.getByRole("dialog", { name: "Create budget" });
     await expect(dialog.getByLabel("Notes")).toHaveCount(0);
     await dialog.getByLabel("Name").fill(name);
-    await dialog.getByLabel("Account", { exact: true }).click();
+    await dialog.getByLabel("Accounts", { exact: true }).click();
     await expect(page.getByRole("option", { name: new RegExp(`^${accName}`) })).toBeVisible();
     await expect(page.getByRole("option", { name: new RegExp(`^${archivedName}`) })).toHaveCount(0);
     await page.getByRole("option", { name: new RegExp(`^${accName}`) }).click();
+    await page.keyboard.press("Escape");
     await pick(page, "Period", "Weekly");
     await dialog.getByLabel("Limit").fill("75");
     await dialog.getByRole("button", { name: "Create budget" }).click();
@@ -114,6 +118,53 @@ test.describe("Budgets", () => {
     if (id) await removeBudget(page, id);
     await removeAccount(page, acc.id);
     await removeAccount(page, old.id);
+  });
+
+  test("counts several categories and keeps them on edit", async ({
+    authenticatedPage: page,
+  }) => {
+    const names = [uniqueName("E2E Food"), uniqueName("E2E Fuel"), uniqueName("E2E Fun")];
+    const cats = [];
+    for (const n of names) cats.push(await createCategory(page, n));
+    const txs = [];
+    for (const [i, amount] of [-10, -20, -40].entries())
+      txs.push(await createTx(page, uniqueName("E2E Spend"), amount, { category_id: cats[i].id }));
+    const name = uniqueName("E2E Several");
+    await openBudgets(page);
+
+    await page.getByRole("button", { name: "Create budget" }).first().click();
+    const dialog = page.getByRole("dialog", { name: "Create budget" });
+    await dialog.getByLabel("Name").fill(name);
+    const picker = dialog.getByLabel("Categories", { exact: true });
+    await expect(picker).toContainText("All spending");
+    await picker.click();
+    for (const n of names.slice(0, 2)) await page.getByRole("option", { name: n }).click();
+    await page.keyboard.press("Escape");
+    await expect(picker).toContainText(names[0]);
+    await expect(picker).toContainText(names[1]);
+    await dialog.getByLabel("Limit").fill("100");
+    await dialog.getByRole("button", { name: "Create budget" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(card(page, name)).toContainText("30.00");
+
+    await cardAction(page, name, "Edit");
+    const edit = page.getByRole("dialog", { name: "Edit budget" });
+    await edit.getByLabel("Categories", { exact: true }).click();
+    await expect(page.getByRole("option", { name: names[0] })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    await page.getByRole("option", { name: names[2] }).click();
+    await page.keyboard.press("Escape");
+    await edit.getByRole("button", { name: "Save changes" }).click();
+    await expect(edit).toBeHidden();
+    await expect(card(page, name)).toContainText("70.00");
+
+    await cardAction(page, name, "Delete");
+    await page.getByRole("dialog").getByRole("button", { name: "Delete budget" }).click();
+    await expect(card(page, name)).toHaveCount(0);
+    for (const t of txs) await tryApi(page, "DELETE", `/transactions/${t.id}`);
+    for (const c of cats) await removeCategory(page, c.id);
   });
 
   test("shows field errors for a blank name and a zero limit", async ({

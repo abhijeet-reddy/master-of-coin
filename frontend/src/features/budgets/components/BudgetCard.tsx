@@ -4,6 +4,7 @@ import type { Category } from '@/api/types';
 import { usePreferences } from '@/lib/preferences';
 import { Badge, ControlSize, IconButton, Menu, MenuItem, MenuSeparator, Meter } from '@/ui';
 import { useBudgetDialogs } from '../hooks/budgetDialogs';
+import { scopeOf } from '../lib/budgetScope';
 import { PACE_LABEL, PERIOD_LABEL, Pace, type BudgetStats } from '../lib/budgetsModel';
 import { healthTone } from '../lib/health';
 import { CategoryTag, HealthBadge } from './BudgetTags';
@@ -81,7 +82,7 @@ export function BudgetCard({ s, categories, selected, onSelect }: Props) {
           </span>
         </div>
         <div className={styles.tags}>
-          <CategoryTag categoryId={b.filters?.category_id} categories={categories} />
+          <CategoryTag ids={scopeOf(b.filters).categoryIds} categories={categories} />
           {s.period ? <Badge>{PERIOD_LABEL[s.period]}</Badge> : null}
         </div>
         {s.active ? (

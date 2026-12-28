@@ -304,11 +304,14 @@ export type BudgetPeriod = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'QUARTERLY' | 'YEARL
 export type BudgetStatusType = 'OK' | 'WARNING' | 'EXCEEDED';
 
 /**
- * What a budget counts. The backend honours `category_id` and a single
- * `account_id`; with neither it counts all spending outside categories that
- * are excluded from analysis.
+ * What a budget counts. A missing or empty list does not narrow it: with no
+ * categories it counts all spending outside categories that are excluded from
+ * analysis. The single ids are how budgets were stored before lists; read both
+ * through `scopeOf`.
  */
 export interface BudgetFilters {
+  category_ids?: string[];
+  account_ids?: string[];
   category_id?: string;
   account_id?: string;
 }

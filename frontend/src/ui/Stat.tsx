@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { cx } from './cx';
 import styles from './Stat.module.css';
 
 export interface StatProps {
@@ -20,10 +21,17 @@ export function Stat({ label, value, foot }: StatProps) {
   );
 }
 
+export interface StatGroupProps {
+  children: ReactNode;
+  label?: string;
+  /** Never cut a value: a cell grows to fit its figure, and cells wrap when a row is too narrow. */
+  fit?: boolean;
+}
+
 /** Hairline grid of stats (a description list). */
-export function StatGroup({ children, label }: { children: ReactNode; label?: string }) {
+export function StatGroup({ children, label, fit }: StatGroupProps) {
   return (
-    <dl className={styles.group} aria-label={label}>
+    <dl className={cx(styles.group, fit && styles.fit)} aria-label={label}>
       {children}
     </dl>
   );

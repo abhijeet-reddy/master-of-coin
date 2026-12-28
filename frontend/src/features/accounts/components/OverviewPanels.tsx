@@ -18,6 +18,16 @@ import {
 import { exposure, type AccountsOverview } from '../lib/accountsModel';
 import styles from './Accounts.module.css';
 
+/** A total that holds the room of its final text, so its cell keeps still while it counts up. */
+function TotalFigure({ amount, currency }: { amount: number; currency: string }) {
+  const { fmt } = usePreferences();
+  return (
+    <span className={styles.total} data-final={fmt.money(amount, currency)}>
+      <Money amount={amount} currency={currency} size={MoneySize.Medium} />
+    </span>
+  );
+}
+
 /** Net of every account in the base currency, then assets, liabilities and the count. */
 export function TotalPanel({ o, base }: { o: AccountsOverview; base: string }) {
   const n = o.currencies.length;
@@ -43,15 +53,9 @@ export function TotalPanel({ o, base }: { o: AccountsOverview; base: string }) {
           ) : null}
         </div>
       </div>
-      <StatGroup label="Totals">
-        <Stat
-          label="Assets"
-          value={<Money amount={o.assets} currency={base} size={MoneySize.Medium} />}
-        />
-        <Stat
-          label="Liabilities"
-          value={<Money amount={o.liabilities} currency={base} size={MoneySize.Medium} />}
-        />
+      <StatGroup label="Totals" fit>
+        <Stat label="Assets" value={<TotalFigure amount={o.assets} currency={base} />} />
+        <Stat label="Liabilities" value={<TotalFigure amount={o.liabilities} currency={base} />} />
         <Stat label="Accounts" value={<span className={styles.count}>{o.count}</span>} />
       </StatGroup>
     </Panel>

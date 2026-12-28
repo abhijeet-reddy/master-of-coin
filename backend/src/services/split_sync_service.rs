@@ -639,7 +639,11 @@ impl SplitSyncService {
                 self.update_splits_group(&transaction, provider_id, splits_group.clone())
                     .await?;
             } else {
-                self.sync_splits_group_with_retry_count(
+                // No expense id is recorded, but the failed attempt may still have
+                // reached the provider (a create that timed out). Go through the
+                // search-then-create flow so the retry links that expense instead of
+                // adding a second one (#37).
+                self.sync_provider_bucket(
                     &transaction,
                     provider_id,
                     splits_group.clone(),
@@ -1689,6 +1693,27 @@ impl SplitSyncService {
         }
     }
 
+    /// Mark every split of a bucket `failed` with the reason, keeping any expense id
+    /// already recorded.
+    fn record_sync_failure(
+        &self,
+        splits_group: &[(TransactionSplit, PersonSplitConfig)],
+        provider_id: Uuid,
+        error: &ApiError,
+        retry_count: i32,
+    ) {
+        for (split, _) in splits_group {
+            self.upsert_sync_record(
+                split.id,
+                provider_id,
+                None,
+                SyncStatus::Failed,
+                Some(error.to_string()),
+                retry_count,
+            );
+        }
+    }
+
     /// Build expense users from transaction and splits
     ///
     /// The payer is the transaction owner (user who paid the full amount)
@@ -1796,7 +1821,8 @@ impl SplitSyncService {
     /// Find matching expenses on the split provider for a transaction
     ///
     /// Searches the provider for expenses that match the transaction's amount and date.
-    /// Returns a list of potential matches with their user details.
+    /// Returns a list of potential matches with their user details, or an error when a
+    /// provider could not be searched: "could not look" is not "nothing there" (#37).
     pub async fn find_split_match(
         &self,
         transaction_id: Uuid,
@@ -1918,13 +1944,7 @@ impl SplitSyncService {
                         }
                     }
                 }
-                Err(e) => {
-                    tracing::error!(
-                        "Failed to search expenses from provider {}: {}",
-                        provider_id,
-                        e
-                    );
-                }
+                Err(e) => return Err(expense_search_error(provider_id, &e)),
             }
         }
 
@@ -1941,6 +1961,8 @@ impl SplitSyncService {
     ///    - If exact match found -> "linked" (auto-links)
     ///    - If amount matches but splits differ -> "mismatch"
     ///    - If no match -> "created" (creates new expense)
+    ///    - If the search itself fails -> error plus a failed sync record, and nothing
+    ///      is created, because the expense may already be there (#37)
     ///
     /// # Returns
     ///
@@ -1966,7 +1988,7 @@ impl SplitSyncService {
         let mut results = Vec::with_capacity(grouped.len());
         for (provider_id, splits_group) in grouped {
             let result = self
-                .sync_provider_bucket(&transaction, provider_id, splits_group)
+                .sync_provider_bucket(&transaction, provider_id, splits_group, 0)
                 .await;
             results.push((provider_id, result));
         }
@@ -1974,11 +1996,15 @@ impl SplitSyncService {
     }
 
     /// The `sync_transaction` flow for ONE provider's bucket of splits.
+    ///
+    /// `retry_count` is the attempt count written when this creates an expense or fails
+    /// to: 0 for a fresh sync, the next attempt number for `retry_failed_sync`.
     async fn sync_provider_bucket(
         &self,
         transaction: &Transaction,
         provider_id: Uuid,
         splits_group: Vec<(TransactionSplit, PersonSplitConfig)>,
+        retry_count: i32,
     ) -> ApiResult<serde_json::Value> {
         let transaction = transaction.clone();
 
@@ -2115,7 +2141,10 @@ impl SplitSyncService {
 
             let matches = self
                 .find_debt_split_match(&transaction, &splits_group, provider_id)
-                .await?;
+                .await
+                .inspect_err(|e| {
+                    self.record_sync_failure(&splits_group, provider_id, e, retry_count)
+                })?;
 
             // Check each match: the friend should be the payer (paid_share > 0)
             // and the current user should owe the transaction amount
@@ -2151,8 +2180,13 @@ impl SplitSyncService {
             }
 
             // No match found -> create new expense with friend as payer
-            self.sync_splits_group(&transaction, provider_id, splits_group.clone())
-                .await?;
+            self.sync_splits_group_with_retry_count(
+                &transaction,
+                provider_id,
+                splits_group.clone(),
+                retry_count,
+            )
+            .await?;
 
             // After creating, fetch the expense from Splitwise to get full details
             // and update local metadata
@@ -2287,12 +2321,20 @@ impl SplitSyncService {
         // Step 2: Not linked yet — search for matching expenses
         let matches = self
             .find_split_match_on_provider(&transaction, provider_id, &splits_group)
-            .await?;
+            .await
+            .inspect_err(|e| {
+                self.record_sync_failure(&splits_group, provider_id, e, retry_count)
+            })?;
 
         if matches.is_empty() {
             // No match found -> create new expense
-            self.sync_splits_group(&transaction, provider_id, splits_group)
-                .await?;
+            self.sync_splits_group_with_retry_count(
+                &transaction,
+                provider_id,
+                splits_group,
+                retry_count,
+            )
+            .await?;
 
             return Ok(serde_json::json!({
                 "status": "created",
@@ -2400,7 +2442,7 @@ impl SplitSyncService {
                     .await
             } else {
                 // Not linked -> run regular sync logic for this bucket
-                self.sync_provider_bucket(&transaction, provider_id, splits_group)
+                self.sync_provider_bucket(&transaction, provider_id, splits_group, 0)
                     .await
             };
             results.push((provider_id, result));
@@ -3622,13 +3664,7 @@ impl SplitSyncService {
                     }
                 }
             }
-            Err(e) => {
-                tracing::error!(
-                    "Failed to search expenses from provider {}: {}",
-                    provider_id,
-                    e
-                );
-            }
+            Err(e) => return Err(expense_search_error(provider_id, &e)),
         }
 
         Ok(all_matches)
@@ -4012,6 +4048,19 @@ fn combine_provider_results(
         object.insert("providers".to_string(), serde_json::Value::Array(providers));
     }
     Ok(top)
+}
+
+/// The error for a provider that could not be searched for an existing expense.
+fn expense_search_error(provider_id: Uuid, error: &SplitProviderError) -> ApiError {
+    tracing::error!(
+        "Failed to search expenses from provider {}: {}",
+        provider_id,
+        error
+    );
+    ApiError::External(format!(
+        "Could not check for an existing expense, so none was created: {}",
+        error
+    ))
 }
 
 /// Extract the external user ID from provider credentials.

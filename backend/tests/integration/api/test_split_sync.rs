@@ -2024,3 +2024,153 @@ async fn test_pull_onto_an_expense_another_transaction_owns_is_refused() {
         own
     );
 }
+
+// ============================================================================
+// Look before creating: never a duplicate expense on the provider (#37)
+// ============================================================================
+//
+// The sync flow searches the provider for an existing expense before it creates one.
+// Two paths still created without a successful search: a search that FAILED was read
+// as "nothing found", and `retry_failed_sync` went straight to the create, so a create
+// that had timed out after the provider saved it was pushed a second time.
+
+/// A failed search creates nothing, says so on the sync record, and the next sync
+/// links the expense that was there all along.
+#[tokio::test]
+async fn test_failed_search_creates_nothing_and_the_next_sync_links() {
+    for provider_type in [SplitProviderType::Splitwise, SplitProviderType::SplitPro] {
+        let fx = setup_matcher_fixture(provider_type);
+        fx.seed_unlinked_expense("already-there", "37.10", "18.55");
+        let transaction =
+            fx.add_transaction("Uno Pizza", "-37.10", "18.55", "2026-10-03T12:00:00Z");
+
+        fx.stub.fail_searches(Some("HTTP 503"));
+        fx.service
+            .sync_transaction(transaction)
+            .await
+            .expect_err("A sync that could not search must not report success");
+
+        assert_eq!(fx.stub.created_count(), 0, "Nothing may be created blind");
+        let records = fx.records(transaction);
+        assert_eq!(records.len(), 1, "The failure is recorded on the split");
+        assert_eq!(records[0].sync_status, "failed");
+        assert_eq!(records[0].external_expense_id, None);
+        let reason = records[0].last_error.clone().unwrap_or_default();
+        assert!(
+            reason.contains("Could not check for an existing expense")
+                && reason.contains("HTTP 503"),
+            "The record names the reason, got: {}",
+            reason
+        );
+
+        fx.stub.fail_searches(None);
+        let result = fx
+            .service
+            .sync_transaction(transaction)
+            .await
+            .expect("Sync should succeed once the search works");
+        assert_eq!(result["status"], "linked");
+        assert_eq!(fx.stub.created_count(), 0);
+        assert_eq!(
+            fx.linked_expense_id(transaction).as_deref(),
+            Some("already-there")
+        );
+    }
+}
+
+/// The debt ("paid by others") flow has its own search, with the same rule.
+#[tokio::test]
+async fn test_failed_search_creates_nothing_for_a_debt_transaction() {
+    use master_of_coin_backend::schema::accounts;
+    use master_of_coin_backend::types::AccountType;
+
+    let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+    diesel::update(accounts::table.find(fx.account_id))
+        .set(accounts::type_.eq(AccountType::Debt))
+        .execute(&mut fx.pool.get().expect("Failed to get DB connection"))
+        .expect("Failed to make the account a debt account");
+    let transaction = fx.add_transaction("Taxi", "-12.40", "12.40", "2026-10-03T12:00:00Z");
+
+    fx.stub.fail_searches(Some("HTTP 503"));
+    fx.service
+        .sync_transaction(transaction)
+        .await
+        .expect_err("A sync that could not search must not report success");
+
+    assert_eq!(fx.stub.created_count(), 0, "Nothing may be created blind");
+    let records = fx.records(transaction);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].sync_status, "failed");
+}
+
+/// The provider saves the expense but the response is lost: MOC holds a failed record
+/// with no expense id. Retrying it links the saved expense instead of adding another.
+#[tokio::test]
+async fn test_retry_after_a_lost_create_response_links_instead_of_duplicating() {
+    for provider_type in [SplitProviderType::Splitwise, SplitProviderType::SplitPro] {
+        let fx = setup_matcher_fixture(provider_type);
+        let transaction =
+            fx.add_transaction("Groceries", "-41.30", "20.65", "2026-10-03T12:00:00Z");
+
+        fx.stub.lose_create_responses(true);
+        fx.service
+            .sync_transaction(transaction)
+            .await
+            .expect_err("The lost response is reported as a failure");
+        let failed = fx.records(transaction).remove(0);
+        assert_eq!(failed.sync_status, "failed");
+        assert_eq!(failed.external_expense_id, None);
+        let saved = fx.stub.expense_ids();
+        assert_eq!(saved.len(), 1, "The provider did save the first create");
+
+        fx.stub.lose_create_responses(false);
+        let retried = fx
+            .service
+            .retry_failed_sync(failed.id)
+            .await
+            .expect("Retry should succeed");
+
+        assert_eq!(
+            fx.stub.expense_ids(),
+            saved,
+            "The retry must not add a second expense"
+        );
+        assert_eq!(retried.sync_status, "synced");
+        assert_eq!(retried.external_expense_id.as_ref(), saved.first());
+        assert_eq!(retried.last_error, None);
+    }
+}
+
+/// A retry that cannot search creates nothing and still counts as an attempt, so the
+/// retry limit keeps working.
+#[tokio::test]
+async fn test_retry_that_cannot_search_creates_nothing_and_counts_the_attempt() {
+    let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+    let transaction = fx.add_transaction("Groceries", "-41.30", "20.65", "2026-10-03T12:00:00Z");
+
+    fx.stub.fail_creates(Some("HTTP 500"));
+    fx.service
+        .sync_transaction(transaction)
+        .await
+        .expect_err("The create fails");
+    let record_id = fx.records(transaction)[0].id;
+
+    fx.stub.fail_creates(None);
+    fx.stub.fail_searches(Some("HTTP 503"));
+    fx.service
+        .retry_failed_sync(record_id)
+        .await
+        .expect_err("The retry cannot search");
+    assert_eq!(fx.stub.created_count(), 0, "Nothing may be created blind");
+    assert_eq!(fx.records(transaction)[0].retry_count, 1);
+
+    fx.stub.fail_searches(None);
+    let retried = fx
+        .service
+        .retry_failed_sync(record_id)
+        .await
+        .expect("Nothing matches, so the retry creates the expense");
+    assert_eq!(retried.sync_status, "synced");
+    assert_eq!(retried.retry_count, 2);
+    assert_eq!(fx.stub.created_count(), 1);
+}

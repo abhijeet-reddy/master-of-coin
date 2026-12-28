@@ -51,6 +51,10 @@ struct StubState {
     fail_deletes: Option<String>,
     fail_undeletes: Option<String>,
     fail_creates: Option<String>,
+    fail_searches: Option<String>,
+    /// When set, `create_expense` stores the expense and THEN fails, like a request
+    /// that times out after the provider has already saved it.
+    lose_create_responses: bool,
 }
 
 /// Deterministic in-memory split provider for integration tests.
@@ -183,6 +187,16 @@ impl StubSplitProvider {
         self.lock().fail_creates = reason.map(str::to_string);
     }
 
+    /// Make every later `get_expenses` fail (`Some(reason)`) or succeed (`None`).
+    pub fn fail_searches(&self, reason: Option<&str>) {
+        self.lock().fail_searches = reason.map(str::to_string);
+    }
+
+    /// Make every later `create_expense` save the expense but report a network error.
+    pub fn lose_create_responses(&self, lose: bool) {
+        self.lock().lose_create_responses = lose;
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, StubState> {
         self.state.lock().expect("stub provider mutex poisoned")
     }
@@ -226,6 +240,12 @@ impl SplitProvider for StubSplitProvider {
             provider_type: self.provider_type,
         });
         state.created.push(request);
+
+        if state.lose_create_responses {
+            return Err(SplitProviderError::NetworkError(
+                "stub timed out after saving".to_string(),
+            ));
+        }
 
         Ok(ExternalExpenseResult {
             external_expense_id,
@@ -343,7 +363,12 @@ impl SplitProvider for StubSplitProvider {
         _dated_before: Option<&str>,
         _limit: Option<u32>,
     ) -> Result<Vec<ExternalExpenseDetail>, SplitProviderError> {
-        let expenses = self.lock().expenses.clone();
+        let state = self.lock();
+        if let Some(reason) = state.fail_searches.clone() {
+            return Err(SplitProviderError::ApiError(reason));
+        }
+        let expenses = state.expenses.clone();
+        drop(state);
 
         Ok(match friend_id {
             Some(friend) => expenses

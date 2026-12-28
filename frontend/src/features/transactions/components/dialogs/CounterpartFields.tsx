@@ -23,8 +23,6 @@ interface Props {
   onChange: (patch: Partial<CounterpartDraft>) => void;
   /** Transactions other rows of the same import already use, by row number. */
   taken?: ReadonlyMap<string, number>;
-  /** Ask for the amount when the currencies differ, instead of offering a blank. */
-  amountRequired?: boolean;
 }
 
 /** Two amounts are the same when they agree to the cent. */
@@ -43,14 +41,7 @@ function useDebounced(value: string, delay: number) {
  * The other side of a transfer: pick the account, then link a transaction that is
  * already there or create a new one. Used by the convert dialog and the import review.
  */
-export function CounterpartFields({
-  tx,
-  ownAccountId,
-  value,
-  onChange,
-  taken,
-  amountRequired = false,
-}: Props) {
+export function CounterpartFields({ tx, ownAccountId, value, onChange, taken }: Props) {
   const { fmt } = usePreferences();
   const accounts = useAccounts();
   const group = useId();
@@ -226,9 +217,7 @@ export function CounterpartFields({
           </div>
           {cross ? (
             <FormAlert kind={AlertKind.Info}>
-              {amountRequired
-                ? `The accounts use different currencies. Enter the amount on ${counterpart.name}.`
-                : `The accounts use different currencies. Enter the amount on ${counterpart.name}, or leave it blank to use the current rate.`}
+              The accounts use different currencies. Enter the amount on {counterpart.name}.
             </FormAlert>
           ) : (
             <Switch
@@ -241,7 +230,7 @@ export function CounterpartFields({
           {showAmount ? (
             <Field
               label={`Amount on ${counterpart.name}`}
-              required={amountRequired}
+              required
               hint={rate ? `1 ${ownCur} = ${rate.toFixed(4)} ${cpCur}` : undefined}
             >
               <Input

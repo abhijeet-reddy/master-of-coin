@@ -200,14 +200,27 @@ fn rule_membership_refusal_is_worded_per_path() {
 /// A refusal names people, never their ids, even when the record cannot be read.
 #[test]
 fn rule_stranger_name_never_shows_an_id() {
-    let id = Uuid::new_v4();
+    let (id, owner) = (Uuid::new_v4(), Uuid::new_v4());
     assert_eq!(
-        rules::stranger_name(Ok(person(id, Uuid::new_v4(), "Asha")), id),
+        rules::stranger_name(Ok(person(id, owner, "Asha")), id, owner).unwrap(),
         "Asha"
     );
-    let unreadable = rules::stranger_name(Err(ApiError::NotFound("gone".into())), id);
+    let unreadable =
+        rules::stranger_name(Err(ApiError::NotFound("gone".into())), id, owner).unwrap();
     assert_eq!(unreadable, "someone no longer in your people list");
     assert!(!unreadable.contains(&id.to_string()));
+}
+
+/// A refusal never names a person the caller does not own (#174).
+#[test]
+fn rule_stranger_name_refuses_another_users_person() {
+    let (id, owner, caller) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    match rules::stranger_name(Ok(person(id, owner, "Secret Bob Surname")), id, caller) {
+        Err(ApiError::Unauthorized(message)) => {
+            assert_eq!(message, "Person does not belong to user")
+        }
+        other => panic!("expected Unauthorized, got {other:?}"),
+    }
 }
 
 /// Rule: a share's stored sign follows the transaction's direction, whatever sign the
@@ -422,6 +435,57 @@ async fn both_paths_refuse_another_users_person() {
     assert_status(&updated, 401);
     assert!(updated.text().contains("Person does not belong to user"));
     assert_eq!(ctx.splits(id), before);
+}
+
+/// Another user's person under a split group: the same 401 as without one, on both
+/// paths, and the body never carries that person's name (#174).
+#[tokio::test]
+async fn both_paths_never_name_another_users_person_under_a_group() {
+    const SECRET: &str = "Secret Bob Surname";
+    let ctx = setup("foreignname").await;
+    let other = register(&ctx.server, "foreignname_other").await;
+    let _other_cleanup = UserCleanup {
+        pool: ctx.pool.clone(),
+        user_id: other.user.id,
+    };
+    let foreign = create_test_person(&ctx.server, &other.token, SECRET)
+        .await
+        .id;
+    let only_foreign = json!([{"person_id": foreign, "amount": 10.00}]);
+    // The caller's own non-member first: naming them must not let the foreign one through.
+    let mixed = json!([
+        {"person_id": ctx.people[2], "amount": 10.00},
+        {"person_id": foreign, "amount": 10.00},
+    ]);
+
+    let grouped = ctx.stored(&title_of("foreign name grouped"), true).await;
+    let ungrouped = ctx.stored(&title_of("foreign name ungrouped"), false).await;
+    let before = (ctx.splits(grouped), ctx.splits(ungrouped));
+
+    for splits in [only_foreign, mixed] {
+        let filed = json!({"split_group_id": ctx.group, "splits": splits});
+        let responses = [
+            ("create", ctx.create(filed.clone()).await),
+            (
+                "update, group left alone",
+                ctx.update(grouped, json!({"splits": splits})).await,
+            ),
+            (
+                "update, group newly assigned",
+                ctx.update(ungrouped, filed).await,
+            ),
+        ];
+        for (path, response) in responses {
+            let body = response.text();
+            assert!(!body.contains(SECRET), "{path} leaked the name: {body}");
+            assert_status(&response, 401);
+            assert!(
+                body.contains("Person does not belong to user"),
+                "{path}: {body}"
+            );
+        }
+    }
+    assert_eq!((ctx.splits(grouped), ctx.splits(ungrouped)), before);
 }
 
 /// The group belongs to the caller: 403 on create and on update.

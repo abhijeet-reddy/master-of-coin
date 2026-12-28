@@ -16,7 +16,7 @@
 //! | --- | --- | --- |
 //! | Group belongs to the caller ([`resolve_group_members`]) | `split_group_id` from the request | the group the transaction ends up with |
 //! | No person twice ([`split_shares`]) | yes | yes |
-//! | Every person belongs to the caller ([`check_split_rows`]) | yes, before the first write | yes, before the first split write |
+//! | Every person belongs to the caller ([`check_split_rows`]) | yes, before the first write | yes, before the first split write; a non-member's owner is also checked in the pre-check, before they are named (#174) |
 //! | Group members only ([`MembershipCheck`]) | every row, nothing exempt | grandfathers stored rows unless the group changes (#120); also pre-checked before the transaction |
 //! | Share sign follows the transaction's direction ([`signed_share`]) | yes | yes, against the amount after the edit |
 //! | Shares fit the amount, 2dp ([`check_split_sum`]) | yes (the DTO validator refuses first) | yes, against the effective amount and rows |
@@ -242,16 +242,28 @@ pub fn stranger_message(names: &[String], path: WritePath) -> String {
 }
 
 /// How a refusal names a person: their name, or a neutral phrase if the record cannot
-/// be read.
+/// be read. A person the caller does not own is refused outright with the ownership
+/// rule's 401, because the lookup is by id alone and would otherwise put another user's
+/// data in the message (#174).
 ///
 /// ⛔ NEVER PUT THE UUID IN THE MESSAGE. The owner cannot act on "a1b2c3d4-...", and it
 /// is the kind of detail that ends up pasted into a screenshot. The id goes to the log,
 /// where it is useful.
-pub fn stranger_name(lookup: Result<Person, ApiError>, person_id: Uuid) -> String {
-    lookup.map(|person| person.name).unwrap_or_else(|_| {
-        tracing::warn!("split names person {person_id}, whose record could not be read");
-        "someone no longer in your people list".to_string()
-    })
+pub fn stranger_name(
+    lookup: Result<Person, ApiError>,
+    person_id: Uuid,
+    user_id: Uuid,
+) -> Result<String, ApiError> {
+    match lookup {
+        Ok(person) => {
+            ensure_person_belongs(&person, user_id)?;
+            Ok(person.name)
+        }
+        Err(_) => {
+            tracing::warn!("split names person {person_id}, whose record could not be read");
+            Ok("someone no longer in your people list".to_string())
+        }
+    }
 }
 
 /// Rule: a split's stored sign follows the transaction's direction.
@@ -307,9 +319,10 @@ pub fn check_split_rows(
                     stranger_name(
                         repositories::person::find_by_id_conn(conn, person_id),
                         person_id,
+                        user_id,
                     )
                 })
-                .collect();
+                .collect::<Result<_, ApiError>>()?;
             return Err(check.refusal(&names));
         }
     }

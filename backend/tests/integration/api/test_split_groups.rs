@@ -7174,3 +7174,118 @@ async fn test_splitpro_refuses_an_expense_with_two_payers() {
         error
     );
 }
+
+// ============================================================================
+// #262: the trash names the expenses a provider still has
+// ============================================================================
+
+/// `remaining_expenses` of one transaction, as GET /transactions?is_deleted=true lists it.
+async fn remaining_expenses(fx: &GroupFixture, transaction_id: Uuid) -> Vec<serde_json::Value> {
+    let server = create_test_server_with_split_sync(fx.service.clone()).await;
+    let path = "/api/v1/transactions?is_deleted=true";
+    let response = get_authenticated(&server, path, &fixture_token(fx)).await;
+    assert_status(&response, 200);
+    let listed: Vec<serde_json::Value> = extract_json(response);
+    let row = listed
+        .iter()
+        .find(|t| t["id"] == json!(transaction_id))
+        .expect("the transaction is in the trash");
+    // Left out when empty, so a clean row looks as it always did.
+    row.get("remaining_expenses")
+        .map(|expenses| expenses.as_array().expect("a list").clone())
+        .unwrap_or_default()
+}
+
+/// The delete answered 200 while the expense stayed on the provider, and nothing in the
+/// trash said so. One entry per expense, however many people share it, and its retry is
+/// never used up: a delete that is still owed has to stay possible.
+#[tokio::test]
+async fn test_trash_names_an_expense_whose_delete_failed_until_it_is_gone() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let transaction = fx.add_group_transaction("Boat", "-262.10", "2026-12-01T12:00:00Z");
+    let clean = fx.add_group_transaction("Train", "-262.20", "2026-12-01T12:00:00Z");
+    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.sync_transaction(clean).await.unwrap();
+    let expense_id = fx.linked_expense_id(transaction).expect("linked");
+    assert!(sync_records(&fx, transaction).len() > 1, "several people");
+
+    soft_delete(&fx, clean).await.expect("deleted everywhere");
+    fx.stub.fail_deletes(Some("provider is down"));
+    soft_delete(&fx, transaction)
+        .await
+        .expect_err("the remote delete fails");
+
+    assert!(remaining_expenses(&fx, clean).await.is_empty());
+    let remaining = remaining_expenses(&fx, transaction).await;
+    assert_eq!(remaining.len(), 1, "{:?}", remaining);
+    assert_eq!(remaining[0]["external_expense_id"], json!(expense_id));
+    assert_eq!(remaining[0]["sync_status"], "failed");
+    assert_eq!(remaining[0]["provider_type"], "splitwise");
+    assert_eq!(
+        remaining[0]["external_url"],
+        format!("https://www.splitwise.com/expenses/{}", expense_id)
+    );
+    let reason = remaining[0]["last_error"].as_str().unwrap_or_default();
+    assert!(reason.contains("provider is down"), "{}", reason);
+
+    let server = create_test_server_with_split_sync(fx.service.clone()).await;
+    let token = fixture_token(&fx);
+    let retry = format!(
+        "/api/v1/splits/{}/retry-sync",
+        remaining[0]["id"].as_str().expect("a record id")
+    );
+    for attempt in 1..=6 {
+        let refused = post_authenticated(&server, &retry, &token, &json!({})).await;
+        assert_eq!(refused.status_code().as_u16(), 502, "attempt {}", attempt);
+        assert!(refused.text().contains("provider is down"));
+    }
+    assert_eq!(remaining_expenses(&fx, transaction).await.len(), 1);
+
+    fx.stub.fail_deletes(None);
+    let retried = post_authenticated(&server, &retry, &token, &json!({})).await;
+    assert_status(&retried, 200);
+    assert!(!fx.stub.expense_ids().contains(&expense_id));
+    assert!(remaining_expenses(&fx, transaction).await.is_empty());
+}
+
+/// An expense the transaction stopped sharing before it was deleted (#109) hangs on no
+/// split, so the splits can't show it.
+#[tokio::test]
+async fn test_trash_names_an_expense_released_before_the_delete() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let transaction = fx.add_group_transaction("Unsplit", "-262.30", "2026-12-01T12:00:00Z");
+    fx.service.sync_transaction(transaction).await.unwrap();
+    let expense_id = fx.linked_expense_id(transaction).expect("linked");
+    fx.stub.fail_deletes(Some("provider is down"));
+    put_splits(&fx, transaction, json!([])).await.unwrap();
+    fx.service
+        .sync_on_update(transaction)
+        .await
+        .expect_err("the release fails");
+    soft_delete(&fx, transaction).await.expect("no splits left");
+
+    let remaining = remaining_expenses(&fx, transaction).await;
+    assert_eq!(remaining.len(), 1, "{:?}", remaining);
+    assert_eq!(remaining[0]["external_expense_id"], json!(expense_id));
+    assert!(remaining[0]["transaction_split_id"].is_null());
+
+    fx.stub.fail_deletes(None);
+    let released = released_records(&fx, transaction).remove(0);
+    fx.service.retry_failed_sync(released.id).await.unwrap();
+    assert!(remaining_expenses(&fx, transaction).await.is_empty());
+}
+
+/// Only the trash carries the list: a live transaction's expense belongs on the provider.
+#[tokio::test]
+async fn test_live_transactions_list_no_remaining_expenses() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let transaction = fx.add_group_transaction("Live", "-262.40", "2026-12-01T12:00:00Z");
+    fx.service.sync_transaction(transaction).await.unwrap();
+
+    let server = create_test_server_with_split_sync(fx.service.clone()).await;
+    let path = "/api/v1/transactions";
+    let response = get_authenticated(&server, path, &fixture_token(&fx)).await;
+    let listed: Vec<serde_json::Value> = extract_json(response);
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].get("remaining_expenses").is_none());
+}

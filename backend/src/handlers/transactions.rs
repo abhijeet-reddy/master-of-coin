@@ -42,7 +42,12 @@ pub async fn list(
     let total =
         transaction_service::count_transactions(&state.db, user_id, filters.clone()).await?;
 
-    let transactions = transaction_service::list_transactions(&state.db, user_id, filters).await?;
+    let in_trash = filters.is_deleted == Some(true);
+    let mut transactions =
+        transaction_service::list_transactions(&state.db, user_id, filters).await?;
+    if in_trash {
+        super::split_sync::add_remaining_expenses(&state, &mut transactions).await?;
+    }
 
     let mut response = Json(transactions).into_response();
     if let Ok(value) = total.to_string().parse() {

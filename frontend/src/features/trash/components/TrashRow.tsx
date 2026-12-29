@@ -4,6 +4,7 @@ import { DateStyle } from '@/lib/format';
 import { usePreferences } from '@/lib/preferences';
 import { Button, Checkbox, ControlSize, IconButton, Money, SignDisplay } from '@/ui';
 import { daysLeft, isSoon, purgeLabel } from '../lib/trashModel';
+import { RemainingExpense } from './RemainingExpense';
 import styles from './Trash.module.css';
 
 interface Props {
@@ -69,6 +70,13 @@ export function TrashRow({
           onClick={onDelete}
         />
       </span>
+      {tx.remaining_expenses?.length ? (
+        <div className={styles.remainingList}>
+          {tx.remaining_expenses.map((expense) => (
+            <RemainingExpense key={expense.id} tx={tx} expense={expense} />
+          ))}
+        </div>
+      ) : null}
     </li>
   );
 }

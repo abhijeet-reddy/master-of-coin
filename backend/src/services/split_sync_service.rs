@@ -900,14 +900,6 @@ impl SplitSyncService {
         let record = SplitSyncRecordRepository::find_by_id(&self.pool, sync_record_id)?
             .ok_or_else(|| ApiError::NotFound("Sync record not found".to_string()))?;
 
-        let current_retry_count = record.retry_count;
-
-        if current_retry_count >= MAX_RETRY_COUNT {
-            return Err(ApiError::BadRequest(
-                "Maximum retry count exceeded".to_string(),
-            ));
-        }
-
         // A released record (#109) has no split: its only job is to delete the expense
         // the transaction stopped sharing, so retrying it retries that delete.
         let Some(split_id) = record.transaction_split_id else {
@@ -937,6 +929,16 @@ impl SplitSyncService {
             self.delete_trashed_expenses(transaction.id).await?;
             return SplitSyncRecordRepository::find_by_id(&self.pool, sync_record_id)?
                 .ok_or_else(|| ApiError::NotFound("Sync record not found".to_string()));
+        }
+
+        // Only pushes are limited. The deletes above can always be tried again, or the
+        // expense would be stuck on the provider (#262).
+        let current_retry_count = record.retry_count;
+
+        if current_retry_count >= MAX_RETRY_COUNT {
+            return Err(ApiError::BadRequest(
+                "Maximum retry count exceeded".to_string(),
+            ));
         }
 
         if let Some(expense_id) = record.external_expense_id.clone() {

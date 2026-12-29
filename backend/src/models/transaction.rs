@@ -437,6 +437,10 @@ pub struct TransactionResponse {
     /// Always serialised, including when null: a client needs to tell "no group" from
     /// "the server does not know about groups", and omitting the key conflates them.
     pub split_group_id: Option<Uuid>,
+    /// Trash only: expenses a split provider still has, or may have, although this
+    /// transaction was deleted. One sync record per expense, with the reason (#262).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remaining_expenses: Vec<super::split_sync_record::SplitSyncStatusResponse>,
 }
 
 impl From<Transaction> for TransactionResponse {
@@ -458,6 +462,7 @@ impl From<Transaction> for TransactionResponse {
             deleted_at: transaction.deleted_at,
             permanent_delete_at: None, // Computed in service layer
             split_group_id: transaction.split_group_id,
+            remaining_expenses: Vec::new(), // Populated by the handler for the trash
         }
     }
 }
@@ -509,6 +514,7 @@ impl From<crate::repositories::transaction::TransactionWithDebtInfo> for Transac
             deleted_at,
             permanent_delete_at: None, // Computed in service layer
             split_group_id: info.transaction.split_group_id,
+            remaining_expenses: Vec::new(), // Populated by the handler for the trash
         }
     }
 }

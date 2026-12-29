@@ -34,6 +34,7 @@
   margin: 0;
   padding: 0;
   list-style: none;
+  container-type: inline-size;
 }
 .row {
   display: grid;
@@ -91,7 +92,47 @@
   gap: 6px;
   justify-content: flex-end;
 }
+/* Expenses still on a split provider: a full-width line under the row they belong to. */
+.remainingList {
+  grid-column: 2 / -1;
+  display: grid;
+  gap: 8px;
+  /* The list minus the row's padding and checkbox: on small tablets the row's own columns
+     are wider than the list, and the reason must not be cut off with them. */
+  max-width: calc(100cqi - 64px);
+}
+.remaining {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 6px 12px;
+  align-items: center;
+  padding: 8px 8px 8px 12px;
+  border-left: 3px solid var(--warn);
+  background: var(--bg);
+}
+.reason {
+  margin: 0;
+  max-width: 80ch;
+  font: 400 var(--t-small) / 1.45 var(--sans);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.remainingActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+@media (max-width: 1100px) {
+  .remaining {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+  }
+}
 @media (max-width: 760px) {
+  .remainingList {
+    grid-column: 1 / -1;
+    max-width: none;
+  }
   .row {
     grid-template-columns: 24px minmax(0, 1fr) auto;
     grid-template-areas:

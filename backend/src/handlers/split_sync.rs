@@ -2,9 +2,12 @@ use crate::{
     AppState,
     auth::context::AuthContext,
     errors::ApiError,
-    models::split_sync_record::{
-        ResolveMismatchRequest, SplitSyncRecord, SplitSyncStatusResponse,
-        SyncExternalExpenseRequest,
+    models::{
+        TransactionResponse,
+        split_sync_record::{
+            ResolveMismatchRequest, SplitSyncRecord, SplitSyncStatusResponse,
+            SyncExternalExpenseRequest,
+        },
     },
     repositories,
     repositories::split_sync_record::SplitSyncRecordRepository,
@@ -59,6 +62,31 @@ async fn status_responses(
             })
         })
         .collect()
+}
+
+/// Fill `remaining_expenses` on trashed transactions (#262). `transactions` must already
+/// be limited to the user's own.
+pub(super) async fn add_remaining_expenses(
+    state: &AppState,
+    transactions: &mut [TransactionResponse],
+) -> Result<(), ApiError> {
+    let ids: Vec<Uuid> = transactions.iter().map(|t| t.id).collect();
+    let (owners, records): (Vec<Uuid>, Vec<SplitSyncRecord>) =
+        SplitSyncRecordRepository::find_remaining_expenses(&state.db, &ids)?
+            .into_iter()
+            .unzip();
+
+    let mut by_transaction: HashMap<Uuid, Vec<SplitSyncStatusResponse>> = HashMap::new();
+    for (owner, expense) in owners
+        .into_iter()
+        .zip(status_responses(state, records).await?)
+    {
+        by_transaction.entry(owner).or_default().push(expense);
+    }
+    for transaction in transactions {
+        transaction.remaining_expenses = by_transaction.remove(&transaction.id).unwrap_or_default();
+    }
+    Ok(())
 }
 
 /// Get sync status for a transaction split

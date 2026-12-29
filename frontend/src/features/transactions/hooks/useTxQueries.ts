@@ -13,7 +13,7 @@ import { getPeople } from '@/api/people';
 import { getSyncStatus } from '@/api/splitSync';
 import { getTransaction, getTransactions } from '@/api/transactions';
 import { getConvertCandidates } from '@/api/transfers';
-import type { CurrencyCode } from '@/api/types';
+import type { Account, CurrencyCode } from '@/api/types';
 import type { RateTable } from '@/lib/fx';
 import { usePreferences } from '@/lib/preferences';
 import { monthsAgo, type TxListParams } from '../lib/filters';
@@ -24,6 +24,22 @@ const MAX_MONTHS = 120;
 
 /** Default GET /accounts, which already leaves archived accounts out of every picker. */
 export const useAccounts = () => useQuery({ queryKey: keys.accounts.all, queryFn: getAccounts });
+
+/** Every account, archived ones included: for naming accounts already in use, not for pickers. */
+const useAccountsWithArchived = (enabled = true) =>
+  useQuery({
+    queryKey: keys.accounts.withArchived,
+    queryFn: getAccountsWithArchived,
+    enabled,
+  });
+
+/** The picker's accounts plus the ones already in use (`ids`), which may since be archived. */
+export function useAccountsInUse(ids: readonly string[]): Account[] {
+  const active = useAccounts().data ?? [];
+  const all = useAccountsWithArchived(ids.length > 0).data ?? [];
+  const listed = new Set(active.map((a) => a.id));
+  return [...active, ...all.filter((a) => ids.includes(a.id) && !listed.has(a.id))];
+}
 
 export const useCategories = () =>
   useQuery({ queryKey: keys.categories.all, queryFn: getCategories, staleTime: 5 * MINUTE });
@@ -72,10 +88,7 @@ export const useSplitSyncStatus = (splitId: string) =>
 export function useLedgerContext(): LedgerContext & { ready: boolean } {
   const { prefs } = usePreferences();
   const base = prefs.default_currency;
-  const accounts = useQuery({
-    queryKey: keys.accounts.withArchived,
-    queryFn: getAccountsWithArchived,
-  });
+  const accounts = useAccountsWithArchived();
   const categories = useCategories();
   const people = usePeople();
   const foreign = (accounts.data ?? []).some((a) => String(a.currency) !== base);

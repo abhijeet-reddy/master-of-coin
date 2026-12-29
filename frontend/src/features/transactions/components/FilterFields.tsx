@@ -14,7 +14,7 @@ import {
 } from '@/ui';
 import { useDebouncedDraft } from '../hooks/useDebouncedDraft';
 import type { TransactionFiltersApi } from '../hooks/useTransactionFilters';
-import { useAccounts, useCategories, usePeople } from '../hooks/useTxQueries';
+import { useAccountsInUse, useCategories, usePeople } from '../hooks/useTxQueries';
 import {
   activeChips,
   rangeImpliesOut,
@@ -60,7 +60,7 @@ export function SearchField({ f }: { f: TransactionFiltersApi }) {
 
 /** Every filter except search. Rendered in the rail on desktop and in a sheet on phones. */
 export function FilterFields({ f }: { f: TransactionFiltersApi }) {
-  const accounts = useAccounts();
+  const accounts = useAccountsInUse(f.filters.account);
   const categories = useCategories();
   const people = usePeople();
   const v = f.filters;
@@ -79,7 +79,7 @@ export function FilterFields({ f }: { f: TransactionFiltersApi }) {
           <Combobox
             value={v.account[0] ?? ALL}
             onChange={(id) => f.setFilters({ account: !id || id === ALL ? [] : [id] })}
-            options={[{ value: ALL, label: 'All accounts' }, ...accountOptions(accounts.data)]}
+            options={[{ value: ALL, label: 'All accounts' }, ...accountOptions(accounts)]}
             searchPlaceholder="Search accounts"
           />
         </Field>
@@ -175,11 +175,11 @@ export function FilterFields({ f }: { f: TransactionFiltersApi }) {
 /** Removable chips for every active filter, then Clear filters. */
 export function FilterChips({ f }: { f: TransactionFiltersApi }) {
   const { fmt } = usePreferences();
-  const accounts = useAccounts();
+  const accounts = useAccountsInUse(f.filters.account);
   const categories = useCategories();
   const people = usePeople();
   const chips = activeChips(f.filters, {
-    account: (id) => accounts.data?.find((a) => a.id === id)?.name,
+    account: (id) => accounts.find((a) => a.id === id)?.name,
     category: (id) => categories.data?.find((c) => c.id === id)?.name,
     person: (id) => people.data?.find((p) => p.id === id)?.name,
     date: (iso) => fmt.date(iso, DateStyle.Medium),

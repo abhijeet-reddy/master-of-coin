@@ -1,5 +1,6 @@
 import { useId } from 'react';
 import { Controller, FormProvider, useFormContext, useWatch } from 'react-hook-form';
+import type { Transaction } from '@/api/types';
 import { usePreferences } from '@/lib/preferences';
 import {
   Button,
@@ -15,7 +16,7 @@ import {
 } from '@/ui';
 import { hasParticipants, TxFormMode, type TxFormValues } from '../../forms/transactionForm';
 import { useTransactionForm, type TxFormInput } from '../../hooks/useTransactionForm';
-import { useAccounts, useCategories, usePeople } from '../../hooks/useTxQueries';
+import { useAccountsInUse, useCategories, usePeople } from '../../hooks/useTxQueries';
 import { accountOptions, categoryOptions, currencyOptions, personOptions } from '../../lib/options';
 import { AlertKind } from '../alertKind';
 import { FormAlert } from '../FormAlert';
@@ -67,7 +68,7 @@ export function TransactionFormDialog({ open, onOpenChange, source }: Props) {
     >
       <FormProvider {...form}>
         <form id={formId} className={styles.form} onSubmit={(e) => void submit(e)} noValidate>
-          <TransactionFields editing={!!editing} />
+          <TransactionFields tx={editing} />
           {form.formState.errors.root?.message ? (
             <FormAlert>{form.formState.errors.root.message}</FormAlert>
           ) : null}
@@ -77,9 +78,11 @@ export function TransactionFormDialog({ open, onOpenChange, source }: Props) {
   );
 }
 
-function TransactionFields({ editing }: { editing: boolean }) {
+/** `tx` is the transaction being edited; a new one or a copy has none. */
+function TransactionFields({ tx }: { tx?: Transaction }) {
+  const editing = !!tx;
   const { prefs } = usePreferences();
-  const accounts = useAccounts();
+  const accounts = useAccountsInUse(tx ? [tx.account_id] : []);
   const categories = useCategories();
   const people = usePeople();
   const { control, register, formState } = useFormContext<TxFormValues>();
@@ -87,7 +90,7 @@ function TransactionFields({ editing }: { editing: boolean }) {
   const errors = formState.errors;
   const other = values.payer === 'other';
   const participants = hasParticipants(values, editing);
-  const account = accounts.data?.find((a) => a.id === values.account_id);
+  const account = accounts.find((a) => a.id === values.account_id);
   const currency = other
     ? values.payer_currency
     : account
@@ -171,7 +174,7 @@ function TransactionFields({ editing }: { editing: boolean }) {
               <Combobox
                 value={field.value || null}
                 onChange={(v) => field.onChange(v ?? '')}
-                options={accountOptions(accounts.data, { excludeDebt: true })}
+                options={accountOptions(accounts, { excludeDebt: true })}
                 placeholder="Pick an account"
                 searchPlaceholder="Search accounts"
               />

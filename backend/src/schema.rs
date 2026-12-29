@@ -324,6 +324,7 @@ diesel::table! {
         released_transaction_id -> Nullable<Uuid>,
         #[max_length = 255]
         external_group_id -> Nullable<Varchar>,
+        create_unconfirmed -> Bool,
     }
 }
 

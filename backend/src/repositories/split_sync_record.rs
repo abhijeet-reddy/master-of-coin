@@ -435,6 +435,28 @@ impl SplitSyncRecordRepository {
         )
     }
 
+    /// Record whether a create for these splits may have reached the provider without
+    /// its expense id coming back (#240).
+    pub fn set_create_unconfirmed(
+        pool: &DbPool,
+        split_ids: &[Uuid],
+        split_provider_id: Uuid,
+        unconfirmed: bool,
+    ) -> ApiResult<usize> {
+        let mut conn = pool.get().map_err(|e| {
+            tracing::error!("Failed to get DB connection: {}", e);
+            ApiError::Internal
+        })?;
+
+        Ok(diesel::update(
+            split_sync_records::table
+                .filter(split_sync_records::transaction_split_id.eq_any(split_ids))
+                .filter(split_sync_records::split_provider_id.eq(split_provider_id)),
+        )
+        .set(split_sync_records::create_unconfirmed.eq(unconfirmed))
+        .execute(&mut conn)?)
+    }
+
     /// Connection-scoped [`Self::set_external_group_for_ids`] for one record.
     pub fn set_external_group_conn(
         conn: &mut diesel::PgConnection,

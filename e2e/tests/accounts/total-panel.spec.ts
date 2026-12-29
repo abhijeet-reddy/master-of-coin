@@ -5,6 +5,7 @@ import {
 } from "../../helpers/assertions";
 import {
   createAccount,
+  openAccounts,
   removeAccount,
   uniqueName,
 } from "../../helpers/accounts";

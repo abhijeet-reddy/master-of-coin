@@ -328,7 +328,7 @@ export function SplitFields({ currency }: { currency: string }) {
       {unlinked.length > 0 ? (
         <FormAlert kind={AlertKind.Warn}>{unlinkedWarning(unlinked)}</FormAlert>
       ) : null}
-      <div className={styles.sectionHead}>
+      <div className={`${styles.sectionHead} ${styles.splitActions}`}>
         <Button
           size={ControlSize.Sm}
           icon={<Plus />}

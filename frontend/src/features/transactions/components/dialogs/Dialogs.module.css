@@ -2,6 +2,8 @@
 
 .form {
   display: grid;
+  /* A wide child must not widen the form past the dialog's gutter (#217). */
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
 }
 .two {
@@ -69,6 +71,10 @@
   justify-content: space-between;
   align-items: center;
   gap: 10px;
+}
+/* At 320px the two buttons don't fit on one line, so the second drops below (#217). */
+.splitActions {
+  flex-wrap: wrap;
 }
 .kicker {
   margin: 0;

@@ -12,6 +12,7 @@ import {
   editSelected,
   importSummary,
   MatchAction,
+  skippedCount,
   toggleAllRows,
   transferCounts,
   type RowChoice,
@@ -208,11 +209,13 @@ export function useImport(defaultAccountId = '', preload?: ImportPreload) {
         void qc.invalidateQueries({ queryKey: keys.jobs.all });
       }
       const refused = data.link_errors?.length ?? 0;
+      const skipped = skippedCount(data);
+      const skippedPart = skipped ? `, ${skipped} skipped` : '';
       toast.success('Import complete', {
         description:
           data.linked || refused
-            ? `${data.created} imported, ${data.linked} linked, ${data.failed + refused} failed.`
-            : `${data.created} imported, ${data.failed} failed.`,
+            ? `${data.created} imported, ${data.linked} linked${skippedPart}, ${data.failed + refused} failed.`
+            : `${data.created} imported${skippedPart}, ${data.failed} failed.`,
       });
     },
   });

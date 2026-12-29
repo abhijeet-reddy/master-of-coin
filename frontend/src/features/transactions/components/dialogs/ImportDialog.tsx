@@ -31,6 +31,7 @@ import {
   linkedRows,
   MatchAction,
   rowProblem,
+  skippedCount,
   submittedRowName,
 } from '../../lib/importModel';
 import { accountOptions, categoryOptions, spendingAccounts } from '../../lib/options';
@@ -475,17 +476,19 @@ function DoneStep({ imp }: { imp: ImportApi }) {
   const r = imp.state.result;
   if (!r) return null;
   const refused = r.link_errors ?? [];
+  const skipped = skippedCount(r);
   const title = (externalId: string) => {
     const i = imp.state.metadata?.external_transaction_ids.indexOf(externalId) ?? -1;
     return imp.rows[i]?.title ?? 'A bank row';
   };
   return (
     <div className={styles.form}>
-      <FormAlert kind={r.failed || refused.length ? AlertKind.Warn : AlertKind.Info}>
+      <FormAlert kind={r.failed || refused.length || skipped ? AlertKind.Warn : AlertKind.Info}>
         {r.created} {r.created === 1 ? 'transaction' : 'transactions'} imported
         {r.transfers ? `, ${r.transfers} as ${r.transfers === 1 ? 'a transfer' : 'transfers'}` : ''}
         {r.linked ? `, ${r.linked} linked to transactions you already had` : ''}
         {refused.length ? `, ${refused.length} not linked` : ''}
+        {skipped ? `, ${skipped} skipped` : ''}
         {r.failed ? `, ${r.failed} failed.` : '.'}
       </FormAlert>
       {refused.length ? (

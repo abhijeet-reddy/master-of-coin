@@ -7,6 +7,7 @@
 import type {
   BankSyncMetadata,
   BulkCreateRequest,
+  BulkCreateResponse,
   ImportSummary,
   ParsedTransaction,
 } from '@/api/types';
@@ -171,6 +172,13 @@ export function submittedRowName(
   const row = submittedRows(rows, selected)[index];
   return row ? `Row ${rows.indexOf(row) + 1}, ${row.title.trim()}` : 'A row';
 }
+
+/**
+ * Rows the server left out because they were already imported. It lists them in `errors` and
+ * never counts them in `failed` (#215).
+ */
+export const skippedCount = (result: BulkCreateResponse['data']): number =>
+  result.errors?.length ?? 0;
 
 /**
  * The bulk-create request for the selected rows, in their original order.

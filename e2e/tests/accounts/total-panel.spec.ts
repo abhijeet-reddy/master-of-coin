@@ -61,3 +61,51 @@ test("the totals show the full amount at every width (#203)", async ({
     for (const acc of made) await removeAccount(page, acc.id);
   }
 });
+
+/**
+ * The large figure itself (#222). Its size followed the window, not its panel,
+ * so at laptop widths the panel cut off the cents. The other pages with a
+ * figure this large share the rule.
+ */
+for (const { path, caption } of [
+  { path: "/accounts", caption: /^All accounts, converted to/ },
+  { path: "/", caption: /^Total net worth$/ },
+  { path: "/reports?tab=net-worth", caption: /^Net worth at/ },
+]) {
+  test(`the large figure on ${path} is whole at every width (#222)`, async ({
+    authenticatedPage: page,
+  }) => {
+    const errors = collectConsoleErrors(page);
+    const acc = await createAccount(page, uniqueName("E2E Large"), {
+      balance: 123456789.01,
+    });
+
+    try {
+      await page.goto(path);
+      const block = page.getByText(caption).locator("xpath=..");
+
+      for (const width of [320, 360, 761, 1181, 1280, 1440, 1920]) {
+        await page.setViewportSize({ width, height: 800 });
+        // Polled: the figure counts up when the page opens.
+        await expect(async () => {
+          const { digits, lost } = await block.evaluate((el) => {
+            const figure = el.querySelector("data")!;
+            const text = document.createRange();
+            text.selectNodeContents(figure);
+            return {
+              digits: figure.textContent!.replace(/\D/g, "").length,
+              lost:
+                text.getBoundingClientRect().right -
+                el.getBoundingClientRect().right,
+            };
+          });
+          expect(digits).toBeGreaterThanOrEqual(11);
+          expect(lost, `cut at ${width}px`).toBeLessThanOrEqual(0.5);
+        }).toPass({ timeout: 5000 });
+      }
+      expectNoConsoleErrors(errors);
+    } finally {
+      await removeAccount(page, acc.id);
+    }
+  });
+}

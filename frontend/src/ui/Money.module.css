@@ -34,7 +34,16 @@
   font: 600 clamp(24px, 2.2vw, 34px) / 1 var(--mono);
   letter-spacing: -0.04em;
 }
+/*
+ * The panel can be much narrower than the window, so a hero figure also shrinks until all of it
+ * fits its container. One character is 0.6em wide less the 0.055em tracking; 0.56 leaves slack.
+ */
+.hero {
+  display: flex;
+  width: 100%;
+  container-type: inline-size;
+}
 .hero .value {
-  font: 600 clamp(40px, 5.6vw, 92px) / 1 var(--mono);
+  font: 600 min(clamp(40px, 5.6vw, 92px), 100cqi / (var(--chars) * 0.56)) / 1 var(--mono);
   letter-spacing: -0.055em;
 }

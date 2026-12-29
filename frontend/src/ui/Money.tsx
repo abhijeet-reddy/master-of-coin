@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react';
 import { usePreferences } from '@/lib/preferences';
 import { Sign, SignDisplay, signOf, toNumber, type Decimalish } from '@/lib/format';
 import { cx } from './cx';
@@ -46,6 +47,12 @@ export function Money({
   const text = fmt.money(amount, code, { sign });
   // Headline figures count up; inline amounts in lists and tables stay still.
   const rolling = useCountUp(toNumber(amount), size !== MoneySize.Inline);
+  const shown = rolling === null ? text : fmt.money(rolling, code, { sign });
+  // Sized for the final text, so a hero figure keeps one size while it counts up to it.
+  const fit =
+    size === MoneySize.Hero
+      ? ({ '--chars': Math.max(text.length, shown.length) } as CSSProperties)
+      : undefined;
   const showEq = converted && converted.currency !== code;
   const classes = cx(styles.money, size !== MoneySize.Inline && styles[size], className);
   const body = (
@@ -53,8 +60,9 @@ export function Money({
       <data
         className={cx(styles.value, toneClass(signOf(amount), sign))}
         value={String(amount ?? '')}
+        style={fit}
       >
-        {rolling === null ? text : fmt.money(rolling, code, { sign })}
+        {shown}
       </data>
       {showEq ? (
         <span className={styles.eq}>

@@ -2,7 +2,7 @@ import { TrendingDown, TrendingUp } from 'lucide-react';
 import { AreaChart } from '@/charts';
 import { DateStyle, SignDisplay } from '@/lib/format';
 import { usePreferences } from '@/lib/preferences';
-import { EmptyState, Money, MoneySize, Panel, Skeleton, Stat, StatGroup } from '@/ui';
+import { EmptyState, Money, MoneySize, Panel, Skeleton, Stat, StatGroup, TotalFigure } from '@/ui';
 import { useNetWorthHistory, useNetWorthTotal } from '../hooks/useDashboardQueries';
 import { balanceSheet, netWorthDelta, type NetWorthDelta } from '../lib/dashboardModel';
 import type { NetWorthPoint } from '@/api/types/analytics';
@@ -64,14 +64,11 @@ function HistoryBody({ points, currency }: { points: NetWorthPoint[]; currency: 
       <div className={styles.pad}>
         {delta ? <DeltaLine delta={delta} currency={currency} /> : null}
       </div>
-      <StatGroup label="Assets and liabilities">
-        <Stat
-          label="Assets"
-          value={<Money amount={sheet.assets} currency={currency} size={MoneySize.Medium} />}
-        />
+      <StatGroup label="Assets and liabilities" fit>
+        <Stat label="Assets" value={<TotalFigure amount={sheet.assets} currency={currency} />} />
         <Stat
           label="Liabilities"
-          value={<Money amount={sheet.liabilities} currency={currency} size={MoneySize.Medium} />}
+          value={<TotalFigure amount={sheet.liabilities} currency={currency} />}
         />
       </StatGroup>
       <div className={styles.chart}>

@@ -219,6 +219,24 @@ impl SplitProProvider {
         }
     }
 
+    /// Refuse an expense that several people paid for (#252).
+    ///
+    /// SplitPro stores a single `paidBy`, so sending one payer would quietly credit that
+    /// person with the whole bill.
+    fn refuse_several_payers(users: &[super::ExpenseUser]) -> Result<(), SplitProviderError> {
+        let payers = users
+            .iter()
+            .filter(|user| user.paid_share.parse::<f64>().is_ok_and(|paid| paid > 0.0))
+            .count();
+        if payers > 1 {
+            return Err(SplitProviderError::NotSupported(format!(
+                "SplitPro allows one payer per expense, but {} people paid for this one",
+                payers
+            )));
+        }
+        Ok(())
+    }
+
     /// Determine the payer from the expense users list.
     /// The payer is the user with a non-zero paid_share.
     fn determine_payer(users: &[super::ExpenseUser], default_user_id: i64) -> i64 {
@@ -448,6 +466,8 @@ impl SplitProvider for SplitProProvider {
         credentials: &Value,
         request: CreateExternalExpense,
     ) -> Result<ExternalExpenseResult, SplitProviderError> {
+        Self::refuse_several_payers(&request.users)?;
+
         let base_url = Self::get_base_url(credentials)?;
         let session_token = Self::get_session_token(credentials)?;
         let splitpro_user_id = Self::get_splitpro_user_id(credentials)?;
@@ -534,6 +554,10 @@ impl SplitProvider for SplitProProvider {
         external_expense_id: &str,
         request: UpdateExternalExpense,
     ) -> Result<ExternalExpenseResult, SplitProviderError> {
+        if let Some(users) = &request.users {
+            Self::refuse_several_payers(users)?;
+        }
+
         let base_url = Self::get_base_url(credentials)?;
         let session_token = Self::get_session_token(credentials)?;
         let splitpro_user_id = Self::get_splitpro_user_id(credentials)?;

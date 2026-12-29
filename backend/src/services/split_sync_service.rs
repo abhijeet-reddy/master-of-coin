@@ -10,7 +10,9 @@ use uuid::Uuid;
 use crate::DbPool;
 use crate::errors::{ApiError, ApiResult};
 use crate::models::account::Account;
-use crate::models::debt_transaction_metadata::NewDebtTransactionMetadata;
+use crate::models::debt_transaction_metadata::{
+    ExpenseParticipantInput, NewDebtTransactionMetadata,
+};
 use crate::models::person::NewPerson;
 use crate::models::person_split_config::{NewPersonSplitConfig, PersonSplitConfig};
 use crate::models::split_provider::SplitProvider as SplitProviderModel;
@@ -1600,26 +1602,10 @@ impl SplitSyncService {
             if let Some(meta) = debt_meta {
                 if let Some(ref participants_json) = meta.expense_participants {
                     // Use full expense details from metadata
-                    let participants: Vec<
-                        crate::models::debt_transaction_metadata::ExpenseParticipantInput,
-                    > = serde_json::from_value(participants_json.clone()).unwrap_or_default();
+                    let participants: Vec<ExpenseParticipantInput> =
+                        serde_json::from_value(participants_json.clone()).unwrap_or_default();
                     let cost = format!("{:.2}", meta.total_cost);
-                    // Fix payer's paid_share to match total_cost (Splitwise requires sum(paid) == cost)
-                    let users: Vec<ExpenseUser> = participants
-                        .iter()
-                        .map(|p| {
-                            let is_payer = p.paid_share.parse::<f64>().unwrap_or(0.0) > 0.0;
-                            ExpenseUser {
-                                external_user_id: p.external_user_id.clone().unwrap_or_default(),
-                                paid_share: if is_payer {
-                                    cost.clone()
-                                } else {
-                                    "0.00".to_string()
-                                },
-                                owed_share: p.owed_share.clone(),
-                            }
-                        })
-                        .collect();
+                    let users = expense_users_from_participants(&participants, &cost);
                     Ok((users, cost))
                 } else {
                     // No participants — fall back to simple debt expense users
@@ -1732,26 +1718,10 @@ impl SplitSyncService {
 
             if let Some(meta) = debt_meta {
                 if let Some(ref participants_json) = meta.expense_participants {
-                    let participants: Vec<
-                        crate::models::debt_transaction_metadata::ExpenseParticipantInput,
-                    > = serde_json::from_value(participants_json.clone()).unwrap_or_default();
+                    let participants: Vec<ExpenseParticipantInput> =
+                        serde_json::from_value(participants_json.clone()).unwrap_or_default();
                     let cost = format!("{:.2}", meta.total_cost);
-                    // Fix payer's paid_share to match total_cost (Splitwise requires sum(paid) == cost)
-                    let users: Vec<ExpenseUser> = participants
-                        .iter()
-                        .map(|p| {
-                            let is_payer = p.paid_share.parse::<f64>().unwrap_or(0.0) > 0.0;
-                            ExpenseUser {
-                                external_user_id: p.external_user_id.clone().unwrap_or_default(),
-                                paid_share: if is_payer {
-                                    cost.clone()
-                                } else {
-                                    "0.00".to_string()
-                                },
-                                owed_share: p.owed_share.clone(),
-                            }
-                        })
-                        .collect();
+                    let users = expense_users_from_participants(&participants, &cost);
                     (users, cost)
                 } else {
                     let users =
@@ -4474,6 +4444,35 @@ fn expense_search_error(provider_id: Uuid, error: &SplitProviderError) -> ApiErr
         "Could not check for an existing expense, so none was created: {}",
         error
     ))
+}
+
+/// The provider's user list for a "paid by others" expense, from its stored participants.
+///
+/// Splitwise needs the paid shares to add up to the cost. A single payer paid the whole
+/// bill, so they get the full cost even when the stored share is stale. With several
+/// payers each stored share is sent as it is (#252).
+fn expense_users_from_participants(
+    participants: &[ExpenseParticipantInput],
+    cost: &str,
+) -> Vec<ExpenseUser> {
+    let is_payer =
+        |p: &ExpenseParticipantInput| p.paid_share.trim().parse::<f64>().unwrap_or(0.0) > 0.0;
+    let single_payer = participants.iter().filter(|p| is_payer(p)).count() == 1;
+
+    participants
+        .iter()
+        .map(|p| ExpenseUser {
+            external_user_id: p.external_user_id.clone().unwrap_or_default(),
+            paid_share: if !is_payer(p) {
+                "0.00".to_string()
+            } else if single_payer {
+                cost.to_string()
+            } else {
+                p.paid_share.trim().to_string()
+            },
+            owed_share: p.owed_share.clone(),
+        })
+        .collect()
 }
 
 /// Extract the external user ID from provider credentials.

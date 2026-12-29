@@ -90,8 +90,9 @@ impl LiveExchangeRateProvider {
             base_currency.as_str()
         );
 
+        // The URL holds the API key, so errors are logged without it.
         let response = self.client.get(&url).send().await.map_err(|e| {
-            tracing::error!("Failed to fetch exchange rates: {}", e);
+            tracing::error!("Failed to fetch exchange rates: {}", e.without_url());
             ApiError::Internal
         })?;
 
@@ -104,7 +105,10 @@ impl LiveExchangeRateProvider {
         }
 
         let data: ExchangeRateApiResponse = response.json().await.map_err(|e| {
-            tracing::error!("Failed to parse exchange rate response: {}", e);
+            tracing::error!(
+                "Failed to parse exchange rate response: {}",
+                e.without_url()
+            );
             ApiError::Internal
         })?;
 

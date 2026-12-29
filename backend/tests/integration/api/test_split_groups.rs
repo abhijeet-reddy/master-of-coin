@@ -21,6 +21,9 @@ use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use master_of_coin_backend::DbPool;
 use master_of_coin_backend::models::bulk_sync::{SyncAction, SyncItem};
+use master_of_coin_backend::models::debt_transaction_metadata::{
+    CreateDebtTransactionRequest, ExpenseParticipantInput, UpdateExpenseDetailsRequest,
+};
 use master_of_coin_backend::models::split_group::{NewSplitGroup, NewSplitGroupMember};
 use master_of_coin_backend::models::split_group_config::NewSplitGroupConfig;
 use master_of_coin_backend::models::split_sync_record::SplitSyncRecord;
@@ -30,6 +33,7 @@ use master_of_coin_backend::schema::{
     split_group_configs, split_group_members, split_groups, transaction_splits, transactions,
 };
 use master_of_coin_backend::services::bulk_sync_service::execute_bulk_sync;
+use master_of_coin_backend::services::debt_transaction_service;
 use master_of_coin_backend::services::split_provider::{
     ExternalExpenseDetail, ExternalGroup, ExternalGroupMember, SplitProvider as SplitProviderImpl,
     StubSplitProvider,
@@ -6962,4 +6966,211 @@ async fn test_group_member_list_is_capped() {
     .await;
     assert_status(&response, 422);
     assert!(response.text().contains("at most"));
+}
+
+// ============================================================================
+// #252: the paid shares pushed for a "paid by others" expense
+// ============================================================================
+
+/// The owner first, then the fixture's members, one per `(paid, owed)` pair.
+fn expense_participants(
+    fx: &GroupFixture,
+    shares: &[(&str, &str)],
+) -> Vec<ExpenseParticipantInput> {
+    std::iter::once(&fx.payer_external_id)
+        .chain(&fx.member_external_ids)
+        .zip(shares)
+        .map(|(external_user_id, (paid, owed))| ExpenseParticipantInput {
+            name: external_user_id.clone(),
+            external_user_id: Some(external_user_id.clone()),
+            paid_share: paid.to_string(),
+            owed_share: owed.to_string(),
+        })
+        .collect()
+}
+
+/// Saves a 90.00 expense paid by others and pushes it. Returns the transaction id.
+async fn push_paid_by_others(fx: &GroupFixture, shares: &[(&str, &str)]) -> Uuid {
+    let created = debt_transaction_service::create_debt_transaction(
+        &fx.pool,
+        fx.user_id,
+        CreateDebtTransactionRequest {
+            payer_person_id: fx.person_ids[0],
+            currency: Some(CurrencyCode::Eur),
+            category_id: None,
+            title: "Dinner paid by others".to_string(),
+            amount: -30.0,
+            date: Utc::now(),
+            notes: None,
+            total_cost: Some(90.0),
+            expense_participants: Some(expense_participants(fx, shares)),
+        },
+    )
+    .await
+    .expect("the expense must save");
+    fx.service.sync_transaction(created.id).await.unwrap();
+    created.id
+}
+
+/// Saves new expense details and pushes them, the way an edit does.
+async fn edit_paid_by_others(
+    fx: &GroupFixture,
+    transaction_id: Uuid,
+    total_cost: f64,
+    shares: &[(&str, &str)],
+) {
+    debt_transaction_service::update_expense_details(
+        &fx.pool,
+        fx.user_id,
+        transaction_id,
+        UpdateExpenseDetailsRequest {
+            total_cost,
+            expense_participants: expense_participants(fx, shares),
+        },
+    )
+    .await
+    .expect("the edit must save");
+    fx.service.sync_on_update(transaction_id).await.unwrap();
+}
+
+/// The cost and `(paid, owed)` pairs of the only expense on the stub.
+fn pushed_expense(fx: &GroupFixture) -> (String, Vec<(String, String)>) {
+    let mut expenses = fx.stub.expenses();
+    assert_eq!(expenses.len(), 1, "exactly one expense must exist");
+    let expense = expenses.remove(0);
+    let shares = expense
+        .users
+        .into_iter()
+        .map(|user| (user.paid_share, user.owed_share))
+        .collect();
+    (expense.cost, shares)
+}
+
+fn pairs(shares: &[(&str, &str)]) -> Vec<(String, String)> {
+    shares
+        .iter()
+        .map(|(paid, owed)| (paid.to_string(), owed.to_string()))
+        .collect()
+}
+
+#[tokio::test]
+async fn test_create_push_with_two_payers_sends_both_stored_shares() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let shares = [("0.00", "30.00"), ("10.00", "25.00"), ("80.00", "35.00")];
+
+    push_paid_by_others(&fx, &shares).await;
+
+    assert_eq!(pushed_expense(&fx), ("90.00".to_string(), pairs(&shares)));
+    assert!(fx.stub.updated_expense_ids().is_empty());
+}
+
+#[tokio::test]
+async fn test_update_push_with_two_payers_sends_both_stored_shares() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let id = push_paid_by_others(
+        &fx,
+        &[("0.00", "30.00"), ("90.00", "25.00"), ("0.00", "35.00")],
+    )
+    .await;
+
+    let shares = [("0.00", "40.50"), ("20.50", "25.00"), ("80.00", "35.00")];
+    edit_paid_by_others(&fx, id, 100.5, &shares).await;
+
+    assert_eq!(fx.stub.updated_expense_ids().len(), 1);
+    assert_eq!(pushed_expense(&fx), ("100.50".to_string(), pairs(&shares)));
+}
+
+/// The stored share is stale on purpose: one payer paid the whole bill, whatever it says.
+#[tokio::test]
+async fn test_create_and_update_push_with_one_payer_send_the_full_cost() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let id = push_paid_by_others(&fx, &[("0.00", "30.00"), ("70.00", "60.00")]).await;
+    assert_eq!(
+        pushed_expense(&fx),
+        (
+            "90.00".to_string(),
+            pairs(&[("0.00", "30.00"), ("90.00", "60.00")])
+        )
+    );
+
+    edit_paid_by_others(&fx, id, 100.5, &[("0.00", "40.50"), ("90.00", "60.00")]).await;
+    assert_eq!(fx.stub.updated_expense_ids().len(), 1);
+    assert_eq!(
+        pushed_expense(&fx),
+        (
+            "100.50".to_string(),
+            pairs(&[("0.00", "40.50"), ("100.50", "60.00")])
+        )
+    );
+}
+
+/// SplitPro stores one payer per expense, so two are refused before anything is sent.
+/// Port 9 has no listener: a push that gets past the check fails with a network error.
+#[tokio::test]
+async fn test_splitpro_refuses_an_expense_with_two_payers() {
+    use master_of_coin_backend::services::split_provider::{
+        CreateExternalExpense, ExpenseUser, SplitProProvider, UpdateExternalExpense,
+    };
+
+    let provider = SplitProProvider::new(reqwest::Client::new());
+    let credentials = json!({
+        "base_url": "http://127.0.0.1:9",
+        "session_token": "stub-token",
+        "splitpro_user_id": 1,
+    });
+    let users = |shares: &[(&str, &str)]| -> Vec<ExpenseUser> {
+        shares
+            .iter()
+            .enumerate()
+            .map(|(i, (paid, owed))| ExpenseUser {
+                external_user_id: (i + 1).to_string(),
+                paid_share: paid.to_string(),
+                owed_share: owed.to_string(),
+            })
+            .collect()
+    };
+    let create = |users: Vec<ExpenseUser>| CreateExternalExpense {
+        description: "Dinner".to_string(),
+        cost: "90.00".to_string(),
+        currency_code: "EUR".to_string(),
+        date: Utc::now(),
+        group_id: None,
+        users,
+        notes: None,
+    };
+    let two = users(&[("0.00", "30.00"), ("10.00", "25.00"), ("80.00", "35.00")]);
+    let refusal = "Not supported by this provider: SplitPro allows one payer per expense, \
+                   but 2 people paid for this one";
+
+    let error = provider
+        .create_expense(&credentials, create(two.clone()))
+        .await
+        .expect_err("two payers must be refused on create");
+    assert_eq!(error.to_string(), refusal);
+
+    let update = UpdateExternalExpense {
+        description: None,
+        cost: Some("90.00".to_string()),
+        date: None,
+        group_id: None,
+        remove_from_group: false,
+        users: Some(two),
+        notes: None,
+    };
+    let error = provider
+        .update_expense(&credentials, "expense-1", update)
+        .await
+        .expect_err("two payers must be refused on update");
+    assert_eq!(error.to_string(), refusal);
+
+    let one = users(&[("0.00", "30.00"), ("90.00", "60.00")]);
+    let error = provider
+        .create_expense(&credentials, create(one))
+        .await
+        .expect_err("nothing listens on port 9");
+    assert!(
+        error.to_string().starts_with("Network error"),
+        "one payer must get past the check: {}",
+        error
+    );
 }

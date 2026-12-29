@@ -180,9 +180,13 @@ export function payerShare(total: number, members: number): string {
   return ((cents - taken) / 100).toFixed(2);
 }
 
-/** Difference between the two legs of a transfer; null when they match to the cent. */
+/**
+ * What a transfer lost on the way: sent minus arrived, so the answer is the same from either leg.
+ * Negative when more arrived than was sent; null when the legs match to the cent.
+ */
 export function transferDelta(own: string, linked: string): number | null {
-  const d = round2(Math.abs(toNumber(own)) - Math.abs(toNumber(linked)));
+  const [sent, arrived] = toNumber(own) < 0 ? [own, linked] : [linked, own];
+  const d = round2(Math.abs(toNumber(sent)) - Math.abs(toNumber(arrived)));
   return Math.abs(d) >= 0.005 ? d : null;
 }
 

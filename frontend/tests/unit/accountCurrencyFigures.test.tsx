@@ -153,6 +153,17 @@ describe('transfer detail, other leg', () => {
     expect(await legText()).toBe('+€95.00Less arrived');
   });
 
+  it.each([
+    ['less, sending side', '-100.00', '95.00', '+€95.00Less arrived'],
+    ['less, receiving side', '95.00', '-100.00', '-€100.00Less arrived'],
+    ['more, sending side', '-100.00', '105.00', '+€105.00More arrived'],
+    ['more, receiving side', '105.00', '-100.00', '-€100.00More arrived'],
+  ])('says what arrived whichever leg is open (#224): %s', async (_, own, linked, want) => {
+    serve();
+    detail(transfer('eur', own, 'eur2', linked));
+    expect(await legText()).toBe(want);
+  });
+
   it('stays out of the way when the legs match', async () => {
     serve();
     detail(transfer('eur', '-100.00', 'eur2', '100.00'));

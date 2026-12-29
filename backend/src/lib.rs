@@ -64,7 +64,7 @@ use std::sync::Arc;
 
 use services::bank_provider::{BankProviders, all_bank_providers};
 use services::exchange_rate_service::{ExchangeRateProvider, LiveExchangeRateProvider};
-use services::http_clients::ProviderClients;
+use services::http_clients::{ProviderClients, build_client};
 use services::split_provider::all_providers;
 use services::split_sync_service::SplitSyncService;
 
@@ -93,7 +93,8 @@ impl AppState {
     pub fn new(db: DbPool, config: Config) -> Self {
         // Create the live exchange rate provider as a shared singleton
         let exchange_rate_provider: Arc<dyn ExchangeRateProvider> = Arc::new(
-            LiveExchangeRateProvider::new().expect("Failed to create exchange rate provider"),
+            LiveExchangeRateProvider::new(build_client())
+                .expect("Failed to create exchange rate provider"),
         );
 
         Self::with_exchange_provider(db, config, exchange_rate_provider)

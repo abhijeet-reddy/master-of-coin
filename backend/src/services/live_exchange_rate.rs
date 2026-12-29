@@ -6,6 +6,7 @@
 
 use async_trait::async_trait;
 use bigdecimal::BigDecimal;
+use reqwest::Client;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::env;
@@ -46,28 +47,36 @@ struct CachedRates {
 /// - The external API returns an error
 /// - Rate parsing fails
 pub struct LiveExchangeRateProvider {
+    client: Client,
     cache: Arc<RwLock<HashMap<CurrencyCode, CachedRates>>>,
     api_key: String,
     cache_duration: std::time::Duration,
 }
 
 impl LiveExchangeRateProvider {
-    /// Create a new live exchange rate provider.
+    /// Create a new live exchange rate provider that sends its requests through `client`,
+    /// with the API key from the environment.
     ///
     /// # Errors
     ///
     /// Returns `ApiError::Internal` if `EXCHANGE_RATE_API_KEY` environment variable is not set.
-    pub fn new() -> Result<Self, ApiError> {
+    pub fn new(client: Client) -> Result<Self, ApiError> {
         let api_key = env::var("EXCHANGE_RATE_API_KEY").map_err(|_| {
             tracing::error!("EXCHANGE_RATE_API_KEY environment variable not set");
             ApiError::Internal
         })?;
 
-        Ok(Self {
+        Ok(Self::with_api_key(client, api_key))
+    }
+
+    /// Create a new live exchange rate provider with the given API key.
+    pub fn with_api_key(client: Client, api_key: String) -> Self {
+        Self {
+            client,
             cache: Arc::new(RwLock::new(HashMap::new())),
             api_key,
             cache_duration: std::time::Duration::from_secs(86400), // 24 hours
-        })
+        }
     }
 
     /// Fetch exchange rates from the external API.
@@ -81,7 +90,7 @@ impl LiveExchangeRateProvider {
             base_currency.as_str()
         );
 
-        let response = reqwest::get(&url).await.map_err(|e| {
+        let response = self.client.get(&url).send().await.map_err(|e| {
             tracing::error!("Failed to fetch exchange rates: {}", e);
             ApiError::Internal
         })?;

@@ -170,7 +170,8 @@
   gap: 6px;
   min-height: var(--ctl-h);
   font: 500 var(--t-data) / 1.2 var(--mono);
-  overflow: hidden;
+  /* A name too long for the line wraps, even inside one long word. */
+  overflow-wrap: anywhere;
 }
 .totals {
   display: grid;
@@ -685,6 +686,22 @@
   }
   .match .candidate {
     min-height: 44px;
+  }
+}
+
+/* Phones: beside two amounts, a name with its You and Paid badges doesn't fit (#218).
+   The name takes the full line, with the two amounts under it. */
+@media (max-width: 440px) {
+  .partRow {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .partName {
+    grid-column: 1 / -1;
+    min-height: 0;
+  }
+  .partRow + .partRow {
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
   }
 }
 

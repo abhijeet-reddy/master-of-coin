@@ -1,0 +1,9 @@
+.total {
+  display: inline-grid;
+}
+.total::after {
+  content: attr(data-final);
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+}

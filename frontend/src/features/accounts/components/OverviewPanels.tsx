@@ -13,20 +13,11 @@ import {
   Td,
   Th,
   Tone,
+  TotalFigure,
   Tr,
 } from '@/ui';
 import { exposure, type AccountsOverview } from '../lib/accountsModel';
 import styles from './Accounts.module.css';
-
-/** A total that holds the room of its final text, so its cell keeps still while it counts up. */
-function TotalFigure({ amount, currency }: { amount: number; currency: string }) {
-  const { fmt } = usePreferences();
-  return (
-    <span className={styles.total} data-final={fmt.money(amount, currency)}>
-      <Money amount={amount} currency={currency} size={MoneySize.Medium} />
-    </span>
-  );
-}
 
 /** Net of every account in the base currency, then assets, liabilities and the count. */
 export function TotalPanel({ o, base }: { o: AccountsOverview; base: string }) {

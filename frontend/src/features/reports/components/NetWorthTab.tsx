@@ -14,6 +14,7 @@ import {
   Table,
   Td,
   Th,
+  TotalFigure,
   Tr,
 } from '@/ui';
 import type { NetWorthPoint } from '@/api/types/analytics';
@@ -72,17 +73,14 @@ function Body({ points, weekly }: { points: NetWorthPoint[]; weekly: boolean }) 
           <Money amount={r.end} size={MoneySize.Hero} />
         </div>
       </div>
-      <StatGroup label="Change over the period">
+      <StatGroup label="Change over the period" fit>
         <Stat
           label="Change"
-          value={<Money amount={r.change} sign={signFor(r.change)} size={MoneySize.Medium} />}
+          value={<TotalFigure amount={r.change} sign={signFor(r.change)} />}
           foot={r.percent == null ? undefined : fmt.percent(r.percent, 1)}
         />
-        <Stat label="Assets" value={<Money amount={r.sheet.assets} size={MoneySize.Medium} />} />
-        <Stat
-          label="Liabilities"
-          value={<Money amount={r.sheet.liabilities} size={MoneySize.Medium} />}
-        />
+        <Stat label="Assets" value={<TotalFigure amount={r.sheet.assets} />} />
+        <Stat label="Liabilities" value={<TotalFigure amount={r.sheet.liabilities} />} />
       </StatGroup>
       <div className={styles.chart}>
         <AreaChart

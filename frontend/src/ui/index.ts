@@ -22,6 +22,7 @@ export { meterTone } from './meterTone';
 export { AccountMoney, type AccountMoneyProps } from './AccountMoney';
 export { Money, type MoneyProps } from './Money';
 export { Stat, StatGroup, type StatProps } from './Stat';
+export { TotalFigure, type TotalFigureProps } from './TotalFigure';
 export { Skeleton } from './Skeleton';
 export { EmptyState } from './EmptyState';
 export { ErrorState } from './ErrorState';

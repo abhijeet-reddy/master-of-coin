@@ -418,13 +418,14 @@ async fn test_live_exchange_rate_api() {
     use master_of_coin_backend::services::exchange_rate_service::{
         ExchangeRateProvider, LiveExchangeRateProvider,
     };
+    use master_of_coin_backend::services::http_clients::build_client;
     use master_of_coin_backend::types::CurrencyCode;
 
     // Load .env for API key
     dotenvy::from_filename("../.env").ok();
 
-    let provider =
-        LiveExchangeRateProvider::new().expect("EXCHANGE_RATE_API_KEY must be set for this test");
+    let provider = LiveExchangeRateProvider::new(build_client())
+        .expect("EXCHANGE_RATE_API_KEY must be set for this test");
 
     let rates = provider
         .get_exchange_rates(CurrencyCode::Eur)

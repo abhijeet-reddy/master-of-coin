@@ -19,6 +19,7 @@ use master_of_coin_backend::{
     services::{
         bank_provider::{BankProviders, TrueLayerEnvironment, TrueLayerProvider},
         bank_sync_service,
+        exchange_rate_service::LiveExchangeRateProvider,
         http_clients::{ProviderClients, build_client, clients_built_on_this_thread},
         split_provider::all_providers,
         split_sync_service::SplitSyncService,
@@ -152,7 +153,9 @@ async fn proxied_server(proxy: &FakeProxy) -> TestServer {
         "client-secret".to_string(),
         TrueLayerEnvironment::Sandbox,
     );
+    let rates = LiveExchangeRateProvider::with_api_key(proxy.client(), "key".to_string());
     create_test_server_with_state(|state| {
+        state.exchange_rate_provider = Arc::new(rates);
         state.split_sync = Some(SplitSyncService::with_providers(
             state.db.clone(),
             all_providers(&clients),
@@ -271,6 +274,12 @@ async fn test_provider_requests_build_no_http_clients() {
             "api.truelayer-sandbox.com",
             500,
         ),
+        // A failed fetch is not cached, so every one of these asks the rates API (#210).
+        (
+            "/api/v1/exchange-rates".to_string(),
+            "v6.exchangerate-api.com",
+            500,
+        ),
     ];
     for (path, host, status) in &endpoints {
         let seen = proxy.requests_to(host);
@@ -328,9 +337,15 @@ fn test_http_clients_are_only_built_in_one_place() {
                 scan(&path, found);
             } else if path.extension().is_some_and(|e| e == "rs") {
                 let source = std::fs::read_to_string(&path).unwrap();
-                let builds = ["Client::new()", "Client::builder()", "Client::default()"]
-                    .iter()
-                    .any(|pattern| source.contains(pattern));
+                let builds = [
+                    "Client::new()",
+                    "Client::builder()",
+                    "Client::default()",
+                    // Builds a client for the one call.
+                    "reqwest::get(",
+                ]
+                .iter()
+                .any(|pattern| source.contains(pattern));
                 if builds {
                     found.push(path.file_name().unwrap().to_string_lossy().to_string());
                 }

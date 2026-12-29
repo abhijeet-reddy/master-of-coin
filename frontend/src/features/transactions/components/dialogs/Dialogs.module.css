@@ -22,6 +22,12 @@
   color: var(--ink);
   font: 500 var(--t-small) / 1.4 var(--mono);
 }
+/* A revealed message clears the dialog's edge, also while it drops in (#259). */
+.error,
+.warn,
+.info {
+  scroll-margin-block: 24px;
+}
 .error svg,
 .warn svg,
 .info svg {

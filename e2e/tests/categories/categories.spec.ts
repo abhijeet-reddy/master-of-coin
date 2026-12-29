@@ -114,6 +114,29 @@ test.describe("Categories", () => {
     expectNoConsoleErrors(errors);
   });
 
+  test("deleting from the detail page never asks for the deleted category", async ({
+    authenticatedPage: page,
+  }) => {
+    const cat = await createCategory(page, tag("E2E gone "));
+    await createTx(page, tag("E2E gone tx "), -7.5, { category_id: cat.id });
+    await page.goto(`/categories/${cat.id}`);
+    await page.waitForLoadState("networkidle");
+
+    const failed: string[] = [];
+    page.on("response", (r) => {
+      if (r.status() >= 400) failed.push(`${r.status()} ${r.url()}`);
+    });
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: `Delete ${cat.name}?` });
+    await dialog.getByRole("button", { name: "Delete category" }).click();
+
+    await expect(page).toHaveURL(/\/categories$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Categories" })).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await expect(categoryCard(page, cat.name)).toBeHidden();
+    expect(failed).toEqual([]);
+  });
+
   test("an unknown id shows not found", async ({ authenticatedPage: page }) => {
     await page.goto("/categories/00000000-0000-0000-0000-000000000000");
     await expect(page.getByText("Category not found")).toBeVisible();

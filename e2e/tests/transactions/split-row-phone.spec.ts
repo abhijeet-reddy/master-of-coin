@@ -7,7 +7,8 @@ import { createPerson, openLedger, tag } from "../../helpers/transactions";
 
 /**
  * The split editor on small phones (#195). Beside the amount, the person picker
- * was too narrow for even a short name, so "Arya Stark" read as "Ary...".
+ * was too narrow for even a short name, so "Arya Stark" read as "Ary...". Its two
+ * buttons were wider than the dialog, so the form ran into the gutter (#217).
  */
 
 for (const width of [320, 360, 375]) {
@@ -52,6 +53,56 @@ for (const width of [320, 360, 375]) {
       expect(o.x + o.width).toBeLessThanOrEqual(r.x);
       expect(r.x + r.width).toBeLessThanOrEqual(p.x + p.width + 1);
     }).toPass({ timeout: 5000 });
+
+    expectNoConsoleErrors(errors);
+  });
+}
+
+for (const width of [320, 360, 375]) {
+  test(`the split editor stays inside the dialog at ${width}px (#217)`, async ({
+    authenticatedPage: page,
+  }) => {
+    const errors = collectConsoleErrors(page);
+    await createPerson(page, tag("Arya "));
+    await page.setViewportSize({ width, height: 700 });
+    await openLedger(page);
+    await page
+      .getByRole("button", { name: "Add transaction", exact: true })
+      .first()
+      .click();
+    const d = page.getByRole("dialog", { name: "Add transaction" });
+    await d.getByLabel("Amount").fill("90");
+    await d.getByRole("switch", { name: "Split with others" }).click();
+    const add = d.getByRole("button", { name: "Add person" });
+    await add.click();
+    const equally = d.getByRole("button", { name: "Split equally" });
+    await expect(equally).toBeVisible();
+
+    // The form keeps the dialog's gutter on both sides, so nothing scrolls
+    // sideways. Polled: the dialog and the new row slide in.
+    await expect(async () => {
+      const m = await d.locator("form").evaluate((form) => {
+        const body = form.parentElement!;
+        const edge = body.getBoundingClientRect().left + body.clientLeft;
+        const pad = getComputedStyle(body);
+        const right = edge + body.clientWidth - parseFloat(pad.paddingRight);
+        return {
+          scroll: body.scrollWidth - body.clientWidth,
+          past: Math.max(
+            ...[...form.querySelectorAll("*")].map(
+              (el) => el.getBoundingClientRect().right - right,
+            ),
+          ),
+        };
+      });
+      expect(m.scroll).toBeLessThanOrEqual(0);
+      expect(m.past).toBeLessThanOrEqual(1);
+    }).toPass({ timeout: 5000 });
+
+    // Both buttons are whole and apart, side by side or one under the other.
+    const a = (await add.boundingBox())!;
+    const b = (await equally.boundingBox())!;
+    expect(a.x + a.width <= b.x || a.y + a.height <= b.y).toBe(true);
 
     expectNoConsoleErrors(errors);
   });

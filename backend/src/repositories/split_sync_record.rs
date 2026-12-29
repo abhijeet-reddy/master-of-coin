@@ -1,4 +1,6 @@
+use diesel::pg::Pg;
 use diesel::prelude::*;
+use diesel::sql_types::Bool;
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -8,6 +10,36 @@ use crate::models::split_sync_record::{
     NewSplitSyncRecord, SplitSyncRecord, SyncStatus, UpdateSplitSyncRecord,
 };
 use crate::schema::split_sync_records;
+
+/// Records belonging to `user_id`: whoever owns the split's transaction, or the
+/// transaction a released record came from (#109).
+fn owned_by(
+    user_id: Uuid,
+) -> Box<dyn BoxableExpression<split_sync_records::table, Pg, SqlType = Bool>> {
+    use crate::schema::{transaction_splits, transactions};
+    use diesel::dsl::exists;
+
+    let through_split = exists(
+        transaction_splits::table
+            .inner_join(transactions::table)
+            .filter(
+                transaction_splits::id
+                    .nullable()
+                    .eq(split_sync_records::transaction_split_id),
+            )
+            .filter(transactions::user_id.eq(user_id)),
+    );
+    let through_release = exists(
+        transactions::table
+            .filter(
+                transactions::id
+                    .nullable()
+                    .eq(split_sync_records::released_transaction_id),
+            )
+            .filter(transactions::user_id.eq(user_id)),
+    );
+    Box::new(through_split.or(through_release))
+}
 
 /// Repository for split sync record database operations
 pub struct SplitSyncRecordRepository;
@@ -110,40 +142,16 @@ impl SplitSyncRecordRepository {
     }
 
     /// Refuse a sync record that doesn't exist or belongs to another user, with the same
-    /// error for both. The owner is whoever owns the split's transaction, or the
-    /// transaction a released record came from (#109).
+    /// error for both.
     pub fn ensure_owned(pool: &DbPool, id: Uuid, user_id: Uuid) -> ApiResult<()> {
-        use crate::schema::{transaction_splits, transactions};
-        use diesel::dsl::exists;
-
         let mut conn = pool.get().map_err(|e| {
             tracing::error!("Failed to get DB connection: {}", e);
             ApiError::Internal
         })?;
 
-        let owned_through_split = exists(
-            transaction_splits::table
-                .inner_join(transactions::table)
-                .filter(
-                    transaction_splits::id
-                        .nullable()
-                        .eq(split_sync_records::transaction_split_id),
-                )
-                .filter(transactions::user_id.eq(user_id)),
-        );
-        let owned_through_release = exists(
-            transactions::table
-                .filter(
-                    transactions::id
-                        .nullable()
-                        .eq(split_sync_records::released_transaction_id),
-                )
-                .filter(transactions::user_id.eq(user_id)),
-        );
-
         split_sync_records::table
             .find(id)
-            .filter(owned_through_split.or(owned_through_release))
+            .filter(owned_by(user_id))
             .select(split_sync_records::id)
             .first::<Uuid>(&mut conn)
             .optional()?
@@ -280,12 +288,14 @@ impl SplitSyncRecordRepository {
         Ok(count)
     }
 
-    /// Find sync records by external expense ID
+    /// Find a user's sync records by external expense ID
     ///
-    /// Used for idempotency checks — to see if we've already linked a local
-    /// transaction to a given external expense.
+    /// Used for idempotency checks — to see if the user already linked a local
+    /// transaction to a given external expense. Everyone on an expense shares its id,
+    /// so another user's record for it is never returned (#231).
     pub fn find_by_external_expense_id(
         pool: &DbPool,
+        user_id: Uuid,
         external_expense_id: &str,
     ) -> ApiResult<Vec<SplitSyncRecord>> {
         let mut conn = pool.get().map_err(|e| {
@@ -295,6 +305,7 @@ impl SplitSyncRecordRepository {
 
         let records = split_sync_records::table
             .filter(split_sync_records::external_expense_id.eq(external_expense_id))
+            .filter(owned_by(user_id))
             .load::<SplitSyncRecord>(&mut conn)?;
 
         Ok(records)

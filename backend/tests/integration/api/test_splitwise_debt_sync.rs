@@ -286,8 +286,11 @@ async fn test_idempotency_find_by_external_expense_id() {
     use master_of_coin_backend::repositories::split_sync_record::SplitSyncRecordRepository;
 
     // Look up a non-existent external expense ID — should return empty
-    let records =
-        SplitSyncRecordRepository::find_by_external_expense_id(&pool, "nonexistent_expense_123");
+    let records = SplitSyncRecordRepository::find_by_external_expense_id(
+        &pool,
+        Uuid::new_v4(),
+        "nonexistent_expense_123",
+    );
     assert!(records.is_ok());
     assert!(
         records.unwrap().is_empty(),
@@ -490,7 +493,8 @@ async fn test_idempotency_sync_record_check() {
         "idempotency_test_{}",
         Utc::now().timestamp_nanos_opt().unwrap()
     );
-    let records = SplitSyncRecordRepository::find_by_external_expense_id(&pool, &unique_id);
+    let records =
+        SplitSyncRecordRepository::find_by_external_expense_id(&pool, Uuid::new_v4(), &unique_id);
     assert!(records.is_ok());
     assert!(
         records.unwrap().is_empty(),

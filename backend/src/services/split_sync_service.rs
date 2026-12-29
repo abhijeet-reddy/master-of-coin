@@ -3166,9 +3166,10 @@ impl SplitSyncService {
         let payer_info = self.get_payer_info(provider_id)?;
         let current_user_external_id = &payer_info.0;
 
-        // Idempotency check: see if we've already linked this external expense
+        // Idempotency check: see if this user already linked this external expense
         let existing_records = SplitSyncRecordRepository::find_by_external_expense_id(
             &self.pool,
+            user_id,
             &external_expense.external_expense_id,
         )?;
 

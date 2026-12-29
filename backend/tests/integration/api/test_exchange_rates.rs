@@ -13,7 +13,14 @@
 //! Note: Tests use MockExchangeRateProvider with fixed deterministic rates.
 //! The live API smoke test is gated behind #[ignore].
 
+use std::sync::{Arc, Mutex};
+
 use crate::common::*;
+use master_of_coin_backend::{
+    errors::ApiError,
+    services::exchange_rate_service::{ExchangeRateProvider, LiveExchangeRateProvider},
+    types::CurrencyCode,
+};
 use serde_json::Value;
 
 // ============================================================================
@@ -403,6 +410,58 @@ async fn test_exchange_rates_sanity_check() {
 }
 
 // ============================================================================
+// Logging Tests
+// ============================================================================
+
+/// Log output kept in memory.
+#[derive(Clone, Default)]
+struct CapturedLog(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for CapturedLog {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A failed fetch is logged without the API key, which is part of the request URL (#233).
+#[tokio::test]
+async fn test_failed_fetch_does_not_log_the_api_key() {
+    let log = CapturedLog::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    // Applies to this thread only, which is where a `#[tokio::test]` runs its future.
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    // Nothing listens on port 1, so the request fails before it leaves the machine.
+    let client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all("http://127.0.0.1:1").unwrap())
+        .build()
+        .unwrap();
+    let provider = LiveExchangeRateProvider::with_api_key(client, "secret-rates-key".to_string());
+
+    let result = provider.get_exchange_rates(CurrencyCode::Eur).await;
+
+    assert!(matches!(result, Err(ApiError::Internal)));
+    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        log.contains("Failed to fetch exchange rates: error sending request"),
+        "the log must say what failed: {log}"
+    );
+    assert!(
+        !log.contains("secret-rates-key"),
+        "the log must not hold the API key: {log}"
+    );
+}
+
+// ============================================================================
 // Live API Smoke Test (ignored by default)
 // ============================================================================
 
@@ -415,11 +474,7 @@ async fn test_exchange_rates_sanity_check() {
 #[tokio::test]
 #[ignore]
 async fn test_live_exchange_rate_api() {
-    use master_of_coin_backend::services::exchange_rate_service::{
-        ExchangeRateProvider, LiveExchangeRateProvider,
-    };
     use master_of_coin_backend::services::http_clients::build_client;
-    use master_of_coin_backend::types::CurrencyCode;
 
     // Load .env for API key
     dotenvy::from_filename("../.env").ok();

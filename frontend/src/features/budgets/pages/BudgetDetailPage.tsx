@@ -78,7 +78,7 @@ function BudgetDetailView() {
           <RangeHistoryPanel budget={b} />
         </GridCell>
       </PanelGrid>
-      {s.active && s.start && s.end && scope.ready && !scope.categoryDeleted ? (
+      {s.active && s.start && s.end && scope.ready && !scope.nothingToCount ? (
         <section aria-label="Transactions this period" className={cx(styles.ledger, 'moc-sweep')}>
           <BudgetLedger
             budget={b}

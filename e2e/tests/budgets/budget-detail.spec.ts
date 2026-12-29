@@ -96,6 +96,42 @@ test.describe("Budget detail", () => {
     await removeAccount(page, acc.id);
   });
 
+  test("says when its only account was deleted and offers to edit", async ({
+    authenticatedPage: page,
+  }) => {
+    const errors = collectConsoleErrors(page);
+    const gone = await createAccount(page, uniqueName("E2E Closed Acc"), { type: "CASH" });
+    const kept = await createAccount(page, uniqueName("E2E Open Acc"), { type: "CASH" });
+    const title = uniqueName("E2E Open Spend");
+    await createTx(page, title, -7.5, { account_id: kept.id });
+    const name = uniqueName("E2E Closed");
+    const b = await createBudget(page, name, { accountId: gone.id });
+    await removeAccount(page, gone.id);
+
+    await openBudget(page, b.id, name);
+    const pace = region(page, "Pace this period");
+    await expect(pace).toContainText("Its account was deleted, so nothing is counted.");
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await expect(region(page, "Transactions this period")).toHaveCount(0);
+
+    await pace.getByRole("button", { name: "Edit budget" }).click();
+    const dialog = page.getByRole("dialog", { name: "Edit budget" });
+    await expect(dialog.getByLabel("Accounts", { exact: true })).toContainText("Deleted account");
+    await pick(page, "Accounts", kept.name);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("option")).toHaveCount(0);
+    await dialog.getByRole("button", { name: "Save changes" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(pace).not.toContainText("deleted");
+    await expect(
+      region(page, "Transactions this period").getByRole("button", { name: title, exact: true }),
+    ).toBeVisible();
+    expectNoConsoleErrors(errors);
+
+    await removeBudget(page, b.id);
+    await removeAccount(page, kept.id);
+  });
+
   test("adding a range that overlaps shows the conflict on the form", async ({
     authenticatedPage: page,
   }) => {

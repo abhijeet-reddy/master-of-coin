@@ -31,6 +31,7 @@ import {
   useBudgetRanges,
   useCountedScope,
   usePeriodSpend,
+  type CountedScope,
 } from '../hooks/useBudgetQueries';
 import {
   currentRange,
@@ -46,16 +47,25 @@ import styles from './Budgets.module.css';
 const windowOf = (s: BudgetStats) =>
   s.active && s.start && s.end ? { start: s.start, end: s.end } : null;
 
-const deletedText = (budget: Budget) =>
-  scopeOf(budget.filters).categoryIds.length > 1
-    ? 'Its categories were deleted, so nothing is counted.'
-    : 'Its category was deleted, so nothing is counted.';
+/** Why a budget counts nothing, and what to pick instead. */
+function deletedText(budget: Budget, { categoryDeleted, accountDeleted }: CountedScope) {
+  const { categoryIds, accountIds } = scopeOf(budget.filters);
+  const category = categoryIds.length > 1 ? 'categories' : 'category';
+  const account = accountIds.length > 1 ? 'accounts' : 'account';
+  const both = categoryDeleted && accountDeleted;
+  const what = both ? `${category} and ${account}` : categoryDeleted ? category : account;
+  const many = both || (categoryDeleted ? categoryIds : accountIds).length > 1;
+  return {
+    reason: `Its ${what} ${many ? 'were' : 'was'} deleted, so nothing is counted.`,
+    remedy: `Edit the budget to pick ${both ? 'others' : `another ${categoryDeleted ? 'category' : 'account'}`}.`,
+  };
+}
 
 /** Cumulative spend in the current period against the straight line to the limit. */
 export function PacePanel({ s }: { s: BudgetStats }) {
   const { fmt } = usePreferences();
   const dialogs = useBudgetDialogs();
-  const { categoryDeleted } = useCountedScope(s.budget.filters);
+  const scope = useCountedScope(s.budget.filters);
   const txs = usePeriodSpend(windowOf(s), s.budget.filters);
   const series = useMemo(
     () =>
@@ -69,13 +79,14 @@ export function PacePanel({ s }: { s: BudgetStats }) {
     [series.days, fmt]
   );
   const title = 'Pace this period';
-  if (categoryDeleted)
+  if (scope.nothingToCount) {
+    const { reason, remedy } = deletedText(s.budget, scope);
     return (
       <Panel title={title}>
         <EmptyState
           compact
           title="Nothing to count"
-          description={`${deletedText(s.budget)} Edit the budget to pick another category.`}
+          description={`${reason} ${remedy}`}
           action={
             <Button icon={<Pencil aria-hidden />} onClick={() => dialogs.openEdit(s.budget)}>
               Edit budget
@@ -84,6 +95,7 @@ export function PacePanel({ s }: { s: BudgetStats }) {
         />
       </Panel>
     );
+  }
   if (!s.active)
     return (
       <Panel title={title}>
@@ -266,7 +278,7 @@ export function RangeHistoryPanel({ budget }: { budget: Budget }) {
 /** The latest few transactions counting toward the budget, for the list page's side panel. */
 export function CountingList({ s }: { s: BudgetStats }) {
   const { fmt } = usePreferences();
-  const { categoryDeleted } = useCountedScope(s.budget.filters);
+  const scope = useCountedScope(s.budget.filters);
   const txs = usePeriodSpend(windowOf(s), s.budget.filters);
   const accounts = useAccounts();
   const cur = useMemo(
@@ -274,7 +286,8 @@ export function CountingList({ s }: { s: BudgetStats }) {
     [accounts.data]
   );
   if (!s.active) return null;
-  if (categoryDeleted) return <p className={styles.micro}>{deletedText(s.budget)}</p>;
+  if (scope.nothingToCount)
+    return <p className={styles.micro}>{deletedText(s.budget, scope).reason}</p>;
   if (txs.error) return <ErrorState compact error={txs.error} onRetry={() => void txs.refetch()} />;
   if (!txs.data)
     return (

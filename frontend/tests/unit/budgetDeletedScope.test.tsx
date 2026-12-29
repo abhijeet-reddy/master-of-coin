@@ -1,6 +1,6 @@
 /**
- * A budget whose every category was deleted says so and offers to edit it, instead of asking
- * GET /transactions for an id the server answers with 404 (#206).
+ * A budget whose every category (#206) or every account (#227) was deleted says so and offers
+ * to edit it, instead of asking GET /transactions for an id the server answers with 404.
  */
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -49,11 +49,26 @@ const budgetOn = (filters: BudgetFilters): Budget => ({
 
 const groceries = { id: 'c1', name: 'Groceries' };
 const NOTICE = /category was deleted, so nothing is counted/;
+const ACCOUNT_NOTICE = /Its account was deleted, so nothing is counted/;
 
-/** The category ids each GET /transactions asked for. */
+interface StubAccount {
+  id: string;
+  name: string;
+  currency: string;
+  archived?: boolean;
+}
+const everyday: StubAccount = { id: 'a1', name: 'Everyday', currency: 'EUR' };
+const oldBank: StubAccount = { id: 'a2', name: 'Old bank', currency: 'EUR', archived: true };
+
+/** The category and account ids each GET /transactions asked for. */
 let asked: unknown[] = [];
+let askedAccounts: unknown[] = [];
 
-function serve(filters: BudgetFilters, categories: Array<{ id: string; name: string }>) {
+function serve(
+  filters: BudgetFilters,
+  categories: Array<{ id: string; name: string }>,
+  accounts: StubAccount[] = []
+) {
   const budget = budgetOn(filters);
   const data: Record<string, unknown> = {
     '/budgets': [budget],
@@ -65,7 +80,14 @@ function serve(filters: BudgetFilters, categories: Array<{ id: string; name: str
     url: string,
     config?: { params?: QueryParams }
   ) => {
-    if (url === '/transactions') asked.push(config?.params?.category_id);
+    if (url === '/transactions') {
+      asked.push(config?.params?.category_id);
+      askedAccounts.push(config?.params?.account_id);
+    }
+    if (url === '/accounts') {
+      const all = config?.params?.include_archived;
+      return Promise.resolve({ data: accounts.filter((a) => all || !a.archived), headers: {} });
+    }
     return Promise.resolve({ data: data[url] ?? [], headers: { 'x-total-count': '0' } });
   }) as never);
 }
@@ -89,6 +111,7 @@ function open(path: string) {
 
 beforeEach(() => {
   asked = [];
+  askedAccounts = [];
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 });
 
@@ -144,5 +167,77 @@ describe('budget on a deleted category (#206)', () => {
     expect(await screen.findByRole('region', { name: 'Transactions this period' })).toBeTruthy();
     expect(screen.queryByText(NOTICE)).toBeNull();
     await waitFor(() => expect(new Set(asked)).toEqual(new Set(['c1'])));
+  });
+});
+
+describe('budget on a deleted account (#227)', () => {
+  it.each([
+    ['a list', { account_ids: ['gone'] }],
+    ['the older single id', { account_id: 'gone' }],
+  ])('says so and offers to edit, stored as %s', async (_, filters) => {
+    serve(filters, [groceries], [everyday]);
+    open('/budgets/b1');
+    expect(await screen.findByText(ACCOUNT_NOTICE)).toBeTruthy();
+    const pace = within(screen.getByRole('region', { name: 'Pace this period' }));
+    expect(pace.getByText(/pick another account/)).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Transactions this period' })).toBeNull();
+    expect(asked).toEqual([]);
+
+    pace.getByRole('button', { name: 'Edit budget' }).click();
+    const dialog = within(await screen.findByRole('dialog', { name: 'Edit budget' }));
+    expect(await dialog.findByText('Deleted account')).toBeTruthy();
+    expect(dialog.queryByText('Archived account')).toBeNull();
+  });
+
+  it('speaks of several when several were deleted', async () => {
+    serve({ account_ids: ['gone', 'gone2'] }, [groceries], [everyday]);
+    open('/budgets/b1');
+    expect(
+      await screen.findByText(/Its accounts were deleted, so nothing is counted/)
+    ).toBeTruthy();
+    expect(asked).toEqual([]);
+  });
+
+  it('names both when the category and the account were deleted', async () => {
+    serve({ category_ids: ['gone'], account_ids: ['gone2'] }, [groceries], [everyday]);
+    open('/budgets/b1');
+    expect(await screen.findByText(/Its category and account were deleted/)).toBeTruthy();
+    expect(asked).toEqual([]);
+  });
+
+  it('says so when only the account is gone and the category remains', async () => {
+    serve({ category_ids: ['c1'], account_ids: ['gone'] }, [groceries], [everyday]);
+    open('/budgets/b1');
+    expect(await screen.findByText(ACCOUNT_NOTICE)).toBeTruthy();
+    expect(asked).toEqual([]);
+  });
+
+  it('says so in the side panel of the budgets page', async () => {
+    serve({ account_ids: ['gone'] }, [groceries], [everyday]);
+    open('/budgets');
+    expect(await screen.findByText(ACCOUNT_NOTICE)).toBeTruthy();
+    expect(asked).toEqual([]);
+  });
+
+  it.each([
+    ['the accounts that remain', ['a1', 'gone'], 'a1'],
+    ['an archived account', ['a2'], 'a2'],
+  ])('still asks for %s', async (_, account_ids, want) => {
+    serve({ account_ids }, [groceries], [everyday, oldBank]);
+    open('/budgets/b1');
+    expect(await screen.findByRole('region', { name: 'Transactions this period' })).toBeTruthy();
+    await waitFor(() => expect(askedAccounts.length).toBeGreaterThan(0));
+    expect(new Set(askedAccounts)).toEqual(new Set([want]));
+    expect(screen.queryByText(/deleted, so nothing is counted/)).toBeNull();
+  });
+
+  it('reads the accounts again before calling one deleted', async () => {
+    // Cached before `a1` was added on another device.
+    client.setQueryData(keys.accounts.withArchived, []);
+    serve({ account_ids: ['a1'] }, [groceries], [everyday]);
+    open('/budgets/b1');
+    expect(await screen.findByRole('region', { name: 'Transactions this period' })).toBeTruthy();
+    expect(screen.queryByText(ACCOUNT_NOTICE)).toBeNull();
+    await waitFor(() => expect(new Set(askedAccounts)).toEqual(new Set(['a1'])));
   });
 });

@@ -144,6 +144,11 @@ describe('transferDelta', () => {
     expect(transferDelta('-100.00', '95.00')).toBe(5);
     expect(transferDelta('-95.00', '100.00')).toBe(-5);
   });
+  it('is sent minus arrived from the receiving leg too (#224)', () => {
+    expect(transferDelta('100.00', '-100.00')).toBeNull();
+    expect(transferDelta('95.00', '-100.00')).toBe(5);
+    expect(transferDelta('100.00', '-95.00')).toBe(-5);
+  });
 });
 
 describe('splitPersonName', () => {

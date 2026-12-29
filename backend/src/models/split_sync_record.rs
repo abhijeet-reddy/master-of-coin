@@ -61,6 +61,10 @@ pub struct SplitSyncRecord {
     /// with no group, or before this was recorded. Clearing a transaction's split group
     /// only moves the expense out of a group MOC itself put it in (#111).
     pub external_group_id: Option<String>,
+    /// A create was sent for this record and its outcome is unknown (a timeout, or an
+    /// error after the provider saved it), so the provider may hold an expense that
+    /// `external_expense_id` does not name. Only meaningful while that id is `None` (#240).
+    pub create_unconfirmed: bool,
 }
 
 #[derive(Debug, Insertable)]

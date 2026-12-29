@@ -179,6 +179,17 @@ impl SplitProviderError {
         )
     }
 
+    /// Whether a create that failed with this error may still have saved the expense:
+    /// the request was sent, and the answer was lost or does not rule it out (#240).
+    pub fn may_have_saved(&self) -> bool {
+        matches!(
+            self,
+            SplitProviderError::NetworkError(_)
+                | SplitProviderError::ApiError(_)
+                | SplitProviderError::InvalidResponse(_)
+        )
+    }
+
     /// Check if this error requires re-authentication
     pub fn requires_reauth(&self) -> bool {
         matches!(

@@ -84,6 +84,13 @@ impl StubSplitProvider {
         self.lock().expenses.push(expense);
     }
 
+    /// Drop an expense without recording a delete, as if it had never been saved.
+    pub fn take_expense(&self, external_expense_id: &str) {
+        self.lock()
+            .expenses
+            .retain(|e| e.external_expense_id != external_expense_id);
+    }
+
     /// Add a group that `get_groups` will return, and switch group support on.
     ///
     /// Seeding any group makes `get_groups` succeed; without a seed it returns

@@ -2603,3 +2603,219 @@ async fn test_expense_deletes_wait_for_the_running_sync_and_never_for_themselves
     assert_eq!(retried.sync_status, "deleted");
     fx.assert_expense_deleted(transaction);
 }
+
+// ============================================================================
+// Deleting after a create whose response was lost (#240)
+// ============================================================================
+//
+// The provider saved the expense, MOC holds a failed record with no expense id. The
+// delete skipped such records, so the expense stayed on the provider for good.
+
+impl MatcherFixture {
+    /// Sync a new "Dinner" transaction whose create gets no answer, then trash it.
+    async fn trash_after_lost_create(&self) -> Uuid {
+        let transaction = self.add_transaction("Dinner", "-58.40", "29.20", "2026-10-03T12:00:00Z");
+        self.stub.lose_create_responses(true);
+        self.service
+            .sync_transaction(transaction)
+            .await
+            .expect_err("The lost response is reported as a failure");
+        self.stub.lose_create_responses(false);
+        assert_eq!(self.linked_expense_id(transaction), None);
+        self.set_trashed(transaction, true);
+        transaction
+    }
+
+    /// An expense with the shares of "Dinner", as somebody could have added by hand.
+    fn seed_lookalike(&self, id: &str, title: &str, date: &str) {
+        self.seed_unlinked_expense(id, "58.40", "29.20");
+        let mut expense = self
+            .stub
+            .expenses()
+            .into_iter()
+            .find(|e| e.external_expense_id == id)
+            .expect("Just seeded");
+        self.stub.take_expense(id);
+        expense.description = title.to_string();
+        expense.date = date.to_string();
+        self.stub.seed_expense(expense);
+    }
+}
+
+/// The reported case, and the restore after it.
+#[tokio::test]
+async fn test_delete_after_a_lost_create_response_deletes_the_expense() {
+    for provider_type in [SplitProviderType::Splitwise, SplitProviderType::SplitPro] {
+        let fx = setup_matcher_fixture(provider_type);
+        let transaction = fx.trash_after_lost_create().await;
+        // Same people, amount and time, but not what the create sent.
+        fx.seed_lookalike("by-hand", "Lunch", "2026-10-03T12:00:00Z");
+
+        fx.service
+            .on_transaction_soft_deleted(transaction)
+            .await
+            .expect("The remote delete succeeds");
+
+        assert_eq!(
+            fx.stub.expense_ids(),
+            ["by-hand"],
+            "Only the expense the create left behind is deleted"
+        );
+        let record = fx.records(transaction).remove(0);
+        assert_eq!(record.sync_status, "deleted");
+        assert_eq!(
+            record.external_expense_id.as_deref(),
+            Some("stub-expense-1")
+        );
+        assert_eq!(record.last_error, None);
+
+        fx.stub.take_expense("by-hand");
+        fx.set_trashed(transaction, false);
+        fx.service
+            .on_transaction_restored(transaction)
+            .await
+            .expect("The restore succeeds");
+        fx.assert_one_linked_expense(transaction);
+    }
+}
+
+/// The debt flow sends the friend as the payer.
+#[tokio::test]
+async fn test_delete_after_a_lost_debt_create_deletes_the_expense() {
+    use master_of_coin_backend::schema::accounts;
+    use master_of_coin_backend::types::AccountType;
+
+    let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+    diesel::update(accounts::table.find(fx.account_id))
+        .set(accounts::type_.eq(AccountType::Debt))
+        .execute(&mut fx.pool.get().expect("Failed to get DB connection"))
+        .expect("Failed to make the account a debt account");
+    let transaction = fx.trash_after_lost_create().await;
+
+    fx.service
+        .on_transaction_soft_deleted(transaction)
+        .await
+        .expect("The remote delete succeeds");
+
+    assert!(fx.stub.expense_ids().is_empty());
+    assert_eq!(fx.records(transaction)[0].sync_status, "deleted");
+}
+
+/// The create really did not land, and somebody added the expense by hand. It is not
+/// deleted, the record says what was found, and the transaction is not held in the trash.
+#[tokio::test]
+async fn test_delete_after_a_lost_create_never_deletes_a_lookalike() {
+    for (title, date) in [
+        ("Dinner", "2026-10-03T18:30:00Z"),
+        ("Dinner out", "2026-10-03T12:00:00Z"),
+    ] {
+        let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+        let transaction = fx.trash_after_lost_create().await;
+        fx.stub.take_expense("stub-expense-1");
+        fx.seed_lookalike("by-hand", title, date);
+
+        fx.service
+            .on_transaction_soft_deleted(transaction)
+            .await
+            .expect("Nothing is owed for an expense that may not be ours");
+
+        assert!(fx.stub.deleted_expense_ids().is_empty(), "{title} {date}");
+        let record = fx.records(transaction).remove(0);
+        assert_eq!(record.sync_status, "failed");
+        assert_eq!(record.external_expense_id, None);
+        let reason = record.last_error.unwrap_or_default();
+        assert!(
+            reason.contains(&format!("\"{title}\", 58.40 EUR, dated 2026-10-03")),
+            "{reason}"
+        );
+    }
+}
+
+/// Two expenses fit equally well, so neither is deleted. One that another transaction
+/// already claims is not a candidate.
+#[tokio::test]
+async fn test_delete_after_a_lost_create_needs_a_single_match() {
+    let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+    let twin = fx.add_transaction("Dinner", "-58.40", "29.20", "2026-10-03T12:00:00Z");
+    fx.service
+        .sync_transaction(twin)
+        .await
+        .expect("The twin syncs");
+    let transaction = fx.trash_after_lost_create().await;
+    fx.seed_lookalike("by-hand", "Dinner", "2026-10-03T12:00:00Z");
+
+    fx.service
+        .on_transaction_soft_deleted(transaction)
+        .await
+        .expect("Unsure is not a failure");
+    assert!(fx.stub.deleted_expense_ids().is_empty());
+    let reason = fx.records(transaction)[0].last_error.clone().unwrap();
+    assert!(reason.contains("and 1 more like it"), "{reason}");
+
+    // Once the extra one is gone, the next attempt deletes ours and not the twin's.
+    fx.stub.take_expense("by-hand");
+    fx.service
+        .on_transaction_soft_deleted(transaction)
+        .await
+        .expect("The remote delete succeeds");
+    assert_eq!(fx.stub.deleted_expense_ids(), ["stub-expense-2"]);
+    assert_eq!(
+        fx.linked_expense_id(twin).as_deref(),
+        Some("stub-expense-1")
+    );
+}
+
+/// A search that fails leaves the delete owed: recorded, returned and retryable.
+#[tokio::test]
+async fn test_delete_after_a_lost_create_that_cannot_search_is_retryable() {
+    let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+    let transaction = fx.trash_after_lost_create().await;
+
+    fx.stub.fail_searches(Some("HTTP 503"));
+    let error = fx
+        .service
+        .on_transaction_soft_deleted(transaction)
+        .await
+        .expect_err("The expense may still be there");
+    assert!(error.to_string().contains("HTTP 503"), "{error}");
+    let record = fx.records(transaction).remove(0);
+    assert_eq!(record.sync_status, "failed");
+    assert!(record.last_error.unwrap().contains("HTTP 503"));
+
+    fx.stub.fail_searches(None);
+    let retried = fx
+        .service
+        .retry_failed_sync(record.id)
+        .await
+        .expect("The retry finishes the delete");
+    assert_eq!(retried.sync_status, "deleted");
+    assert!(fx.stub.expense_ids().is_empty());
+}
+
+/// Nothing is on the provider: the delete settles the record. A sync that never sent a
+/// create does not search at all, so it cannot fail on a provider that is down.
+#[tokio::test]
+async fn test_delete_with_nothing_left_on_the_provider() {
+    let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+    let not_saved = fx.trash_after_lost_create().await;
+    fx.stub.take_expense("stub-expense-1");
+    fx.service
+        .on_transaction_soft_deleted(not_saved)
+        .await
+        .expect("There is nothing to delete");
+    let record = fx.records(not_saved).remove(0);
+    assert_eq!(record.sync_status, "deleted");
+    assert_eq!(record.last_error, None);
+
+    fx.stub.fail_searches(Some("HTTP 503"));
+    let never_sent = fx.add_transaction("Taxi", "-12.40", "6.20", "2026-10-03T12:00:00Z");
+    fx.service
+        .sync_transaction(never_sent)
+        .await
+        .expect_err("The sync cannot search, so it creates nothing");
+    fx.set_trashed(never_sent, true);
+    fx.service
+        .on_transaction_soft_deleted(never_sent)
+        .await
+        .expect("No create was sent, so nothing is owed");
+}

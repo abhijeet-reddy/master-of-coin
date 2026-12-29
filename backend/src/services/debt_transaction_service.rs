@@ -4,7 +4,7 @@
 //! for an expense on the user's behalf. These transactions are recorded on
 //! DEBT pseudo-accounts and linked to the payer via `debt_transaction_metadata`.
 
-use bigdecimal::BigDecimal;
+use bigdecimal::{BigDecimal, RoundingMode};
 use std::str::FromStr;
 use uuid::Uuid;
 use validator::Validate;
@@ -15,7 +15,9 @@ use crate::{
     models::{
         CreateDebtTransactionRequest, NewDebtTransactionMetadata, NewTransaction,
         NewTransactionSplit, TransactionResponse, UpdateTransaction,
-        debt_transaction_metadata::{DebtMetadataResponse, UpdateExpenseDetailsRequest},
+        debt_transaction_metadata::{
+            DebtMetadataResponse, ExpenseParticipantInput, UpdateExpenseDetailsRequest,
+        },
     },
     repositories,
     types::CurrencyCode,
@@ -215,7 +217,8 @@ pub async fn create_debt_transaction(
 ///
 /// Returns [`ApiError::NotFound`] if the transaction or metadata doesn't exist.
 /// Returns [`ApiError::Unauthorized`] if the transaction doesn't belong to the user.
-/// Returns [`ApiError::Validation`] if the total_cost is zero or negative.
+/// Returns [`ApiError::Validation`] if the total_cost is zero or negative, or if several
+/// participants paid and their paid shares don't add up to it.
 pub async fn update_expense_details(
     pool: &DbPool,
     user_id: Uuid,
@@ -253,15 +256,9 @@ pub async fn update_expense_details(
         ApiError::Validation("Invalid total_cost".to_string())
     })?;
 
-    // Auto-fix payer's paid_share to match total_cost
     // Splitwise requires sum(paid_shares) == cost
     let mut participants = request.expense_participants.clone();
-    let total_cost_str = format!("{:.2}", request.total_cost);
-    for p in &mut participants {
-        if p.paid_share.parse::<f64>().unwrap_or(0.0) > 0.0 {
-            p.paid_share = total_cost_str.clone();
-        }
-    }
+    match_paid_shares_to_total(&mut participants, &total_cost)?;
 
     // Serialize participants to JSONB
     let participants_json = serde_json::to_value(&participants).map_err(|e| {
@@ -350,13 +347,43 @@ pub async fn update_expense_details(
     Ok(response)
 }
 
+/// Makes the paid shares add up to the total cost.
+///
+/// A single payer paid the whole bill, so their share follows the total. With several
+/// payers there is no telling whose share should change, so the shares are kept as sent
+/// and refused when they don't add up (#236).
+fn match_paid_shares_to_total(
+    participants: &mut [ExpenseParticipantInput],
+    total_cost: &BigDecimal,
+) -> Result<(), ApiError> {
+    let total = total_cost.with_scale_round(2, RoundingMode::HalfUp);
+    let mut payers: Vec<(&mut ExpenseParticipantInput, BigDecimal)> = participants
+        .iter_mut()
+        .filter_map(|p| {
+            let paid = BigDecimal::from_str(p.paid_share.trim()).ok()?;
+            (paid > 0).then_some((p, paid))
+        })
+        .collect();
+
+    if let [(payer, _)] = payers.as_mut_slice() {
+        payer.paid_share = total.to_string();
+        return Ok(());
+    }
+
+    let paid: BigDecimal = payers.iter().map(|(_, paid)| paid).sum();
+    if !payers.is_empty() && paid != total {
+        return Err(ApiError::Validation(format!(
+            "Paid shares add up to {:.2}, but the total cost is {:.2}",
+            paid, total
+        )));
+    }
+    Ok(())
+}
+
 /// Find the user's owed_share from the participants list.
 /// The user is identified as the participant without an external_user_id.
 /// If all participants have external_user_ids, fall back to finding by name exclusion.
-fn find_user_owed_share(
-    participants: &[crate::models::debt_transaction_metadata::ExpenseParticipantInput],
-    payer_name: &str,
-) -> String {
+fn find_user_owed_share(participants: &[ExpenseParticipantInput], payer_name: &str) -> String {
     // First: look for participant with no external_user_id (the local user)
     if let Some(user_participant) = participants.iter().find(|p| p.external_user_id.is_none()) {
         return user_participant.owed_share.clone();

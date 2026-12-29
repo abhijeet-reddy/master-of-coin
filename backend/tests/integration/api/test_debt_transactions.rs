@@ -349,3 +349,144 @@ async fn test_get_debt_transaction_by_id() {
         "debt_metadata should be populated"
     );
 }
+
+// ============================================================================
+// Update Expense Details Tests (#236)
+// ============================================================================
+
+/// Creates a 90.00 expense where the user owes 30.00 and each `(paid, owed)` pair is one
+/// participant. Returns the server, the user's token and the transaction.
+async fn expense_with_shares(
+    suffix: &str,
+    shares: &[(&str, &str)],
+) -> (axum_test::TestServer, String, TransactionResponse) {
+    let server = create_test_server().await;
+    let timestamp = Utc::now().timestamp_nanos_opt().unwrap();
+    let auth = register_unique_test_user(&server, &format!("{}_{}", suffix, timestamp)).await;
+    let person = create_test_person(&server, &auth.token, "Arya").await;
+    let response = post_authenticated(
+        &server,
+        "/api/v1/debt-transactions",
+        &auth.token,
+        &json!({
+            "payer_person_id": person.id,
+            "currency": "EUR",
+            "title": "Dinner",
+            "amount": -30.0,
+            "date": "2026-02-18T20:00:00Z",
+            "total_cost": 90.0,
+            "expense_participants": participants(shares),
+        }),
+    )
+    .await;
+    assert_status(&response, 201);
+    let created = extract_json(response);
+    (server, auth.token, created)
+}
+
+fn participants(shares: &[(&str, &str)]) -> serde_json::Value {
+    shares
+        .iter()
+        .enumerate()
+        .map(|(i, (paid, owed))| {
+            json!({"name": format!("Person {}", i), "paid_share": paid, "owed_share": owed})
+        })
+        .collect()
+}
+
+/// The stored `(total_cost, paid shares, amount)`, read back through the API.
+async fn stored_expense(
+    server: &axum_test::TestServer,
+    token: &str,
+    id: uuid::Uuid,
+) -> (String, Vec<String>, String) {
+    let response = get_authenticated(server, &format!("/api/v1/transactions/{}", id), token).await;
+    assert_status(&response, 200);
+    let txn: TransactionResponse = extract_json(response);
+    let meta = txn.debt_metadata.expect("debt_metadata");
+    let paid = meta
+        .expense_participants
+        .expect("expense_participants")
+        .into_iter()
+        .map(|p| p.paid_share)
+        .collect();
+    (meta.total_cost, paid, txn.amount)
+}
+
+#[tokio::test]
+async fn test_saving_with_two_payers_keeps_both_paid_shares() {
+    let shares = [
+        ("10.00", "30.00"),
+        ("80.00", "35.00"),
+        ("0.00", "15.00"),
+        ("0.00", "10.00"),
+    ];
+    let (server, token, created) = expense_with_shares("twopayers", &shares).await;
+
+    let response = put_authenticated(
+        &server,
+        &format!("/api/v1/debt-transactions/{}/metadata", created.id),
+        &token,
+        &json!({"total_cost": 90.0, "expense_participants": participants(&shares)}),
+    )
+    .await;
+    assert_status(&response, 200);
+
+    let (total, paid, _) = stored_expense(&server, &token, created.id).await;
+    assert_eq!(total, "90.00");
+    assert_eq!(paid, ["10.00", "80.00", "0.00", "0.00"]);
+}
+
+#[tokio::test]
+async fn test_a_single_payers_share_follows_a_changed_total() {
+    let (server, token, created) =
+        expense_with_shares("onepayer", &[("0.00", "30.00"), ("90.00", "60.00")]).await;
+
+    let response = put_authenticated(
+        &server,
+        &format!("/api/v1/debt-transactions/{}/metadata", created.id),
+        &token,
+        &json!({
+            "total_cost": 100.5,
+            "expense_participants": participants(&[("0.00", "40.50"), ("90.00", "60.00")]),
+        }),
+    )
+    .await;
+    assert_status(&response, 200);
+
+    let (total, paid, amount) = stored_expense(&server, &token, created.id).await;
+    assert_eq!(total, "100.50");
+    assert_eq!(paid, ["0.00", "100.50"]);
+    assert_eq!(amount, "-40.50");
+}
+
+#[tokio::test]
+async fn test_two_payers_that_do_not_add_up_are_refused() {
+    let (server, token, created) =
+        expense_with_shares("paidmismatch", &[("10.00", "30.00"), ("80.00", "60.00")]).await;
+    let before = stored_expense(&server, &token, created.id).await;
+
+    let response = put_authenticated(
+        &server,
+        &format!("/api/v1/debt-transactions/{}/metadata", created.id),
+        &token,
+        &json!({
+            "total_cost": 95.0,
+            "expense_participants": participants(&[("10.00", "35.00"), ("80.00", "60.00")]),
+        }),
+    )
+    .await;
+    assert_status(&response, 422);
+    let body = response.text();
+    assert!(
+        body.contains("Paid shares add up to 90.00, but the total cost is 95.00"),
+        "the refusal must name both figures: {}",
+        body
+    );
+
+    assert_eq!(
+        stored_expense(&server, &token, created.id).await,
+        before,
+        "a refused save must change nothing"
+    );
+}

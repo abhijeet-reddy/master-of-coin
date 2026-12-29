@@ -5,6 +5,11 @@ import {
   expectNoConsoleErrors,
 } from "../../helpers/assertions";
 import {
+  createAccount,
+  removeAccount,
+  uniqueName,
+} from "../../helpers/accounts";
+import {
   createTransfer,
   createTx,
   openLedger,
@@ -85,6 +90,42 @@ test.describe("Duplicate transaction", () => {
     await expect(
       page.getByRole("button", { name: title, exact: true }),
     ).toHaveCount(2);
+  });
+
+  test("a copy from an archived account asks for an account first (#254)", async ({
+    authenticatedPage: page,
+  }) => {
+    const title = tag("E2E dup archived ");
+    const name = uniqueName("E2E dup old");
+    // The first call reads the token from the app, so load it before the API is used.
+    await openLedger(page);
+    const old = await createAccount(page, name, { type: "CHECKING" });
+    const tx = await createTx(page, title, -20, { account_id: old.id });
+    // It has a transaction, so this archives it.
+    await removeAccount(page, old.id);
+
+    await page.goto(`/transactions/${tx.id}`);
+    await page.getByRole("button", { name: "Duplicate" }).click();
+    const dialog = await expectPrefilledCopy(page, title, "20");
+    const account = dialog.getByRole("combobox", { name: /^Account/ });
+    await expect(account).toHaveText("Pick an account");
+    await dialog.getByRole("button", { name: "Add copy" }).click();
+    await expect(
+      dialog.getByText("Pick the account it was paid from"),
+    ).toBeVisible();
+
+    await account.click();
+    const option = page.getByRole("option").first();
+    await expect(page.getByRole("option", { name })).toHaveCount(0);
+    await option.click();
+    await dialog.getByRole("button", { name: "Add copy" }).click();
+    await expect(dialog).toBeHidden();
+
+    // The archived account still has only the original.
+    await openLedger(page, `account=${old.id}`);
+    await expect(
+      page.getByRole("button", { name: title, exact: true }),
+    ).toHaveCount(1);
   });
 
   test("cancel closes the copy without creating anything", async ({

@@ -19,7 +19,7 @@ import {
   buttonClass,
 } from '@/ui';
 import {
-  useAccountList,
+  useAccountsWithArchived,
   useCategoryList,
   useRates,
   useRecentTransactions,
@@ -34,7 +34,11 @@ import styles from './Dashboard.module.css';
 
 /** The latest transactions; each title opens the transaction. */
 export function RecentActivityPanel() {
-  const query = combineQueries(useRecentTransactions(), useAccountList(), useCategoryList());
+  const query = combineQueries(
+    useRecentTransactions(),
+    useAccountsWithArchived(),
+    useCategoryList()
+  );
   const people = usePeople();
   const { prefs } = usePreferences();
   const base = prefs.default_currency;

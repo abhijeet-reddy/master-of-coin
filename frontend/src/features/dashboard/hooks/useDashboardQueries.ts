@@ -5,7 +5,7 @@
  * fetch the same thing twice.
  */
 import { useQuery } from '@tanstack/react-query';
-import { getAccounts } from '@/api/accounts';
+import { getAccounts, getAccountsWithArchived } from '@/api/accounts';
 import {
   getCategorySpend,
   getMonthlyTotals,
@@ -68,6 +68,10 @@ export const useMonthlyTotals = () =>
   });
 
 export const useAccountList = () => useQuery({ queryKey: keys.accounts.all, queryFn: getAccounts });
+
+/** Archived accounts too, to name the account of a transaction made before it was archived. */
+export const useAccountsWithArchived = () =>
+  useQuery({ queryKey: keys.accounts.withArchived, queryFn: getAccountsWithArchived });
 
 export const useCategoryList = () =>
   useQuery({ queryKey: keys.categories.all, queryFn: getCategories, staleTime: 5 * MINUTE });

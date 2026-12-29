@@ -32,38 +32,60 @@ export const useCategories = () =>
 /** Default GET /accounts: archived accounts are left out, so the pickers never offer them. */
 export const useAccounts = () => useQuery({ queryKey: keys.accounts.all, queryFn: getAccounts });
 
-/**
- * The ids to ask GET /transactions for. It answers 404 when any id is gone, so
- * a deleted category or account is left out while others remain. When every
- * category is gone, `categoryDeleted` is true and there is nothing to ask for.
- * `ready` is false until that can be told.
- */
-export function useCountedScope(
-  filters: BudgetFilters | undefined
-): BudgetScope & { ready: boolean; categoryDeleted: boolean } {
-  const { categoryIds, accountIds } = scopeOf(filters);
-  const categories = useCategories();
-  const noneFound = allDeleted(categoryIds, categories.data);
-  // The cached list may predate a category added elsewhere, so read it again before saying so.
-  const recheck = useQuery({
-    queryKey: keys.categories.all,
-    queryFn: getCategories,
-    enabled: noneFound,
-    staleTime: 0,
-  });
-  const accounts = useQuery({
+/** Archived accounts included: an account missing from this list was deleted. */
+export const useAccountsWithArchived = (enabled = true) =>
+  useQuery({
     queryKey: keys.accounts.withArchived,
     queryFn: getAccountsWithArchived,
-    enabled: accountIds.length > 1,
+    enabled,
   });
+
+export interface CountedScope extends BudgetScope {
+  /** False until it can be told what still exists. */
+  ready: boolean;
+  /** Every picked category is gone. */
+  categoryDeleted: boolean;
+  /** Every picked account is gone. */
+  accountDeleted: boolean;
+  /** Either of the two: there is nothing to ask for. */
+  nothingToCount: boolean;
+}
+
+/**
+ * The ids to ask GET /transactions for. It answers 404 when any id is gone, so
+ * a deleted category or account is left out while others remain.
+ */
+export function useCountedScope(filters: BudgetFilters | undefined): CountedScope {
+  const { categoryIds, accountIds } = scopeOf(filters);
+  const categories = useCategories();
+  const accounts = useAccountsWithArchived(accountIds.length > 0);
+  const noCategory = allDeleted(categoryIds, categories.data);
+  const noAccount = allDeleted(accountIds, accounts.data);
+  // A cached list may predate an item added elsewhere, so read it again before saying so.
+  const categoryRecheck = useQuery({
+    queryKey: keys.categories.all,
+    queryFn: getCategories,
+    enabled: noCategory,
+    staleTime: 0,
+  });
+  const accountRecheck = useQuery({
+    queryKey: keys.accounts.withArchived,
+    queryFn: getAccountsWithArchived,
+    enabled: noAccount,
+    staleTime: 0,
+  });
+  const ready =
+    (categoryIds.length === 0 || !categories.isPending) &&
+    (!noCategory || categoryRecheck.isFetchedAfterMount) &&
+    (accountIds.length === 0 || !accounts.isPending) &&
+    (!noAccount || accountRecheck.isFetchedAfterMount);
   return {
     categoryIds: dropDeleted(categoryIds, categories.data),
     accountIds: dropDeleted(accountIds, accounts.data),
-    categoryDeleted: noneFound && recheck.isFetchedAfterMount,
-    ready:
-      (categoryIds.length === 0 || !categories.isPending) &&
-      (!noneFound || recheck.isFetchedAfterMount) &&
-      (accountIds.length < 2 || !accounts.isPending),
+    ready,
+    categoryDeleted: ready && noCategory,
+    accountDeleted: ready && noAccount,
+    nothingToCount: ready && (noCategory || noAccount),
   };
 }
 
@@ -72,7 +94,7 @@ export function usePeriodSpend(
   window: { start: string; end: string } | null,
   filters: BudgetFilters | undefined
 ) {
-  const { categoryIds, accountIds, ready, categoryDeleted } = useCountedScope(filters);
+  const { categoryIds, accountIds, ready, nothingToCount } = useCountedScope(filters);
   const params: QueryParams = {
     start_date: window ? `${window.start}T00:00:00Z` : '',
     end_date: window ? `${window.end}T23:59:59Z` : '',
@@ -83,7 +105,7 @@ export function usePeriodSpend(
   return useQuery({
     queryKey: keys.transactions.complete(params),
     queryFn: () => getAllTransactions(params),
-    enabled: !!window && ready && !categoryDeleted,
+    enabled: !!window && ready && !nothingToCount,
     placeholderData: keepPreviousData,
   });
 }

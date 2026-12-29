@@ -15,7 +15,12 @@ import {
   type SelectOption,
 } from '@/ui';
 import { PERIOD_OPTIONS } from '../forms/budgetForm';
-import { useAccounts, useBudgetRanges, useCategories } from '../hooks/useBudgetQueries';
+import {
+  useAccounts,
+  useAccountsWithArchived,
+  useBudgetRanges,
+  useCategories,
+} from '../hooks/useBudgetQueries';
 import { useBudgetForm } from '../hooks/useBudgetForm';
 import { missingIds, scopeOf } from '../lib/budgetScope';
 import { currentRange } from '../lib/budgetsModel';
@@ -64,6 +69,7 @@ function BudgetForm({ open, onOpenChange, budget, range }: Props & { range?: Bud
   const errors = formState.errors;
   const categories = useCategories();
   const accounts = useAccounts();
+  const allAccounts = useAccountsWithArchived(!!budget);
 
   const categoryOptions = useMemo<SelectOption[]>(() => {
     const opts: SelectOption[] = [];
@@ -78,10 +84,15 @@ function BudgetForm({ open, onOpenChange, budget, range }: Props & { range?: Bud
     for (const a of accounts.data ?? [])
       opts.push({ value: a.id, label: a.name, hint: String(a.currency) });
     // The picker never offers archived accounts, but keep the ones a budget already uses.
-    for (const id of missingIds(scopeOf(budget?.filters).accountIds, accounts.data))
-      opts.push({ value: id, label: 'Archived account' });
+    const picked = scopeOf(budget?.filters).accountIds;
+    const deleted = missingIds(picked, allAccounts.data);
+    for (const id of missingIds(picked, accounts.data))
+      opts.push({
+        value: id,
+        label: deleted.includes(id) ? 'Deleted account' : 'Archived account',
+      });
     return opts;
-  }, [accounts.data, budget]);
+  }, [accounts.data, allAccounts.data, budget]);
 
   const editingRange = !f.creating && !!range;
   return (

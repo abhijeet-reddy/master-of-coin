@@ -2416,3 +2416,190 @@ async fn test_a_failed_sync_releases_the_transaction() {
     .expect("The next sync succeeds");
     assert_eq!(result["status"], "created");
 }
+
+// ============================================================================
+// Deleting a transaction while its sync runs leaves no expense behind (#220)
+// ============================================================================
+
+impl MatcherFixture {
+    /// Move the transaction in or out of the trash, as the handler does before it
+    /// calls the sync service.
+    fn set_trashed(&self, transaction_id: Uuid, trashed: bool) {
+        use master_of_coin_backend::schema::transactions;
+
+        diesel::update(transactions::table.find(transaction_id))
+            .set(transactions::is_deleted.eq(trashed))
+            .execute(&mut self.pool.get().expect("Failed to get DB connection"))
+            .expect("Failed to move the transaction");
+    }
+
+    /// The provider holds nothing, and every record says its expense was deleted.
+    fn assert_expense_deleted(&self, transaction_id: Uuid) {
+        let expenses = self.stub.expense_ids();
+        assert!(expenses.is_empty(), "Left on the provider: {expenses:?}");
+        let records = self.records(transaction_id);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].sync_status, "deleted");
+    }
+}
+
+/// Start `sync` on its own task and return once it is past its search and inside its
+/// create, so no record names the new expense yet.
+async fn start_until_creating<T: Send + 'static>(
+    fx: &MatcherFixture,
+    sync: impl std::future::Future<Output = T> + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
+    let running = tokio::spawn(sync);
+    tokio::time::sleep(SLOW_PROVIDER * 3 / 2).await;
+    assert_eq!(fx.stub.created_count(), 0, "The create is still on the way");
+    running
+}
+
+/// The reported case. Restoring afterwards must still bring the expense back.
+#[tokio::test]
+async fn test_delete_during_a_sync_deletes_the_expense_it_creates() {
+    for provider_type in [SplitProviderType::Splitwise, SplitProviderType::SplitPro] {
+        let fx = setup_matcher_fixture(provider_type);
+        let transaction = fx.add_transaction("Dinner", "-58.40", "29.20", "2026-10-03T12:00:00Z");
+        fx.stub.respond_after(SLOW_PROVIDER);
+        let service = fx.service.clone();
+        let sync = start_until_creating(
+            &fx,
+            async move { service.sync_transaction(transaction).await },
+        )
+        .await;
+
+        fx.set_trashed(transaction, true);
+        fx.service
+            .on_transaction_soft_deleted(transaction)
+            .await
+            .expect("The remote delete succeeds");
+
+        let synced = sync.await.unwrap().expect("The running sync succeeds");
+        assert_eq!(synced["status"], "created");
+        assert_eq!(fx.stub.created_count(), 1);
+        fx.assert_expense_deleted(transaction);
+
+        fx.set_trashed(transaction, false);
+        fx.service
+            .on_transaction_restored(transaction)
+            .await
+            .expect("The restore succeeds");
+        fx.assert_one_linked_expense(transaction);
+    }
+}
+
+/// The bulk sync job creates from the worker process, the delete runs in the server.
+#[tokio::test]
+async fn test_delete_during_a_worker_sync_deletes_the_expense_it_creates() {
+    let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+    let transaction = fx.add_transaction("Dinner", "-58.40", "29.20", "2026-10-03T12:00:00Z");
+    fx.stub.respond_after(SLOW_PROVIDER);
+    let worker = fx.service_with_own_pool(3).for_sync_run();
+    let sync = start_until_creating(
+        &fx,
+        async move { worker.sync_transaction(transaction).await },
+    )
+    .await;
+
+    fx.set_trashed(transaction, true);
+    fx.service
+        .on_transaction_soft_deleted(transaction)
+        .await
+        .expect("The remote delete succeeds");
+
+    sync.await.unwrap().expect("The worker's sync succeeds");
+    fx.assert_expense_deleted(transaction);
+}
+
+/// A sync that gets its turn after the delete must not bring the expense back, or
+/// create a first one, whichever way it was started.
+#[tokio::test]
+async fn test_a_trashed_transaction_is_never_pushed() {
+    let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+    let never_synced = fx.add_transaction("Coffee", "-7.10", "3.55", "2026-10-03T12:00:00Z");
+    let synced = fx.add_transaction("Dinner", "-58.40", "29.20", "2026-10-03T12:00:00Z");
+    fx.service
+        .sync_transaction(synced)
+        .await
+        .expect("The first sync succeeds");
+    let expense_id = fx.stub.expense_ids().remove(0);
+    for transaction in [never_synced, synced] {
+        fx.set_trashed(transaction, true);
+        fx.service
+            .on_transaction_soft_deleted(transaction)
+            .await
+            .expect("The remote delete succeeds");
+    }
+
+    for transaction in [never_synced, synced] {
+        let results = [
+            fx.service.sync_transaction(transaction).await,
+            fx.service.sync_on_update(transaction).await,
+            fx.service
+                .resolve_mismatch(transaction, &expense_id, "push")
+                .await,
+            fx.service
+                .resolve_mismatch(transaction, &expense_id, "pull")
+                .await,
+        ];
+        for result in results {
+            let error = result.expect_err("A trashed transaction is refused");
+            assert!(
+                matches!(&error, master_of_coin_backend::errors::ApiError::Conflict(m) if m.contains("in the trash")),
+                "{error:?}"
+            );
+        }
+    }
+
+    assert_eq!(
+        fx.stub.created_count(),
+        1,
+        "Only the sync before the delete"
+    );
+    assert!(fx.records(never_synced).is_empty());
+    fx.assert_expense_deleted(synced);
+}
+
+/// Every other caller that deletes expenses waits for the running sync too, and the
+/// ones that run inside a locked sync do not wait for themselves.
+#[tokio::test]
+async fn test_expense_deletes_wait_for_the_running_sync_and_never_for_themselves() {
+    let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+    let transaction = fx.add_transaction("Dinner", "-58.40", "29.20", "2026-10-03T12:00:00Z");
+    fx.stub.respond_after(SLOW_PROVIDER);
+    let service = fx.service.clone();
+    let sync = start_until_creating(
+        &fx,
+        async move { service.sync_transaction(transaction).await },
+    )
+    .await;
+
+    fx.service
+        .release_expenses(transaction)
+        .await
+        .expect("Nothing to release");
+    assert_eq!(fx.stub.created_count(), 1, "It waited for the create");
+    sync.await.unwrap().expect("The running sync succeeds");
+
+    // The delete fails, and the retry of a trashed transaction repeats that delete
+    // while it holds the lock.
+    fx.set_trashed(transaction, true);
+    fx.stub.fail_deletes(Some("HTTP 503"));
+    fx.service
+        .on_transaction_soft_deleted(transaction)
+        .await
+        .expect_err("The remote delete fails");
+    fx.stub.fail_deletes(None);
+    let record_id = fx.records(transaction)[0].id;
+    let retried = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        fx.service.retry_failed_sync(record_id),
+    )
+    .await
+    .expect("The retry must not wait for its own lock")
+    .expect("The retry succeeds");
+
+    assert_eq!(retried.sync_status, "deleted");
+    fx.assert_expense_deleted(transaction);
+}

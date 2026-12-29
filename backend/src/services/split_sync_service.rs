@@ -86,6 +86,8 @@ impl SplitSyncService {
     /// the worker (#198).
     ///
     /// Every public entry point that can end in `create_expense` goes through here, and
+    /// so does every one that deletes the transaction's expenses: a delete that ran
+    /// beside a create would not see that expense and would leave it behind (#220).
     /// `work` must read the transaction and its sync records itself: what the caller
     /// read before waiting may be out of date. `work` must not call another entry point
     /// that takes the lock, or it would wait for itself.
@@ -245,7 +247,19 @@ impl SplitSyncService {
     /// A failed provider call marks that expense's records `failed` with the reason,
     /// so the divergence is visible and retryable, and is returned as an error.
     /// Does nothing if the transaction is not (or no longer) in the trash.
+    ///
+    /// Waits for a sync of this transaction that is still running, so the expense that
+    /// sync creates is recorded by then and is deleted too (#220).
     pub async fn on_transaction_soft_deleted(&self, transaction_id: Uuid) -> ApiResult<()> {
+        self.with_transaction_lock(transaction_id, move |service| async move {
+            service.delete_trashed_expenses(transaction_id).await
+        })
+        .await
+    }
+
+    /// The work of [`Self::on_transaction_soft_deleted`], for callers that already hold
+    /// the transaction's lock.
+    async fn delete_trashed_expenses(&self, transaction_id: Uuid) -> ApiResult<()> {
         let transaction = self.find_transaction(transaction_id)?;
         if !transaction.is_deleted {
             return Ok(());
@@ -341,6 +355,15 @@ impl SplitSyncService {
     /// `failed` with the reason, so the divergence is visible and retryable, and is
     /// returned as an error. An expense that a split links again is left alone.
     pub async fn release_expenses(&self, transaction_id: Uuid) -> ApiResult<()> {
+        self.with_transaction_lock(transaction_id, move |service| async move {
+            service.delete_released_expenses(transaction_id).await
+        })
+        .await
+    }
+
+    /// The work of [`Self::release_expenses`], for callers that already hold the
+    /// transaction's lock.
+    async fn delete_released_expenses(&self, transaction_id: Uuid) -> ApiResult<()> {
         let records =
             SplitSyncRecordRepository::find_released_by_transaction_id(&self.pool, transaction_id)?;
 
@@ -413,6 +436,20 @@ impl SplitSyncService {
                 Err(message)
             }
         }
+    }
+
+    /// Refuse to push, link or pull a transaction that is in the trash (#220).
+    ///
+    /// Its delete has already removed the remote expense, or is waiting for the lock to
+    /// do so. A sync now would bring the expense back for a deleted transaction.
+    fn refuse_trashed(transaction: &Transaction) -> ApiResult<()> {
+        if transaction.is_deleted {
+            return Err(ApiError::Conflict(
+                "The transaction is in the trash. Restore it before syncing its splits."
+                    .to_string(),
+            ));
+        }
+        Ok(())
     }
 
     fn find_transaction(&self, transaction_id: Uuid) -> ApiResult<Transaction> {
@@ -673,7 +710,7 @@ impl SplitSyncService {
             .await?;
 
         if transaction.is_deleted {
-            self.on_transaction_soft_deleted(transaction.id).await?;
+            self.delete_trashed_expenses(transaction.id).await?;
             return SplitSyncRecordRepository::find_by_id(&self.pool, sync_record_id)?
                 .ok_or_else(|| ApiError::NotFound("Sync record not found".to_string()));
         }
@@ -2046,6 +2083,7 @@ impl SplitSyncService {
     async fn sync_all_buckets(&self, transaction_id: Uuid) -> ApiResult<serde_json::Value> {
         let (transaction, splits_with_configs) =
             self.fetch_transaction_and_splits(transaction_id).await?;
+        Self::refuse_trashed(&transaction)?;
 
         if splits_with_configs.is_empty() {
             return Err(ApiError::BadRequest(
@@ -2465,7 +2503,7 @@ impl SplitSyncService {
     /// caller sees it, and the failed record keeps it visible.
     pub async fn sync_on_update(&self, transaction_id: Uuid) -> ApiResult<serde_json::Value> {
         self.with_transaction_lock(transaction_id, move |service| async move {
-            let released = service.release_expenses(transaction_id).await;
+            let released = service.delete_released_expenses(transaction_id).await;
             let pushed = service.push_on_update(transaction_id).await;
             released.and(pushed)
         })
@@ -2475,6 +2513,7 @@ impl SplitSyncService {
     async fn push_on_update(&self, transaction_id: Uuid) -> ApiResult<serde_json::Value> {
         let (transaction, splits_with_configs) =
             self.fetch_transaction_and_splits(transaction_id).await?;
+        Self::refuse_trashed(&transaction)?;
 
         if splits_with_configs.is_empty() {
             return Ok(serde_json::json!({
@@ -2768,8 +2807,25 @@ impl SplitSyncService {
         external_expense_id: &str,
         action: &str,
     ) -> ApiResult<serde_json::Value> {
+        let external_expense_id = external_expense_id.to_string();
+        let action = action.to_string();
+        self.with_transaction_lock(transaction_id, move |service| async move {
+            service
+                .resolve_against_expense(transaction_id, &external_expense_id, &action)
+                .await
+        })
+        .await
+    }
+
+    async fn resolve_against_expense(
+        &self,
+        transaction_id: Uuid,
+        external_expense_id: &str,
+        action: &str,
+    ) -> ApiResult<serde_json::Value> {
         let (transaction, splits_with_configs) =
             self.fetch_transaction_and_splits(transaction_id).await?;
+        Self::refuse_trashed(&transaction)?;
 
         let grouped = self.group_splits_by_provider(splits_with_configs);
 

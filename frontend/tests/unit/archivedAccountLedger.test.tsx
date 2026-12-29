@@ -1,7 +1,8 @@
 /**
  * Transactions of an archived account keep that account's name and currency (#225). The
  * default `GET /accounts` leaves archived accounts out, so everything reading the ledger
- * context printed "Unknown account" and counted the pounds as euros.
+ * context printed "Unknown account" and counted the pounds as euros. The dashboard's recent
+ * activity has its own lookup and had the same fault (#241).
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, render, renderHook, screen, waitFor, within } from '@testing-library/react';
@@ -11,6 +12,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { apiClient } from '@/api/client';
 import { AccountType, type Account, type Transaction } from '@/api/types';
 import { monthlySpend } from '@/features/categories/lib/categoriesModel';
+import { RecentActivityPanel } from '@/features/dashboard/components/RecentActivityPanel';
 import { AccountLedger } from '@/features/transactions/components/AccountLedger';
 import { useLedgerContext } from '@/features/transactions/hooks/useTxQueries';
 import { scopedFlows } from '@/features/transactions/lib/ledger';
@@ -149,6 +151,16 @@ describe('transactions of an archived account (#225)', () => {
     const row = await screen.findByRole('listitem', { name: 'Pub' });
     await waitFor(() => expect(seen(row)).toContain('Old pounds'));
     expect(seen(row)).toContain('-£20.00');
+  });
+
+  it('dashboard recent activity keeps the name, currency and conversion (#241)', async () => {
+    render(<RecentActivityPanel />, { wrapper: wrap('/dashboard') });
+    const row = (await screen.findByRole('link', { name: 'Pub' })).closest('tr')!;
+    expect(seen(row)).toContain('Old pounds');
+    expect(seen(row)).toContain('-£20.00');
+    expect(seen(row)).not.toContain('Unknown account');
+    // Rates load because the archived account is foreign: 20 GBP at 0.8 GBP per EUR.
+    await waitFor(() => expect(seen(row)).toContain('€25.00'));
   });
 
   it('totals built from the ledger context convert it', async () => {

@@ -63,6 +63,45 @@ test("the totals show the full amount at every width (#203)", async ({
 });
 
 /**
+ * The note in the panel header (#245). Title and note were held on one row, so
+ * on a phone the end of the note ran past the panel, which cuts it off.
+ */
+test("the header note is whole at every width (#245)", async ({
+  authenticatedPage: page,
+}) => {
+  const errors = collectConsoleErrors(page);
+  await openAccounts(page);
+
+  for (const { title, note } of [
+    { title: "Total balance", note: /base, \d+ currenc(y|ies)$/ },
+    { title: "Exposure by type", note: /equivalent$/ },
+  ]) {
+    const head = page
+      .getByRole("region", { name: title, exact: true })
+      .locator("header");
+    await expect(head.getByText(note)).toBeVisible();
+
+    for (const width of [320, 340, 360, 390, 761, 1181, 1440]) {
+      await page.setViewportSize({ width, height: 800 });
+      // Polled: the panel wipes in when the page opens.
+      await expect(async () => {
+        const past = await head.evaluate((el) => {
+          const text = document.createRange();
+          text.selectNodeContents(el);
+          const gutter = parseFloat(getComputedStyle(el).paddingRight);
+          return (
+            text.getBoundingClientRect().right -
+            (el.getBoundingClientRect().right - gutter)
+          );
+        });
+        expect(past, `${title} at ${width}px`).toBeLessThanOrEqual(0.5);
+      }).toPass({ timeout: 5000 });
+    }
+  }
+  expectNoConsoleErrors(errors);
+});
+
+/**
  * The large figure itself (#222). Its size followed the window, not its panel,
  * so at laptop widths the panel cut off the cents. The other pages with a
  * figure this large share the rule.

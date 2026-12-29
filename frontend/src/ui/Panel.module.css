@@ -11,9 +11,11 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  /* A long note drops below the title on a phone, instead of running past the panel edge. */
+  flex-wrap: wrap;
+  gap: 6px 10px;
   min-height: 38px;
-  padding: 0 14px;
+  padding: 7px 14px;
   border-bottom: 1px solid var(--line);
 }
 .title {
@@ -39,6 +41,9 @@
   align-items: center;
   gap: 10px;
   min-width: 0;
+  /* A button here may use the header's padding, so it doesn't make a one-row header taller. */
+  min-height: 24px;
+  margin-block: -6px;
 }
 .body {
   padding: 14px;

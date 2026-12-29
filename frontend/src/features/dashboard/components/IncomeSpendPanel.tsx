@@ -1,7 +1,7 @@
 import { BarChart } from '@/charts';
 import { DateStyle, SignDisplay } from '@/lib/format';
 import { usePreferences } from '@/lib/preferences';
-import { EmptyState, Money, MoneySize, Panel, Skeleton, Stat, StatGroup } from '@/ui';
+import { EmptyState, Panel, Skeleton, Stat, StatGroup, TotalFigure } from '@/ui';
 import { MONTHS, useMonthlyTotals } from '../hooks/useDashboardQueries';
 import { isQuietSeries, monthDate, monthlyStats, type MonthlyStats } from '../lib/dashboardModel';
 import { PanelState } from '@/ui/PanelState';
@@ -47,32 +47,18 @@ function Body({ stats }: { stats: MonthlyStats }) {
     : '';
   return (
     <>
-      <StatGroup label={`Income and spend, ${month}`}>
+      <StatGroup label={`Income and spend, ${month}`} fit>
         <Stat
           label={`${month} income`}
-          value={
-            <Money
-              amount={stats.current?.income ?? 0}
-              sign={SignDisplay.Always}
-              size={MoneySize.Medium}
-            />
-          }
+          value={<TotalFigure amount={stats.current?.income ?? 0} sign={SignDisplay.Always} />}
         />
         <Stat
           label={`${month} spend`}
-          value={
-            <Money
-              amount={-(stats.current?.spend ?? 0)}
-              sign={SignDisplay.Always}
-              size={MoneySize.Medium}
-            />
-          }
+          value={<TotalFigure amount={-(stats.current?.spend ?? 0)} sign={SignDisplay.Always} />}
         />
         <Stat
           label={`${MONTHS}M avg spend`}
-          value={
-            <Money amount={stats.avgSpend ?? 0} sign={SignDisplay.Never} size={MoneySize.Medium} />
-          }
+          value={<TotalFigure amount={stats.avgSpend ?? 0} sign={SignDisplay.Never} />}
         />
         <Stat
           label="Savings rate"

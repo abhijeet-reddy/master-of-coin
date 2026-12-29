@@ -15,15 +15,29 @@ import {
  * cells were narrower than a five-digit amount at 1280px, so the last digit was
  * cut off. The amounts here are longer still, and go below that width too. The
  * figures under net worth, on the dashboard and in the report, were cut the
- * same way on phones (#246).
+ * same way on phones (#246), and the dashboard's income and spend on laptops too
+ * (#256): the opening balances count as this month's income and spend.
  */
-for (const { path, group, issue } of [
-  { path: "/accounts", group: "Totals", issue: "#203" },
-  { path: "/", group: "Assets and liabilities", issue: "#246" },
+const BALANCES = ["Assets", "Liabilities"];
+for (const { path, group, labels, issue } of [
+  { path: "/accounts", group: "Totals", labels: BALANCES, issue: "#203" },
+  {
+    path: "/",
+    group: "Assets and liabilities",
+    labels: BALANCES,
+    issue: "#246",
+  },
   {
     path: "/reports?tab=net-worth",
     group: "Change over the period",
+    labels: BALANCES,
     issue: "#246",
+  },
+  {
+    path: "/",
+    group: /^Income and spend, /,
+    labels: [/ income$/, / spend$/],
+    issue: "#256",
   },
 ]) {
   test(`the totals on ${path} show the full amount at every width (${issue})`, async ({
@@ -44,10 +58,12 @@ for (const { path, group, issue } of [
 
       for (const width of [320, 360, 761, 1181, 1280, 1440, 1920]) {
         await page.setViewportSize({ width, height: 800 });
-        for (const label of ["Assets", "Liabilities"]) {
+        for (const label of labels) {
+          // The first match: "12M avg spend" comes after this month's spend.
           const value = totals
             .getByRole("term")
             .filter({ hasText: label })
+            .first()
             .locator("xpath=following-sibling::dd[1]");
           // Polled: the figure counts up when the page opens.
           await expect(async () => {
@@ -73,6 +89,35 @@ for (const { path, group, issue } of [
     }
   });
 }
+
+/** Four ordinary figures keep two rows of two on a phone, not three and one (#256). */
+test("income and spend stay two by two on a phone (#256)", async ({
+  authenticatedPage: page,
+}) => {
+  // Fixed figures: other specs leave large amounts in the shared user's month.
+  await page.route(/\/analytics\/monthly\?/, (route) =>
+    route.fulfill({
+      json: [
+        { month: "2026-05", income: "250.00", spend: "40.50", net: "209.50" },
+      ],
+    }),
+  );
+  await page.goto("/");
+  const cells = page.getByLabel(/^Income and spend, /).locator("> div");
+  await expect(cells).toHaveCount(4);
+
+  for (const width of [390, 430, 760]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(async () => {
+      const tops = await cells.evaluateAll((all) =>
+        all.map((cell) => (cell as HTMLElement).offsetTop),
+      );
+      expect(tops[1], `row one at ${width}px`).toBe(tops[0]);
+      expect(tops[2], `row two at ${width}px`).toBeGreaterThan(tops[0]);
+      expect(tops[3], `row two at ${width}px`).toBe(tops[2]);
+    }).toPass({ timeout: 5000 });
+  }
+});
 
 /**
  * The note in the panel header (#245). Title and note were held on one row, so

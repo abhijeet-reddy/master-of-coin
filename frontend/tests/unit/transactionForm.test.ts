@@ -66,6 +66,13 @@ describe('txFormDefaults', () => {
       splits: [],
     });
   });
+  it('duplicate keeps the account only when the picker offers it (#254)', () => {
+    const src = { mode: TxFormMode.Duplicate, tx: existing, baseCurrency: 'EUR' };
+    expect(txFormDefaults(src, now).account_id).toBe('');
+    expect(txFormDefaults({ ...src, copyAccountId: existing.account_id }, now).account_id).toBe(
+      existing.account_id
+    );
+  });
 });
 
 describe('txFormSchema', () => {

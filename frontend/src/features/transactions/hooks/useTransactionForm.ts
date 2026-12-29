@@ -11,10 +11,11 @@ import {
   type TxFormSource,
   type TxFormValues,
 } from '../forms/transactionForm';
+import { spendingAccounts } from '../lib/options';
 import { useAccounts } from './useTxQueries';
 import { useSaveTransaction } from './useTxMutations';
 
-export type TxFormInput = Omit<TxFormSource, 'baseCurrency' | 'sourceCurrency'>;
+export type TxFormInput = Omit<TxFormSource, 'baseCurrency' | 'sourceCurrency' | 'copyAccountId'>;
 
 const FIELDS = new Set(Object.keys(txFormSchema.shape));
 
@@ -30,6 +31,12 @@ export function useTransactionForm(input: TxFormInput, onSaved: () => void) {
   const debtAccount = input.tx?.debt_metadata
     ? accounts.data?.find((a) => a.id === input.tx?.account_id)
     : undefined;
+  // The account a copy would go into, and whether the picker still offers it (#254).
+  const copied =
+    input.mode === TxFormMode.Duplicate && !input.tx?.debt_metadata
+      ? input.tx?.account_id
+      : undefined;
+  const copyAccountId = spendingAccounts(accounts.data).find((a) => a.id === copied)?.id;
 
   const defaults = useMemo(
     () =>
@@ -37,6 +44,7 @@ export function useTransactionForm(input: TxFormInput, onSaved: () => void) {
         ...input,
         baseCurrency: prefs.default_currency,
         sourceCurrency: debtAccount ? String(debtAccount.currency) : undefined,
+        copyAccountId,
       }),
     // Defaults are read once per opening; the dialog is keyed per opening.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -54,6 +62,19 @@ export function useTransactionForm(input: TxFormInput, onSaved: () => void) {
     if (debtCurrency && !form.getFieldState('payer_currency').isDirty)
       form.setValue('payer_currency', debtCurrency);
   }, [debtCurrency, form]);
+
+  // Accounts can load or change after the copy opens: fill in the source's account once it
+  // is known to be offered, and drop it if it no longer is. A picked account is left alone.
+  useEffect(() => {
+    if (!copied) return;
+    const current = form.getValues('account_id');
+    if (copyAccountId && !current) {
+      form.setValue('account_id', copyAccountId);
+      form.clearErrors('account_id');
+    } else if (!copyAccountId && current === copied) {
+      form.setValue('account_id', '');
+    }
+  }, [copied, copyAccountId, form]);
 
   const submit = form.handleSubmit(async (values) => {
     try {

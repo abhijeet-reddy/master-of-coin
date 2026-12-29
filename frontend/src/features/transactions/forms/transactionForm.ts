@@ -205,6 +205,8 @@ export interface TxFormSource {
   baseCurrency: string;
   /** For duplicates of paid-by-others rows: the payer's currency. */
   sourceCurrency?: string;
+  /** For duplicates: the source's account, only when the account picker offers it. */
+  copyAccountId?: string;
 }
 
 const abs = (v: string) => String(Math.abs(toNumber(v)));
@@ -238,13 +240,15 @@ export function txFormDefaults(src: TxFormSource, now: Date = new Date()): TxFor
   };
   if (!tx || mode === TxFormMode.Create) return blank;
   const debt = !!tx.debt_metadata;
+  // A copy is a new transaction, so it must not land in an account the picker hides (#254).
+  const accountId = mode === TxFormMode.Duplicate ? (src.copyAccountId ?? '') : tx.account_id;
   const shared = {
     ...blank,
     title: tx.title,
     amount: abs(tx.amount),
     kind: toNumber(tx.amount) >= 0 ? ('income' as const) : ('expense' as const),
     payer: debt ? ('other' as const) : ('self' as const),
-    account_id: debt ? '' : tx.account_id,
+    account_id: debt ? '' : accountId,
     payer_person_id: tx.debt_metadata?.payer_person_id ?? '',
     payer_currency: debt ? (src.sourceCurrency ?? src.baseCurrency) : src.baseCurrency,
     category_id: tx.category_id ?? '',

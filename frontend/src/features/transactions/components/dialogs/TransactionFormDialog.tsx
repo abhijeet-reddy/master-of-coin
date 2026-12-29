@@ -70,7 +70,7 @@ export function TransactionFormDialog({ open, onOpenChange, source }: Props) {
         <form id={formId} className={styles.form} onSubmit={(e) => void submit(e)} noValidate>
           <TransactionFields tx={editing} />
           {form.formState.errors.root?.message ? (
-            <FormAlert>{form.formState.errors.root.message}</FormAlert>
+            <FormAlert reveal>{form.formState.errors.root.message}</FormAlert>
           ) : null}
         </form>
       </FormProvider>

@@ -51,12 +51,7 @@ function AccountLedgerView({ account, canAdd }: AccountLedgerProps) {
   const archived = !!account.archived_at;
   const f = useTransactionFilters({ accountId: account.id, canAdd: canAdd && !archived });
   const query = useTransactionList(f.params);
-  const base = useLedgerContext();
-  // Archived accounts are not in the picker list; add this one so its rows keep their name and currency.
-  const ctx = useMemo(
-    () => ({ ...base, accounts: new Map(base.accounts).set(account.id, account) }),
-    [base, account]
-  );
+  const ctx = useLedgerContext();
   const selection = useBulkSelection();
   const drawer = useTxDrawer();
   const rows = query.data?.data;

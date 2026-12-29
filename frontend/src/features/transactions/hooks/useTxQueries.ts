@@ -4,7 +4,7 @@
  */
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
-import { getAccounts } from '@/api/accounts';
+import { getAccounts, getAccountsWithArchived } from '@/api/accounts';
 import { getMonthlyTotals } from '@/api/analytics';
 import { getCategories } from '@/api/categories';
 import { fetchExchangeRates } from '@/api/exchangeRates';
@@ -65,11 +65,17 @@ export const useSplitSyncStatus = (splitId: string) =>
     staleTime: MINUTE,
   });
 
-/** Accounts, categories and FX rates as the ledger needs them. Rates load only with foreign accounts. */
+/**
+ * Accounts, categories and FX rates as the ledger needs them. Archived accounts are included,
+ * because their transactions stay in the ledger. Rates load only with foreign accounts.
+ */
 export function useLedgerContext(): LedgerContext & { ready: boolean } {
   const { prefs } = usePreferences();
   const base = prefs.default_currency;
-  const accounts = useAccounts();
+  const accounts = useQuery({
+    queryKey: keys.accounts.withArchived,
+    queryFn: getAccountsWithArchived,
+  });
   const categories = useCategories();
   const people = usePeople();
   const foreign = (accounts.data ?? []).some((a) => String(a.currency) !== base);

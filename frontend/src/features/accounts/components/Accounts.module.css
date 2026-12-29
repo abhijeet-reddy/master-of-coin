@@ -62,15 +62,6 @@
   width: 13px;
   height: 13px;
 }
-.total {
-  display: inline-grid;
-}
-.total::after {
-  content: attr(data-final);
-  height: 0;
-  overflow: hidden;
-  visibility: hidden;
-}
 .count {
   font: 600 20px / 1.1 var(--mono);
   font-variant-numeric: tabular-nums;

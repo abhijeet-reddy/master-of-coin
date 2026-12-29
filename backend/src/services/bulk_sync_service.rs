@@ -14,7 +14,7 @@ use crate::DbPool;
 use crate::models::bulk_sync::{
     BulkSyncReport, BulkSyncSummary, SyncAction, SyncItem, SyncItemResult,
 };
-use crate::repositories::split_sync_record::SplitSyncRecordRepository;
+use crate::repositories::{self, split_sync_record::SplitSyncRecordRepository};
 use crate::schema::transaction_splits;
 use crate::services::split_sync_service::SplitSyncService;
 use crate::types::SplitProviderType;
@@ -71,7 +71,7 @@ pub async fn execute_bulk_sync(
                     }
                 };
 
-                execute_push(sync_service, transaction_id).await
+                execute_push(sync_service, pool, user_id, transaction_id).await
             }
             SyncAction::Pull => {
                 let ext_id = match item.external_expense_id.as_deref() {
@@ -131,14 +131,21 @@ pub async fn execute_bulk_sync(
 
 /// Execute a push operation for a single transaction.
 ///
-/// 1. Calls `sync_service.sync_transaction(transaction_id)`
-/// 2. If the result status is `"mismatch"`, extracts `external_expense_id` from
+/// 1. Refuses a transaction that isn't the user's, with the error of an unknown one
+/// 2. Calls `sync_service.sync_transaction(transaction_id)`
+/// 3. If the result status is `"mismatch"`, extracts `external_expense_id` from
 ///    the JSON response and calls `sync_service.resolve_mismatch()` with action `"push"`
-/// 3. Returns a success result with sync details from the JSON response
+/// 4. Returns a success result with sync details from the JSON response
 async fn execute_push(
     sync_service: &SplitSyncService,
+    pool: &DbPool,
+    user_id: Uuid,
     transaction_id: Uuid,
 ) -> Result<SyncItemResult, String> {
+    // The sync service works on ids alone, so the owner is checked here (#231).
+    repositories::transaction::ensure_owned(pool, transaction_id, user_id)
+        .map_err(|e| format!("sync_transaction failed: {}", e))?;
+
     let sync_result = sync_service
         .sync_transaction(transaction_id)
         .await
@@ -223,7 +230,8 @@ async fn execute_push(
 
 /// Execute a pull operation for a single external expense.
 ///
-/// 1. Checks `split_sync_records` to see if the external expense is already linked
+/// 1. Checks the user's own `split_sync_records` to see if the external expense is
+///    already linked
 /// 2. If linked: gets the `transaction_id` from the sync record's related
 ///    `transaction_split`, then calls `resolve_mismatch` with action `"pull"`
 /// 3. If not linked: finds the user's active split provider, fetches the expense
@@ -235,9 +243,9 @@ async fn execute_pull(
     external_expense_id: &str,
     provider_type: Option<SplitProviderType>,
 ) -> Result<SyncItemResult, String> {
-    // Check if this external expense is already linked to a local transaction
+    // Check if this external expense is already linked to one of the user's transactions
     let existing_records =
-        SplitSyncRecordRepository::find_by_external_expense_id(pool, external_expense_id)
+        SplitSyncRecordRepository::find_by_external_expense_id(pool, user_id, external_expense_id)
             .map_err(|e| format!("Failed to look up sync records: {}", e))?;
 
     if !existing_records.is_empty() {

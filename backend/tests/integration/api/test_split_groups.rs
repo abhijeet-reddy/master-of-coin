@@ -20,6 +20,7 @@ use bigdecimal::BigDecimal;
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use master_of_coin_backend::DbPool;
+use master_of_coin_backend::models::bulk_sync::{SyncAction, SyncItem};
 use master_of_coin_backend::models::split_group::{NewSplitGroup, NewSplitGroupMember};
 use master_of_coin_backend::models::split_group_config::NewSplitGroupConfig;
 use master_of_coin_backend::models::split_sync_record::SplitSyncRecord;
@@ -28,6 +29,7 @@ use master_of_coin_backend::repositories::split_sync_record::SplitSyncRecordRepo
 use master_of_coin_backend::schema::{
     split_group_configs, split_group_members, split_groups, transaction_splits, transactions,
 };
+use master_of_coin_backend::services::bulk_sync_service::execute_bulk_sync;
 use master_of_coin_backend::services::split_provider::{
     ExternalExpenseDetail, ExternalGroup, ExternalGroupMember, SplitProvider as SplitProviderImpl,
     StubSplitProvider,
@@ -5988,6 +5990,183 @@ async fn test_retry_sync_of_a_released_record_only_serves_its_owner() {
     let retried = post_authenticated(&server, &path, &fixture_token(&fx), &json!({})).await;
     assert_status(&retried, 200);
     assert_eq!(fx.stub.deleted_expense_ids(), vec![expense]);
+}
+
+// ============================================================================
+// #231: bulk sync only serves the owner of the transaction or expense
+// ============================================================================
+
+fn bulk_push(transaction_id: Uuid) -> SyncItem {
+    SyncItem {
+        action: SyncAction::Push,
+        transaction_id: Some(transaction_id),
+        external_expense_id: None,
+        provider_type: None,
+    }
+}
+
+fn bulk_pull(expense_id: &str) -> SyncItem {
+    SyncItem {
+        action: SyncAction::Pull,
+        transaction_id: None,
+        external_expense_id: Some(expense_id.to_string()),
+        provider_type: None,
+    }
+}
+
+/// A 30.00 expense paid by the fixture's user, on which its first member owes 20.00.
+/// The id is unique, as a real provider's is.
+fn seed_shared_expense(fx: &GroupFixture) -> String {
+    let expense_id = format!("shared231-{}", Uuid::new_v4().simple());
+    fx.stub.seed_expense(external_expense(
+        &expense_id,
+        json!([
+            {"external_user_id": fx.payer_external_id, "first_name": "Group",
+             "last_name": "Payer", "paid_share": "30.00", "owed_share": "10.00"},
+            {"external_user_id": fx.member_external_ids[0], "first_name": "Shared",
+             "last_name": "Member", "paid_share": "0.00", "owed_share": "20.00"},
+        ]),
+    ));
+    expense_id
+}
+
+/// A bulk push naming another user's transaction fails exactly like an unknown one,
+/// whether it is linked with a mismatch (which would overwrite the expense) or not
+/// synced yet (which would create one).
+#[tokio::test]
+async fn test_bulk_push_treats_another_users_transaction_as_unknown() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let stranger = setup_group_fixture(GroupFixtureOptions::default());
+    let arpit = fx.person_ids[0];
+    let add = |title: &str, amount: &str| {
+        fx.add_transaction_with_group(title, amount, "2026-12-01T12:00:00Z", None, &[arpit])
+    };
+    let mismatched = add("Mismatched", "-231.00");
+    fx.service.sync_transaction(mismatched).await.unwrap();
+    {
+        let mut conn = fx.pool.get().unwrap();
+        diesel::update(transaction_splits::table.find(split_id_for(&fx, mismatched, arpit)))
+            .set(transaction_splits::amount.eq(dec("12.34")))
+            .execute(&mut conn)
+            .unwrap();
+    }
+    let unsynced = add("Not synced", "-232.00");
+    let record = record_for(&fx, mismatched, arpit, fx.provider_id).expect("record");
+    let writes_before = provider_writes(&fx.stub);
+
+    let items = [mismatched, unsynced, Uuid::new_v4()]
+        .map(bulk_push)
+        .to_vec();
+    let report = execute_bulk_sync(&fx.service, &fx.pool, stranger.user_id, items).await;
+
+    assert_eq!(report.summary.failed, 3, "{:?}", report.items);
+    let unknown = report.items[2].error.clone().expect("an error");
+    for item in &report.items {
+        assert_eq!(item.status, "failed");
+        assert_eq!(item.error.as_ref(), Some(&unknown));
+        assert!(item.detail.is_none() && item.external_expense_id.is_none());
+    }
+    assert_eq!(provider_writes(&fx.stub), writes_before);
+    let after = record_for(&fx, mismatched, arpit, fx.provider_id).expect("record");
+    assert_eq!(after.updated_at, record.updated_at);
+    assert!(record_for(&fx, unsynced, arpit, fx.provider_id).is_none());
+
+    // The same pushes still work for the owner.
+    let items = [mismatched, unsynced].map(bulk_push).to_vec();
+    let report = execute_bulk_sync(&fx.service, &fx.pool, fx.user_id, items).await;
+    assert_eq!(report.summary.succeeded, 2, "{:?}", report.items);
+    assert_eq!(
+        fx.stub.updated_expense_ids(),
+        vec![record.external_expense_id.expect("linked")]
+    );
+    assert_eq!(fx.stub.created_count(), 2);
+}
+
+/// Two users of one server on the same expense: each pull reads and writes only the
+/// caller's own copy of it. It used to overwrite whichever user's record came first.
+#[tokio::test]
+async fn test_bulk_pull_of_a_shared_expense_only_touches_the_callers_records() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let other = setup_group_fixture(GroupFixtureOptions::default());
+    let arpit = fx.person_ids[0];
+    let transaction =
+        fx.add_transaction_with_group("Mine", "-50.00", "2026-12-01T12:00:00Z", None, &[arpit]);
+    let expense_id = seed_shared_expense(&fx);
+    fx.link_split_to_expense(arpit, transaction, &expense_id);
+    let before = stored_splits(&fx.pool, transaction);
+    let record = record_for(&fx, transaction, arpit, fx.provider_id).expect("record");
+    let pull = |user_id: Uuid| {
+        execute_bulk_sync(&fx.service, &fx.pool, user_id, vec![bulk_pull(&expense_id)])
+    };
+
+    // The other user has no record of it, so it is imported for them, once.
+    let first = pull(other.user_id).await;
+    assert_eq!(first.summary.succeeded, 1, "{:?}", first.items);
+    let detail = first.items[0].detail.clone().expect("detail");
+    assert_eq!(detail["sync_status"], "imported", "{}", detail);
+    let theirs = first.items[0]
+        .transaction_id
+        .expect("their own transaction");
+    assert_ne!(theirs, transaction);
+    let again = pull(other.user_id).await;
+    assert_eq!(again.items[0].transaction_id, Some(theirs), "{:?}", again);
+    assert_eq!(imported_transactions(&other, &expense_id), 1);
+
+    assert_eq!(stored_splits(&fx.pool, transaction), before);
+    let after = record_for(&fx, transaction, arpit, fx.provider_id).expect("record");
+    assert_eq!(after.updated_at, record.updated_at);
+
+    // With two records on the expense, the owner's pull still finds their own.
+    let mine = pull(fx.user_id).await;
+    assert_eq!(mine.summary.succeeded, 1, "{:?}", mine.items);
+    assert_eq!(mine.items[0].transaction_id, Some(transaction));
+    assert_eq!(
+        stored_splits(&fx.pool, transaction),
+        vec![(arpit, dec("20.00"))]
+    );
+    assert_eq!(provider_writes(&fx.stub), [0; 4]);
+}
+
+/// An expense only another user can see is refused like an unknown one, also when that
+/// user released it (#109), which has an answer of its own for its owner.
+#[tokio::test]
+async fn test_bulk_pull_treats_another_users_expense_as_unknown() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let stranger = setup_group_fixture(GroupFixtureOptions::default());
+    let arpit = fx.person_ids[0];
+    let link = |title: &str| {
+        let transaction =
+            fx.add_transaction_with_group(title, "-50.00", "2026-12-01T12:00:00Z", None, &[arpit]);
+        let expense_id = seed_shared_expense(&fx);
+        fx.link_split_to_expense(arpit, transaction, &expense_id);
+        (transaction, expense_id)
+    };
+    let (transaction, linked) = link("Linked");
+    let (released_from, released) = link("Released");
+    put_splits(&fx, released_from, json!([])).await.unwrap();
+    let before = stored_splits(&fx.pool, transaction);
+
+    let unknown = format!("unknown-{}", Uuid::new_v4().simple());
+    let ids = [&linked, &released, &unknown];
+    let items = ids.map(|id| bulk_pull(id)).to_vec();
+    let report =
+        execute_bulk_sync(&stranger.service, &stranger.pool, stranger.user_id, items).await;
+
+    assert_eq!(report.summary.failed, 3, "{:?}", report.items);
+    for (item, id) in report.items.iter().zip(ids) {
+        assert_eq!(
+            item.error.clone().expect("an error").replace(id, "<id>"),
+            "External expense <id> not found on provider"
+        );
+    }
+    assert_eq!(stored_splits(&fx.pool, transaction), before);
+    assert_eq!(provider_writes(&stranger.stub), [0; 4]);
+
+    // The owner is still told what became of the released one.
+    let items = vec![bulk_pull(&released)];
+    let report = execute_bulk_sync(&fx.service, &fx.pool, fx.user_id, items).await;
+    let error = report.items[0].error.clone().expect("an error");
+    assert!(error.contains("waiting to be deleted"), "{}", error);
 }
 
 // ============================================================================

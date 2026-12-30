@@ -50,6 +50,7 @@
   margin: 0;
   padding: 0;
   list-style: none;
+  container-type: inline-size;
 }
 .row {
   position: relative;
@@ -166,7 +167,9 @@
 :global(:root.rm) .spin {
   animation: none;
 }
-@media (max-width: 760px) {
+/* Stacked by the width of the list, not the window: the sidebar takes its share on tablets
+   (#305). One line needs 740px to leave the name and the summary about 150px each. */
+@container (max-width: 740px) {
   .row {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas:

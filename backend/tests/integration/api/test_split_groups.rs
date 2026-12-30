@@ -55,6 +55,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 mod external_writes;
+mod splitpro_replies;
 
 // ============================================================================
 // Helpers

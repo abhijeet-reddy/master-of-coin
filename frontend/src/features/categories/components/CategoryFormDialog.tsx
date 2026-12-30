@@ -121,7 +121,7 @@ export function CategoryFormDialog({ open, onOpenChange, category }: Props) {
             )}
           />
         )}
-        {errors.root?.message ? <Notice>{errors.root.message}</Notice> : null}
+        {errors.root?.message ? <Notice reveal>{errors.root.message}</Notice> : null}
       </form>
     </Dialog>
   );

@@ -199,7 +199,7 @@ function BudgetForm({ open, onOpenChange, budget, range }: Props & { range?: Bud
             )}
           />
         </Field>
-        {errors.root?.message ? <Notice>{errors.root.message}</Notice> : null}
+        {errors.root?.message ? <Notice reveal>{errors.root.message}</Notice> : null}
       </form>
     </Dialog>
   );

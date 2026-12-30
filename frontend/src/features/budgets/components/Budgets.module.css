@@ -506,6 +506,8 @@
   color: var(--ink-2);
 }
 .notice {
+  /* A revealed message clears the dialog's edge, also while it drops in. */
+  scroll-margin-block: 24px;
   display: flex;
   gap: 8px;
   align-items: flex-start;

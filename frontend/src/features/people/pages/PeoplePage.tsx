@@ -22,7 +22,7 @@ import {
 import { PeopleDialogsProvider } from '../components/PeopleDialogsProvider';
 import { PersonRow } from '../components/PersonRow';
 import { usePeopleDialogs } from '../hooks/peopleDialogs';
-import { usePeopleWithBalances } from '../hooks/usePeopleQueries';
+import { useBalanceChecks, usePeopleWithBalances } from '../hooks/usePeopleQueries';
 import type { PersonWithBalance } from '@/lib/debtCurrency';
 import {
   filterPeople,
@@ -135,6 +135,7 @@ function Overview({ list }: { list: PersonWithBalance[] }) {
 function PeopleBody({ list }: { list: PersonWithBalance[] }) {
   const [params, setParams] = useUrlState(listSchema);
   const segId = useId();
+  const checks = useBalanceChecks(list.some((p) => p.split_config));
   const counts = useMemo(() => {
     const c: Record<PeopleShow, number> = {
       all: list.length,
@@ -203,7 +204,11 @@ function PeopleBody({ list }: { list: PersonWithBalance[] }) {
         {shown.length ? (
           <ul className={`${styles.list} moc-stagger`}>
             {shown.map((p) => (
-              <PersonRow key={p.id} person={p} />
+              <PersonRow
+                key={p.id}
+                person={p}
+                check={checks.data?.find((c) => c.person_id === p.id)}
+              />
             ))}
           </ul>
         ) : (

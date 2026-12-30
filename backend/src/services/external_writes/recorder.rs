@@ -13,9 +13,9 @@ use super::{
     undelete_token, update_token,
 };
 use crate::services::split_provider::{
-    CreateExternalExpense, CreateExternalGroup, ExpenseUser, ExternalExpenseDetail,
-    ExternalExpenseResult, ExternalExpenseUser, ExternalGroup, SplitProvider, SplitProviderError,
-    UpdateExternalExpense,
+    CreateExternalExpense, CreateExternalGroup, CurrencyAmount, ExpenseUser, ExternalExpenseDetail,
+    ExternalExpenseResult, ExternalExpenseUser, ExternalGroup, SharedExpense, SplitProvider,
+    SplitProviderError, UpdateExternalExpense,
 };
 use crate::services::split_sync_service::extract_external_user_id;
 use crate::types::SplitProviderType;
@@ -434,6 +434,35 @@ impl SplitProvider for RecordingProvider {
             .groups
             .insert(self.provider_type(), groups.clone());
         Ok(groups)
+    }
+
+    async fn get_friend_balances(
+        &self,
+        credentials: &Value,
+        friend_ids: &[String],
+    ) -> Result<HashMap<String, Vec<CurrencyAmount>>, SplitProviderError> {
+        self.inner
+            .get_friend_balances(credentials, friend_ids)
+            .await
+    }
+
+    async fn get_shared_expenses(
+        &self,
+        credentials: &Value,
+        friend_id: &str,
+    ) -> Result<Vec<SharedExpense>, SplitProviderError> {
+        self.inner.get_shared_expenses(credentials, friend_id).await
+    }
+
+    async fn get_shared_expense(
+        &self,
+        credentials: &Value,
+        external_expense_id: &str,
+        friend_id: &str,
+    ) -> Result<Option<SharedExpense>, SplitProviderError> {
+        self.inner
+            .get_shared_expense(credentials, external_expense_id, friend_id)
+            .await
     }
 
     async fn create_group(

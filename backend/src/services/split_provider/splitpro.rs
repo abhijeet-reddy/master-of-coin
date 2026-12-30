@@ -1,4 +1,8 @@
+use std::collections::HashMap;
+use std::str::FromStr;
+
 use async_trait::async_trait;
+use bigdecimal::BigDecimal;
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 
@@ -6,8 +10,9 @@ use crate::types::SplitProviderType;
 
 use super::superjson;
 use super::{
-    CreateExternalExpense, CreateExternalGroup, ExternalExpenseDetail, ExternalExpenseResult,
-    ExternalExpenseUser, ExternalGroup, SplitProvider, SplitProviderError, UpdateExternalExpense,
+    CreateExternalExpense, CreateExternalGroup, CurrencyAmount, ExternalExpenseDetail,
+    ExternalExpenseResult, ExternalExpenseUser, ExternalGroup, SharedExpense, SplitProvider,
+    SplitProviderError, UpdateExternalExpense,
 };
 
 /// SplitPro API provider implementation.
@@ -421,6 +426,94 @@ impl SplitProProvider {
             users,
             provider_type: SplitProviderType::SplitPro,
         })
+    }
+
+    /// Call a query procedure and return its decoded answer.
+    async fn query(
+        &self,
+        credentials: &Value,
+        procedure: &str,
+        input: Value,
+    ) -> Result<Value, SplitProviderError> {
+        let base_url = Self::get_base_url(credentials)?;
+        let session_token = Self::get_session_token(credentials)?;
+        let response = self
+            .make_query_request(&base_url, &session_token, procedure, &input, &[])
+            .await?;
+        superjson::decode_response(&response).ok_or_else(|| {
+            SplitProviderError::InvalidResponse(format!("Failed to decode {procedure}"))
+        })
+    }
+
+    /// Like [`Self::query`], for an answer that is a list.
+    async fn query_list(
+        &self,
+        credentials: &Value,
+        procedure: &str,
+        input: Value,
+    ) -> Result<Vec<Value>, SplitProviderError> {
+        match self.query(credentials, procedure, input).await? {
+            Value::Array(items) => Ok(items),
+            _ => Err(SplitProviderError::InvalidResponse(format!(
+                "Expected {procedure} to answer with a list"
+            ))),
+        }
+    }
+
+    fn parse_friend_id(friend_id: &str) -> Result<i64, SplitProviderError> {
+        friend_id.parse().map_err(|_| {
+            SplitProviderError::ConfigurationError("Invalid friend_id format".to_string())
+        })
+    }
+
+    /// An amount in cents, which arrives as a number or as text.
+    fn cents(value: Option<&Value>) -> Option<BigDecimal> {
+        let cents = value.and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok()))?;
+        BigDecimal::from_str(&superjson::bigint_to_amount(cents)).ok()
+    }
+
+    /// What an expense changed between the user and a friend; `None` when it was deleted.
+    ///
+    /// A participant's amount is what they get back, so the payer's is positive and the
+    /// others' are negative. Only the payer is owed anything.
+    fn shared_expense(
+        expense: &Value,
+        user_id: i64,
+        friend_id: i64,
+    ) -> Result<Option<SharedExpense>, SplitProviderError> {
+        if !expense["deletedBy"].is_null() || !expense["deletedAt"].is_null() {
+            return Ok(None);
+        }
+        let text = |key: &str| expense[key].as_str().map(str::to_string);
+        let invalid = |what: &str| {
+            SplitProviderError::InvalidResponse(format!("SplitPro sent an expense with no {what}"))
+        };
+        let amount_of = |id: i64| {
+            let participant = expense["expenseParticipants"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|p| p["userId"].as_i64() == Some(id));
+            match participant {
+                Some(p) => Self::cents(p.get("amount")).ok_or_else(|| invalid("share")),
+                None => Ok(BigDecimal::from(0)),
+            }
+        };
+        let paid_by = expense["paidBy"].as_i64().ok_or_else(|| invalid("payer"))?;
+        let amount = if paid_by == user_id {
+            -amount_of(friend_id)?
+        } else if paid_by == friend_id {
+            amount_of(user_id)?
+        } else {
+            BigDecimal::from(0)
+        };
+        Ok(Some(SharedExpense {
+            external_expense_id: text("id").ok_or_else(|| invalid("id"))?,
+            description: text("name").unwrap_or_default(),
+            date: text("expenseDate").unwrap_or_default(),
+            currency_code: text("currency").ok_or_else(|| invalid("currency"))?,
+            amount,
+        }))
     }
 
     /// Fetch all friend IDs from SplitPro's `user.getFriends` tRPC endpoint.
@@ -838,6 +931,96 @@ impl SplitProvider for SplitProProvider {
         Err(SplitProviderError::NotSupported(
             "SplitPro group listing is not implemented".to_string(),
         ))
+    }
+
+    async fn get_friend_balances(
+        &self,
+        credentials: &Value,
+        friend_ids: &[String],
+    ) -> Result<HashMap<String, Vec<CurrencyAmount>>, SplitProviderError> {
+        let mut listed: Option<Vec<i64>> = None;
+        let mut balances = HashMap::new();
+        for friend_id in friend_ids {
+            let Ok(id) = Self::parse_friend_id(friend_id) else {
+                continue;
+            };
+            let rows = self
+                .query_list(
+                    credentials,
+                    "user.getBalancesWithFriend",
+                    json!({ "friendId": id }),
+                )
+                .await?;
+            // SplitPro answers with nothing both for a settled friend and for an id it
+            // doesn't know, so only someone on the friends list counts as settled.
+            if rows.is_empty() {
+                if listed.is_none() {
+                    let base_url = Self::get_base_url(credentials)?;
+                    let session_token = Self::get_session_token(credentials)?;
+                    listed = Some(self.fetch_friend_ids(&base_url, &session_token).await?);
+                }
+                if !listed.as_ref().is_some_and(|ids| ids.contains(&id)) {
+                    continue;
+                }
+            }
+            // One row per currency and group.
+            let mut amounts: Vec<CurrencyAmount> = Vec::new();
+            for row in &rows {
+                let (Some(currency), Some(amount)) =
+                    (row["currency"].as_str(), Self::cents(row.get("amount")))
+                else {
+                    return Err(SplitProviderError::InvalidResponse(
+                        "SplitPro sent a balance with no currency or amount".to_string(),
+                    ));
+                };
+                match amounts.iter_mut().find(|a| a.currency_code == currency) {
+                    Some(total) => total.amount += amount,
+                    None => amounts.push(CurrencyAmount {
+                        currency_code: currency.to_string(),
+                        amount,
+                    }),
+                }
+            }
+            balances.insert(friend_id.clone(), amounts);
+        }
+        Ok(balances)
+    }
+
+    async fn get_shared_expenses(
+        &self,
+        credentials: &Value,
+        friend_id: &str,
+    ) -> Result<Vec<SharedExpense>, SplitProviderError> {
+        let user_id = Self::get_splitpro_user_id(credentials)?;
+        let friend_id = Self::parse_friend_id(friend_id)?;
+        self.query_list(
+            credentials,
+            "expense.getExpensesWithFriend",
+            json!({ "friendId": friend_id }),
+        )
+        .await?
+        .iter()
+        .filter_map(|expense| Self::shared_expense(expense, user_id, friend_id).transpose())
+        .collect()
+    }
+
+    async fn get_shared_expense(
+        &self,
+        credentials: &Value,
+        external_expense_id: &str,
+        friend_id: &str,
+    ) -> Result<Option<SharedExpense>, SplitProviderError> {
+        let user_id = Self::get_splitpro_user_id(credentials)?;
+        let friend_id = Self::parse_friend_id(friend_id)?;
+        let input = json!({ "expenseId": external_expense_id });
+        match self
+            .query(credentials, "expense.getExpenseDetails", input)
+            .await
+        {
+            Ok(Value::Null) | Err(SplitProviderError::NotFound(_)) => Ok(None),
+            Ok(expense) => Self::shared_expense(&expense, user_id, friend_id),
+            Err(e) => Err(e),
+        }
     }
 
     /// Not implemented: a created group could not be checked or linked without a listing.

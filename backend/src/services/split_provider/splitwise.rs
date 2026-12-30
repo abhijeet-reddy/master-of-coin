@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use reqwest::{Client, StatusCode};
@@ -7,10 +9,11 @@ use serde_json::{Value, json};
 use crate::services::http_clients::build_client;
 use crate::types::SplitProviderType;
 
+use super::balances::{PersonShare, Repayment, owed_between, parse_amount};
 use super::{
-    CreateExternalExpense, CreateExternalGroup, ExpenseUser, ExternalExpenseDetail,
-    ExternalExpenseResult, ExternalExpenseUser, ExternalGroup, ExternalGroupMember, SplitProvider,
-    SplitProviderError, UpdateExternalExpense,
+    CreateExternalExpense, CreateExternalGroup, CurrencyAmount, ExpenseUser, ExternalExpenseDetail,
+    ExternalExpenseResult, ExternalExpenseUser, ExternalGroup, ExternalGroupMember, SharedExpense,
+    SplitProvider, SplitProviderError, UpdateExternalExpense,
 };
 
 /// Added to the notes (`details`) of every expense MOC creates on Splitwise (#321).
@@ -18,6 +21,9 @@ use super::{
 /// Never put it in the title: the search for a create whose answer was lost compares
 /// titles, and a pulled expense uses the title as the transaction's.
 const MOC_MARKER: &str = "Added automatically via MOC (an expense automation tool)";
+
+/// How many expenses to ask for at a time when reading all of them.
+const PAGE_SIZE: usize = 200;
 
 /// Splitwise API provider implementation
 pub struct SplitwiseProvider {
@@ -152,6 +158,49 @@ impl SplitwiseProvider {
             .ok_or_else(|| {
                 SplitProviderError::InvalidResponse("Missing 'expense' field".to_string())
             })
+    }
+
+    /// Read something from the API. `None` when Splitwise answers 404 or 403, which is how it
+    /// says that this is not there for the user.
+    async fn read<T: serde::de::DeserializeOwned>(
+        &self,
+        credentials: &Value,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<Option<T>, SplitProviderError> {
+        let access_token = Self::get_access_token(credentials)?;
+        let response = self
+            .http_client
+            .get(format!("{}/{}", self.base_url, path))
+            .bearer_auth(&access_token)
+            .query(query)
+            .send()
+            .await
+            .map_err(|e| SplitProviderError::NetworkError(e.to_string()))?;
+        let status = response.status();
+        if status == StatusCode::NOT_FOUND || status == StatusCode::FORBIDDEN {
+            return Ok(None);
+        }
+        let body = response
+            .text()
+            .await
+            .map_err(|e| SplitProviderError::NetworkError(e.to_string()))?;
+        if !status.is_success() {
+            return Err(Self::map_status_error(status, &body));
+        }
+        serde_json::from_str(&body)
+            .map(Some)
+            .map_err(|e| SplitProviderError::InvalidResponse(e.to_string()))
+    }
+
+    fn get_user_id(credentials: &Value) -> Result<String, SplitProviderError> {
+        crate::services::split_sync_service::extract_external_user_id(credentials).ok_or_else(
+            || {
+                SplitProviderError::ConfigurationError(
+                    "Missing splitwise_user_id in credentials".to_string(),
+                )
+            },
+        )
     }
 
     /// Whether the expense's notes on Splitwise carry MOC's marker now. An expense that
@@ -669,6 +718,111 @@ impl SplitProvider for SplitwiseProvider {
         Ok(groups)
     }
 
+    async fn get_friend_balances(
+        &self,
+        credentials: &Value,
+        friend_ids: &[String],
+    ) -> Result<HashMap<String, Vec<CurrencyAmount>>, SplitProviderError> {
+        let listed: SplitwiseFriends = self
+            .read(credentials, "get_friends", &[])
+            .await?
+            .ok_or_else(|| {
+                SplitProviderError::ApiError("Splitwise refused to list friends".to_string())
+            })?;
+        let mut listed: HashMap<String, SplitwiseFriend> = listed
+            .friends
+            .into_iter()
+            .map(|friend| (friend.id.to_string(), friend))
+            .collect();
+
+        let mut balances = HashMap::new();
+        for friend_id in friend_ids {
+            // The list can leave someone out who does have a balance, so ask for them by id.
+            let friend = match listed.remove(friend_id) {
+                Some(friend) => Some(friend),
+                None if friend_id.parse::<i64>().is_ok() => self
+                    .read::<SplitwiseOneFriend>(
+                        credentials,
+                        &format!("get_friend/{friend_id}"),
+                        &[],
+                    )
+                    .await?
+                    .map(|answer| answer.friend),
+                None => None,
+            };
+            let Some(balance) = friend.and_then(|friend| friend.balance) else {
+                continue;
+            };
+            let amounts = balance
+                .into_iter()
+                .map(|b| {
+                    Ok(CurrencyAmount {
+                        amount: parse_amount(&b.amount)?,
+                        currency_code: b.currency_code,
+                    })
+                })
+                .collect::<Result<_, SplitProviderError>>()?;
+            balances.insert(friend_id.clone(), amounts);
+        }
+        Ok(balances)
+    }
+
+    async fn get_shared_expenses(
+        &self,
+        credentials: &Value,
+        friend_id: &str,
+    ) -> Result<Vec<SharedExpense>, SplitProviderError> {
+        let user_id = Self::get_user_id(credentials)?;
+        let mut shared = Vec::new();
+        let mut seen = HashSet::new();
+        let mut offset = 0;
+        // Splitwise may cap the page below what was asked for, so a short page is not the
+        // end: a page with nothing new on it is.
+        loop {
+            let query = [
+                ("friend_id", friend_id.to_string()),
+                ("limit", PAGE_SIZE.to_string()),
+                ("offset", offset.to_string()),
+            ];
+            let page = self
+                .read::<SplitwiseGetExpensesResponse>(credentials, "get_expenses", &query)
+                .await?
+                .and_then(|answer| answer.expenses)
+                .unwrap_or_default();
+            offset += page.len();
+            let seen_before = seen.len();
+            for expense in page {
+                if seen.insert(expense.id) && expense.deleted_at.is_none() {
+                    shared.push(expense.between(&user_id, friend_id)?);
+                }
+            }
+            if seen.len() == seen_before {
+                return Ok(shared);
+            }
+        }
+    }
+
+    async fn get_shared_expense(
+        &self,
+        credentials: &Value,
+        external_expense_id: &str,
+        friend_id: &str,
+    ) -> Result<Option<SharedExpense>, SplitProviderError> {
+        let user_id = Self::get_user_id(credentials)?;
+        let answer: Option<SplitwiseOneExpense> = self
+            .read(
+                credentials,
+                &format!("get_expense/{external_expense_id}"),
+                &[],
+            )
+            .await?;
+        answer
+            .map(|answer| answer.expense)
+            .filter(|expense| expense.deleted_at.is_none())
+            .map(|expense| expense.between(&user_id, friend_id))
+            .transpose()
+    }
+
     async fn create_group(
         &self,
         credentials: &Value,
@@ -876,6 +1030,95 @@ struct SplitwiseExpense {
     deleted_at: Option<String>,
     #[serde(default)]
     users: Option<Vec<SplitwiseExpenseUser>>,
+    /// Who owes whom because of this expense
+    #[serde(default)]
+    repayments: Option<Vec<SplitwiseRepayment>>,
+}
+
+impl SplitwiseExpense {
+    /// What the expense changed between the user and a friend.
+    fn between(self, user_id: &str, friend_id: &str) -> Result<SharedExpense, SplitProviderError> {
+        let missing = |what: &str| {
+            SplitProviderError::InvalidResponse(format!("Expense {} has no {what}", self.id))
+        };
+        let users: Vec<(String, &SplitwiseExpenseUser)> = self
+            .users
+            .iter()
+            .flatten()
+            .map(|user| (user.user.id.to_string(), user))
+            .collect();
+        let shares: Vec<PersonShare<'_>> = users
+            .iter()
+            .map(|(id, user)| PersonShare {
+                user_id: id,
+                paid: user.paid_share.as_deref().unwrap_or("0"),
+                owed: user.owed_share.as_deref().unwrap_or("0"),
+            })
+            .collect();
+        let repayments = self
+            .repayments
+            .iter()
+            .flatten()
+            .map(|r| {
+                Ok(Repayment {
+                    from: r.from.to_string(),
+                    to: r.to.to_string(),
+                    amount: parse_amount(&r.amount)?,
+                })
+            })
+            .collect::<Result<Vec<_>, SplitProviderError>>()?;
+        Ok(SharedExpense {
+            external_expense_id: self.id.to_string(),
+            amount: owed_between(user_id, friend_id, &shares, &repayments)?,
+            currency_code: self
+                .currency_code
+                .clone()
+                .ok_or_else(|| missing("currency"))?,
+            description: self.description.clone().unwrap_or_default(),
+            date: self.date.clone().unwrap_or_default(),
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct SplitwiseRepayment {
+    from: i64,
+    to: i64,
+    amount: String,
+}
+
+/// Response for GET /get_expense/{id}
+#[derive(Debug, Deserialize)]
+struct SplitwiseOneExpense {
+    expense: SplitwiseExpense,
+}
+
+/// Response for GET /get_friends
+#[derive(Debug, Deserialize)]
+struct SplitwiseFriends {
+    friends: Vec<SplitwiseFriend>,
+}
+
+/// Response for GET /get_friend/{id}
+#[derive(Debug, Deserialize)]
+struct SplitwiseOneFriend {
+    friend: SplitwiseFriend,
+}
+
+/// Names are left out on purpose: a friend without a last name still has a balance.
+#[derive(Debug, Deserialize)]
+struct SplitwiseFriend {
+    id: i64,
+    /// Empty when settled
+    #[serde(default)]
+    balance: Option<Vec<SplitwiseBalance>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SplitwiseBalance {
+    currency_code: String,
+    /// Positive when the friend owes the user
+    amount: String,
 }
 
 #[derive(Debug, Deserialize)]

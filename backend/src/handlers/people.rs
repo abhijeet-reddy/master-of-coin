@@ -8,9 +8,9 @@ use crate::{
     auth::context::AuthContext,
     errors::ApiError,
     models::{
-        CreatePersonRequest, DebtSummaryResponse, NewPerson, NewPersonSplitConfig, PersonResponse,
-        PersonSplitConfigInfo, PersonSplitConfigResponse, SetPersonSplitConfigRequest,
-        TransactionSplit, UpdatePerson, UpdatePersonRequest,
+        BalanceCheck, CreatePersonRequest, DebtSummaryResponse, NewPerson, NewPersonSplitConfig,
+        PersonResponse, PersonSplitConfigInfo, PersonSplitConfigResponse,
+        SetPersonSplitConfigRequest, TransactionSplit, UpdatePerson, UpdatePersonRequest,
     },
     repositories, services,
 };
@@ -262,6 +262,42 @@ pub async fn get_debts(
     Ok(Json(debt))
 }
 
+/// Compare every linked person's balance with the provider they are linked on
+/// GET /people/balance-checks
+///
+/// Says whether the two sides differ, not why; that is `GET /people/:id/balance-check`.
+pub async fn list_balance_checks(
+    State(state): State<AppState>,
+    Extension(auth_context): Extension<AuthContext>,
+) -> Result<Json<Vec<BalanceCheck>>, ApiError> {
+    let user_id = auth_context.user_id();
+    services::balance_check_service::check_everyone(&state.db, split_sync(&state)?, user_id)
+        .await
+        .map(Json)
+}
+
+/// Compare one person's balance with the provider they are linked on, and explain what differs
+/// GET /people/:id/balance-check
+///
+/// 404 when the person is not linked. A provider that can't be reached is not an error: the
+/// answer then says that its balance is not available.
+pub async fn get_balance_check(
+    State(state): State<AppState>,
+    Extension(auth_context): Extension<AuthContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<BalanceCheck>, ApiError> {
+    let user_id = auth_context.user_id();
+    services::balance_check_service::check_person(
+        &state.db,
+        split_sync(&state)?,
+        user_id,
+        id,
+        state.config.splitpro_public_url.as_deref(),
+    )
+    .await
+    .map(Json)
+}
+
 /// Settle debt with a person
 /// POST /people/:id/settle
 pub async fn settle_debt(
@@ -397,6 +433,15 @@ pub async fn delete_split_config(
 }
 
 // --- Private helpers ---
+
+fn split_sync(
+    state: &AppState,
+) -> Result<&services::split_sync_service::SplitSyncService, ApiError> {
+    state
+        .split_sync
+        .as_ref()
+        .ok_or_else(|| ApiError::InternalWithMessage("Split sync is not set up".to_string()))
+}
 
 /// Calculate debt summary and transaction count from a set of splits.
 ///

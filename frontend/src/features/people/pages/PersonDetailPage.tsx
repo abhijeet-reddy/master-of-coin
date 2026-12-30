@@ -16,6 +16,7 @@ import {
   PanelGrid,
   Skeleton,
 } from '@/ui';
+import { BalanceCheckPanel } from '../components/BalanceCheckPanel';
 import { BalancePanel, DebtHistoryPanel, SplitLinkPanel } from '../components/DetailPanels';
 import { PeopleDialogsProvider } from '../components/PeopleDialogsProvider';
 import { usePeopleDialogs } from '../hooks/peopleDialogs';
@@ -99,6 +100,7 @@ function PersonDetailView() {
         <GridCell span={8} spanMd={12}>
           <DebtHistoryPanel person={p} ctx={q.ctx} />
         </GridCell>
+        <BalanceCheckPanel person={p} />
       </PanelGrid>
       <section
         aria-label={`Transactions shared with ${p.name}`}

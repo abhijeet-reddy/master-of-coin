@@ -1,6 +1,6 @@
 //! Lets a confirmed request send the writes that were confirmed, and no others.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
@@ -10,8 +10,9 @@ use super::{
     UNPREVIEWED, create_group_token, create_token, delete_token, undelete_token, update_token,
 };
 use crate::services::split_provider::{
-    CreateExternalExpense, CreateExternalGroup, ExternalExpenseDetail, ExternalExpenseResult,
-    ExternalGroup, SplitProvider, SplitProviderError, UpdateExternalExpense,
+    CreateExternalExpense, CreateExternalGroup, CurrencyAmount, ExternalExpenseDetail,
+    ExternalExpenseResult, ExternalGroup, SharedExpense, SplitProvider, SplitProviderError,
+    UpdateExternalExpense,
 };
 use crate::types::SplitProviderType;
 
@@ -196,6 +197,35 @@ impl SplitProvider for GuardedProvider {
         credentials: &Value,
     ) -> Result<Vec<ExternalGroup>, SplitProviderError> {
         self.inner.get_groups(credentials).await
+    }
+
+    async fn get_friend_balances(
+        &self,
+        credentials: &Value,
+        friend_ids: &[String],
+    ) -> Result<HashMap<String, Vec<CurrencyAmount>>, SplitProviderError> {
+        self.inner
+            .get_friend_balances(credentials, friend_ids)
+            .await
+    }
+
+    async fn get_shared_expenses(
+        &self,
+        credentials: &Value,
+        friend_id: &str,
+    ) -> Result<Vec<SharedExpense>, SplitProviderError> {
+        self.inner.get_shared_expenses(credentials, friend_id).await
+    }
+
+    async fn get_shared_expense(
+        &self,
+        credentials: &Value,
+        external_expense_id: &str,
+        friend_id: &str,
+    ) -> Result<Option<SharedExpense>, SplitProviderError> {
+        self.inner
+            .get_shared_expense(credentials, external_expense_id, friend_id)
+            .await
     }
 
     async fn create_group(

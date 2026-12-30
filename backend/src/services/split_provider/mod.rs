@@ -1,9 +1,11 @@
+pub mod balances;
 pub mod splitpro;
 pub mod splitwise;
 pub mod stub;
 pub mod superjson;
 pub mod types;
 
+pub use balances::{CurrencyAmount, SharedExpense};
 pub use splitpro::SplitProProvider;
 pub use splitwise::SplitwiseProvider;
 pub use stub::StubSplitProvider;
@@ -261,6 +263,33 @@ pub trait SplitProvider: Send + Sync {
         &self,
         credentials: &Value,
     ) -> Result<Vec<ExternalGroup>, SplitProviderError>;
+
+    /// What each of these friends owes the user, per currency; negative when the user owes
+    /// them (#328).
+    ///
+    /// An empty list means settled. A friend the provider gives no balance for is left out,
+    /// so that "not known" is never read as 0.
+    async fn get_friend_balances(
+        &self,
+        credentials: &Value,
+        friend_ids: &[String],
+    ) -> Result<HashMap<String, Vec<CurrencyAmount>>, SplitProviderError>;
+
+    /// Every expense between the user and this friend, repayments included, whatever its date.
+    async fn get_shared_expenses(
+        &self,
+        credentials: &Value,
+        friend_id: &str,
+    ) -> Result<Vec<SharedExpense>, SplitProviderError>;
+
+    /// One expense as [`Self::get_shared_expenses`] gives it, with an amount of 0 when it
+    /// changes nothing between the two. `None` when it is gone.
+    async fn get_shared_expense(
+        &self,
+        credentials: &Value,
+        external_expense_id: &str,
+        friend_id: &str,
+    ) -> Result<Option<SharedExpense>, SplitProviderError>;
 
     /// Create a group with these members and the user, and return it as the provider has it.
     ///

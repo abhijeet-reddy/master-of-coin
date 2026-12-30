@@ -1,5 +1,11 @@
 import { apiClient, toApiError } from './client';
-import type { Person, PersonDebt, PersonSplitConfig, SetPersonSplitConfigRequest } from './types';
+import type {
+  BalanceCheck,
+  Person,
+  PersonDebt,
+  PersonSplitConfig,
+  SetPersonSplitConfigRequest,
+} from './types';
 
 /**
  * Get all people with debt summaries
@@ -20,6 +26,25 @@ export async function getPerson(id: string): Promise<Person> {
 /** The net debt with a person (positive: they owe me). */
 export async function getPersonDebts(id: string): Promise<PersonDebt> {
   const response = await apiClient.get<PersonDebt>(`/people/${id}/debts`);
+  return response.data;
+}
+
+/** Reading years of expenses from a provider takes longer than the usual request. */
+const PROVIDER_TIMEOUT = 60_000;
+
+/** Every linked person's balance next to the provider's, without the reasons. */
+export async function getBalanceChecks(): Promise<BalanceCheck[]> {
+  const response = await apiClient.get<BalanceCheck[]>('/people/balance-checks', {
+    timeout: PROVIDER_TIMEOUT,
+  });
+  return response.data;
+}
+
+/** One linked person's balance next to the provider's, and what differs. */
+export async function getBalanceCheck(id: string): Promise<BalanceCheck> {
+  const response = await apiClient.get<BalanceCheck>(`/people/${id}/balance-check`, {
+    timeout: PROVIDER_TIMEOUT,
+  });
   return response.data;
 }
 

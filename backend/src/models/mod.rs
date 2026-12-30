@@ -1,6 +1,7 @@
 pub mod account;
 pub mod api_key;
 pub mod background_job;
+pub mod balance_check;
 pub mod bank_import;
 pub mod bank_provider;
 pub mod bank_sync;
@@ -33,6 +34,7 @@ pub mod user_preferences;
 // Re-export base models
 pub use account::{Account, CreateAccount, UpdateAccount};
 pub use api_key::ApiKey;
+pub use balance_check::BalanceCheck;
 pub use bank_provider::{BankProviderRecord, NewBankProvider};
 pub use bank_sync::{BankSyncRecord, NewBankSyncRecord};
 pub use budget::{Budget, CreateBudget, UpdateBudget};

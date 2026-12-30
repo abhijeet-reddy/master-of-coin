@@ -7,8 +7,12 @@
 //! | Transaction | Who paid on the provider | Expected shares |
 //! | --- | --- | --- |
 //! | Expense (negative, own account) | the user, all of it | each person owes their split, the user the rest |
-//! | Repayment (positive, own account) | each person, their split | the user owes what was repaid |
+//! | Repayment (positive, own account) | each person, their split | the user owes the splits' total |
 //! | Debt (debt account, "paid by others") | the stored participants say | the stored participants, and the user owes the transaction's amount |
+//!
+//! A repayment's cost is the total of its splits, not the payment: the rest of the money
+//! belongs to nobody on the expense (#363). A push sends [`LocalExpense::cost`] and
+//! [`LocalExpense::shares`] for it.
 //!
 //! A pull reads the same table from right to left ([`LocalExpense::figures_from`], #339).
 
@@ -19,7 +23,13 @@ use bigdecimal::BigDecimal;
 use crate::models::debt_transaction_metadata::ExpenseParticipantInput;
 use crate::services::split_provider::{ExternalExpenseDetail, ExternalExpenseUser};
 use crate::services::split_sync_service::{expense_users_from_participants, shares_by_user};
-use crate::types::CurrencyCode;
+use crate::types::{AccountType, CurrencyCode};
+
+/// Whether a transaction is money people paid back to the user: it came in on an account of
+/// their own.
+pub fn is_repayment(amount: &BigDecimal, account_type: AccountType) -> bool {
+    *amount > 0 && account_type != AccountType::Debt
+}
 
 /// What one person paid and owes on an expense.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,10 +97,16 @@ pub struct LocalExpense<'a> {
 }
 
 impl LocalExpense<'_> {
-    /// The cost of the whole expense, of which a debt transaction holds only a part.
+    fn is_repayment(&self) -> bool {
+        self.debt.is_none() && *self.amount > 0
+    }
+
+    /// The cost of the whole expense. A debt transaction holds only a part of it, and a
+    /// repayment can be part of a larger payment.
     pub fn cost(&self) -> BigDecimal {
         match self.debt {
             Some(debt) if debt.participants.is_some() => debt.total_cost.clone(),
+            _ if self.is_repayment() => self.split_total(),
             _ => self.amount.abs(),
         }
     }
@@ -285,9 +301,18 @@ impl LocalExpense<'_> {
                 return Err("someone else paid for it and it isn't a repayment to you".to_string());
             }
             let cost = number(&expense.cost).abs();
+            // Part of this payment belongs to nobody on the expense, so the expense doesn't
+            // say how much came in.
+            let is_part = self.is_repayment() && *self.amount > self.split_total();
+            if is_part && user_paid {
+                return Err(
+                    "the money goes the other way in it, and it is only part of this payment"
+                        .to_string(),
+                );
+            }
             let figures = if others_paid {
                 Figures {
-                    amount: cost,
+                    amount: if is_part { self.amount.clone() } else { cost },
                     splits: self.splits.iter().map(|(id, _)| -paid(id)).collect(),
                 }
             } else {

@@ -113,8 +113,8 @@ pub struct DriftedItem {
     pub transaction_title: String,
     pub transaction_date: DateTime<Utc>,
     pub local_amount: String,
-    /// The cost of the whole expense, when someone else paid it and `local_amount` is only
-    /// the user's share.
+    /// The cost of the whole expense, when it is not `local_amount`: someone else paid it and
+    /// that is only the user's share, or only part of a payment was a repayment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_total: Option<String>,
     /// The account's currency. `None` in reports from before it was compared.

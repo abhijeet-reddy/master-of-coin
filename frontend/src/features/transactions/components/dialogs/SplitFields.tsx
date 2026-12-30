@@ -50,9 +50,9 @@ export function SplitFields({ currency }: { currency: string }) {
   const people = usePeople();
   const groups = useSplitGroups();
   const providers = useSplitProviders();
-  const [amount, splits, splitGroupId] = useWatch({
+  const [kind, amount, splits, splitGroupId] = useWatch({
     control,
-    name: ['amount', 'splits', 'split_group_id'],
+    name: ['kind', 'amount', 'splits', 'split_group_id'],
   });
   const total = Number(amount) || 0;
   const others = round2(splits.reduce((s, x) => s + (Number(x.amount) || 0), 0));
@@ -69,9 +69,14 @@ export function SplitFields({ currency }: { currency: string }) {
   const syncs = (providers.data?.length ?? 0) > 0;
   const personIds = splits.map((s) => s.person_id);
   const unlinked = syncs ? unlinkedPeople(personIds, people.data) : [];
+  // Of money that came in, each provider gets the parts of its own people (#363).
+  const isRepayment = kind === 'income';
+  const othersSync =
+    isRepayment && (people.data ?? []).some((p) => !!p.split_config && personIds.includes(p.id));
   // Linked, but not to the provider this group files under. People with no link at all are
   // named by the warning above instead.
   const onOtherProvider =
+    !isRepayment &&
     !!pickedGroup?.config &&
     unmappedMembers(pickedGroup).some(
       (m) => personIds.includes(m.person_id) && !unlinked.some((p) => p.id === m.person_id)
@@ -326,7 +331,7 @@ export function SplitFields({ currency }: { currency: string }) {
         </div>
       ))}
       {unlinked.length > 0 ? (
-        <FormAlert kind={AlertKind.Warn}>{unlinkedWarning(unlinked)}</FormAlert>
+        <FormAlert kind={AlertKind.Warn}>{unlinkedWarning(unlinked, othersSync)}</FormAlert>
       ) : null}
       <div className={`${styles.sectionHead} ${styles.splitActions}`}>
         <Button

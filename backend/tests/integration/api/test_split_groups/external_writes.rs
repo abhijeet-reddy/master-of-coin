@@ -278,6 +278,46 @@ async fn test_an_amount_change_and_an_unsplit_are_listed_with_what_people_owe() 
     assert_eq!(fx.stub.deleted_expense_ids(), [expense]);
 }
 
+/// 30.00 USD becoming 30.00 EUR is a change (#343), and the two can't be subtracted.
+#[tokio::test]
+async fn test_a_change_of_currency_is_listed_with_both_currencies() {
+    let fx = fixture();
+    let api = Api::new(&fx).await;
+    let (id, expense_id) = synced(&fx, "Dinner", "-30.00").await;
+    let mut expense = fx.stub.expenses().remove(0);
+    fx.stub.take_expense(&expense_id);
+    expense.currency_code = "USD".to_string();
+    fx.stub.seed_expense(expense);
+    let push = call(
+        Method::POST,
+        format!("/transactions/{}/resolve-split-mismatch", id),
+        json!({"external_expense_id": expense_id, "action": "push"}),
+    );
+
+    let (writes, confirm) = api.ask(&push).await;
+
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0]["currency_before"], "USD");
+    assert_eq!(writes[0]["currency"], "EUR");
+    assert_eq!(
+        writes[0]["changes"],
+        json!([{"field": "total", "before": "30.00", "after": "30.00"}])
+    );
+    for (name, before, after, change) in owes(&writes[0]) {
+        assert_eq!((before, after), (Some(dec("10")), dec("10")), "{}", name);
+        assert_eq!(change, None, "{}", name);
+    }
+    assert_eq!(fx.stub.expenses()[0].currency_code, "USD", "not sent yet");
+
+    assert_status(&api.send(&push, Some(&confirm)).await, 200);
+    assert_eq!(fx.stub.expenses()[0].currency_code, "EUR");
+
+    // Nothing left to change, so no second currency.
+    let (writes, _) = api.ask(&push).await;
+    assert!(writes[0].get("currency_before").is_none());
+    assert_eq!(writes[0]["changes"], json!([]));
+}
+
 #[tokio::test]
 async fn test_leaving_a_split_group_names_the_provider_group() {
     let fx = setup_group_fixture(GroupFixtureOptions::default());

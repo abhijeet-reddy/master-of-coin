@@ -668,6 +668,7 @@ impl SplitProvider for SplitProProvider {
         // Build updated expense data, merging with existing
         let description = request.description.unwrap_or(existing.description);
         let cost = request.cost.unwrap_or(existing.cost);
+        let currency_code = request.currency_code.unwrap_or(existing.currency_code);
 
         let amount_bigint = superjson::amount_to_bigint(&cost).map_err(|e| {
             SplitProviderError::ApiError(format!("Failed to convert amount: {}", e))
@@ -731,7 +732,7 @@ impl SplitProvider for SplitProProvider {
             "amount": amount_bigint.to_string(),
             "groupId": request.group_id,
             "splitType": "EXACT",
-            "currency": existing.currency_code,
+            "currency": currency_code,
             "participants": participants,
             "expenseDate": date
         });

@@ -277,8 +277,10 @@ impl SplitProvider for RecordingProvider {
                 .cost
                 .or_else(|| old.map(|e| e.cost.clone()))
                 .unwrap_or_default(),
-            // An update never changes the currency.
-            currency_code: old.map(|e| e.currency_code.clone()).unwrap_or_default(),
+            currency_code: request
+                .currency_code
+                .or_else(|| old.map(|e| e.currency_code.clone()))
+                .unwrap_or_default(),
             date: request
                 .date
                 .map(|d| d.to_rfc3339())
@@ -495,6 +497,7 @@ impl SplitProvider for RecordingProvider {
             transaction_id: None,
             expense_url: None,
             currency: None,
+            currency_before: None,
             changes: Vec::new(),
             people: Vec::new(),
             note: Some(format!("Its members will see it: {}.", names.join(", "))),

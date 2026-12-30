@@ -2251,6 +2251,7 @@ impl SplitSyncService {
         let request = UpdateExternalExpense {
             description: Some(transaction.title.clone()),
             cost: Some(expense_cost),
+            currency_code: Some(account.currency.as_str().to_string()),
             date: Some(transaction.date),
             group_id,
             remove_from_group,

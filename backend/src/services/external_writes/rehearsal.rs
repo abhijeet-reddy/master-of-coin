@@ -344,6 +344,16 @@ impl Rehearsal {
             _ => format!("Update {} on {}", title, service),
         };
 
+        let currency_of = |e: &ExternalExpenseDetail| {
+            Some(e.currency_code.clone()).filter(|code| !code.is_empty())
+        };
+        let old_currency = before.and_then(currency_of);
+        let currency = after
+            .and_then(currency_of)
+            .or_else(|| old_currency.clone())
+            .or_else(|| owner.map(|o| o.currency.clone()));
+        let currency_before = old_currency.filter(|old| Some(old) != currency.as_ref());
+
         let mut changes = Vec::new();
         let known = !matches!(write.before, Before::Unknown);
         if let (Some(old), Some(new)) = (before, after) {
@@ -355,7 +365,8 @@ impl Rehearsal {
         }
         let total = |e: &ExternalExpenseDetail| e.cost.parse::<BigDecimal>().ok();
         let (old_total, new_total) = (before.and_then(total), after.and_then(total));
-        if known && old_total != new_total {
+        // 100 USD and 100 EUR are not the same total.
+        if known && (old_total != new_total || currency_before.is_some()) {
             let text = |t: Option<BigDecimal>| t.map(|t| t.with_scale(2).to_string());
             changes.push(FieldChange {
                 field: ChangedField::Total,
@@ -392,12 +403,6 @@ impl Rehearsal {
             ));
         }
 
-        let currency = [before, after]
-            .into_iter()
-            .flatten()
-            .map(|e| e.currency_code.clone())
-            .find(|c| !c.is_empty())
-            .or_else(|| owner.map(|o| o.currency.clone()));
         let note = match (&write.before, write.action, after) {
             (Before::Unknown, _, _) => {
                 Some("It could not be read just now, so what it looks like today is not shown.")
@@ -423,9 +428,10 @@ impl Rehearsal {
                 .get(&write.provider)
                 .filter(|_| !write.is_new())
                 .and_then(|p| expense_url(p, &write.expense_id, splitpro_public_url)),
+            people: people_effects(write, now, currency_before.is_none()),
             currency,
+            currency_before,
             changes,
-            people: people_effects(write, now),
             note: note.map(str::to_string),
         }
     }
@@ -449,6 +455,7 @@ fn plain(summary: String, note: &str) -> ExternalWrite {
         transaction_id: None,
         expense_url: None,
         currency: None,
+        currency_before: None,
         changes: Vec::new(),
         people: Vec::new(),
         note: Some(note.to_string()),
@@ -463,8 +470,13 @@ fn changed(field: ChangedField, before: Option<&str>, after: Option<&str>) -> Op
     })
 }
 
-/// What everyone else on the expense owes before and after, in the expense's order.
-fn people_effects(write: &RecordedWrite, context: &Context) -> Vec<PersonEffect> {
+/// What everyone else on the expense owes before and after, in the expense's order. The
+/// two are only subtracted when they are in the `same_currency`.
+fn people_effects(
+    write: &RecordedWrite,
+    context: &Context,
+    same_currency: bool,
+) -> Vec<PersonEffect> {
     let owes = |expense: Option<&ExternalExpenseDetail>, id: &str| -> BigDecimal {
         expense
             .and_then(|e| e.users.iter().find(|u| u.external_user_id == id))
@@ -515,7 +527,10 @@ fn people_effects(write: &RecordedWrite, context: &Context) -> Vec<PersonEffect>
                 } else {
                     name
                 },
-                change: owes_before.as_ref().map(|b| &owes_after - b),
+                change: owes_before
+                    .as_ref()
+                    .filter(|_| same_currency)
+                    .map(|before| &owes_after - before),
                 owes_before,
                 owes_after,
             }

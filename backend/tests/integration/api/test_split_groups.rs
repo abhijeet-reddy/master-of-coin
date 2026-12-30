@@ -61,6 +61,7 @@ mod drift;
 mod external_writes;
 mod import_group;
 mod pull;
+mod push_currency;
 mod repayments;
 mod splitpro_replies;
 mod splitwise_friends;
@@ -7180,6 +7181,7 @@ async fn test_splitpro_refuses_an_expense_with_two_payers() {
     let update = UpdateExternalExpense {
         description: None,
         cost: Some("90.00".to_string()),
+        currency_code: None,
         date: None,
         group_id: None,
         remove_from_group: false,

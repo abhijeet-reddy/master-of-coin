@@ -99,6 +99,9 @@ pub struct ExternalWrite {
     /// Currency of `total` and of every amount in `people`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
+    /// Set when the write changes the currency: the one the `before` amounts are in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub currency_before: Option<String>,
     pub changes: Vec<FieldChange>,
     /// Everyone else on the expense. The user's own share is left out.
     pub people: Vec<PersonEffect>,
@@ -130,7 +133,7 @@ pub struct PersonEffect {
     /// `None` when the expense as it is now could not be read.
     pub owes_before: Option<BigDecimal>,
     pub owes_after: BigDecimal,
-    /// `owes_after - owes_before`.
+    /// `owes_after - owes_before`. `None` also when they are in different currencies.
     pub change: Option<BigDecimal>,
 }
 

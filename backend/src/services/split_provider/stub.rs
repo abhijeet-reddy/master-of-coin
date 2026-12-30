@@ -369,6 +369,9 @@ impl SplitProvider for StubSplitProvider {
             if let Some(cost) = request.cost {
                 expense.cost = cost;
             }
+            if let Some(currency_code) = request.currency_code {
+                expense.currency_code = currency_code;
+            }
             if let Some(date) = request.date {
                 expense.date = date.to_rfc3339();
             }

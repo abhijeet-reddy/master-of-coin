@@ -28,7 +28,7 @@ The web app's HTTP client sends `X-External-Writes` on every request that is not
 }
 ```
 
-`confirm_with` is the header value that goes ahead. `action` is `create`, `update`, `delete`, `restore`, `create_group`, `connect`, `fetch` or `unknown`. A negative `owes_*` means the person is owed.
+`confirm_with` is the header value that goes ahead. `action` is `create`, `update`, `delete`, `restore`, `create_group`, `connect`, `fetch` or `unknown`. A negative `owes_*` means the person is owed. When a write changes the expense's currency, `currency` is the new one, `currency_before` is the one the `before` amounts are in, and `change` is null.
 
 ## Backend
 

@@ -82,10 +82,12 @@ export function RecentActivityPanel() {
         }
       >
         {([recent, accounts, categories]) => (
-          <ActivityTable
-            rows={activityRows(recent, accounts, categories, byId(people.data))}
-            rates={table}
-          />
+          <div className={styles.activity}>
+            <ActivityTable
+              rows={activityRows(recent, accounts, categories, byId(people.data))}
+              rates={table}
+            />
+          </div>
         )}
       </PanelState>
     </Panel>

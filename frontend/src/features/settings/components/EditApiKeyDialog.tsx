@@ -59,7 +59,7 @@ export function EditApiKeyDialog({ apiKey, open, onOpenChange }: Props) {
             />
           )}
         />
-        {errors.root?.message ? <Notice>{errors.root.message}</Notice> : null}
+        {errors.root?.message ? <Notice reveal>{errors.root.message}</Notice> : null}
       </form>
     </Dialog>
   );

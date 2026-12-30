@@ -278,7 +278,7 @@ async fn execute_pull(
         let resolve_result = sync_service
             .resolve_mismatch(transaction_id, external_expense_id, "pull")
             .await
-            .map_err(|e| format!("resolve_mismatch (pull) failed: {}", e))?;
+            .map_err(|e| e.reason_or(&format!("resolve_mismatch (pull) failed: {}", e)))?;
 
         let resolve_status = resolve_result
             .get("status")

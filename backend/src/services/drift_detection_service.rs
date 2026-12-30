@@ -227,7 +227,8 @@ fn fetch_local_split_transactions(
                 transaction_amount: txn_amount,
                 transaction_date: txn_date,
                 currency,
-                debt: (account_type == AccountType::Debt).then(|| debt_details(debt_metadata)),
+                debt: (account_type == AccountType::Debt)
+                    .then(|| DebtDetails::from_stored(debt_metadata)),
                 splits: Vec::new(),
             });
 
@@ -243,15 +244,6 @@ fn fetch_local_split_transactions(
     }
 
     Ok(groups.into_values().collect())
-}
-
-/// What is stored about the whole expense behind a debt transaction.
-fn debt_details(metadata: Option<(BigDecimal, Option<serde_json::Value>)>) -> DebtDetails {
-    let (total_cost, participants) = metadata.unwrap_or_default();
-    DebtDetails {
-        total_cost,
-        participants: participants.and_then(|json| serde_json::from_value(json).ok()),
-    }
 }
 
 /// Fetch all external expenses from each active provider for the user.

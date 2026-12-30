@@ -9,13 +9,15 @@
 //! | Expense (negative, own account) | the user, all of it | each person owes their split, the user the rest |
 //! | Repayment (positive, own account) | each person, their split | the user owes what was repaid |
 //! | Debt (debt account, "paid by others") | the stored participants say | the stored participants, and the user owes the transaction's amount |
+//!
+//! A pull reads the same table from right to left ([`LocalExpense::figures_from`], #339).
 
 use std::str::FromStr;
 
 use bigdecimal::BigDecimal;
 
 use crate::models::debt_transaction_metadata::ExpenseParticipantInput;
-use crate::services::split_provider::ExternalExpenseDetail;
+use crate::services::split_provider::{ExternalExpenseDetail, ExternalExpenseUser};
 use crate::services::split_sync_service::{expense_users_from_participants, shares_by_user};
 use crate::types::CurrencyCode;
 
@@ -33,6 +35,44 @@ pub struct DebtDetails {
     pub total_cost: BigDecimal,
     /// `None` when only the user's own share was ever stored.
     pub participants: Option<Vec<ExpenseParticipantInput>>,
+}
+
+impl DebtDetails {
+    /// From the `total_cost` and `expense_participants` stored for a transaction, if any.
+    pub fn from_stored(stored: Option<(BigDecimal, Option<serde_json::Value>)>) -> Self {
+        let (total_cost, participants) = stored.unwrap_or_default();
+        Self {
+            total_cost,
+            participants: participants.and_then(|json| serde_json::from_value(json).ok()),
+        }
+    }
+
+    /// What a provider's expense says, in the form it is stored here.
+    pub fn from_expense(expense: &ExternalExpenseDetail) -> Self {
+        Self {
+            total_cost: number(&expense.cost),
+            participants: Some(
+                expense
+                    .users
+                    .iter()
+                    .map(|user| ExpenseParticipantInput {
+                        name: full_name(user),
+                        external_user_id: Some(user.external_user_id.clone()),
+                        paid_share: user.paid_share.clone(),
+                        owed_share: user.owed_share.clone(),
+                    })
+                    .collect(),
+            ),
+        }
+    }
+}
+
+/// The signed amounts a transaction takes from a provider's expense.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Figures {
+    pub amount: BigDecimal,
+    /// In the order of [`LocalExpense::splits`].
+    pub splits: Vec<BigDecimal>,
 }
 
 /// A transaction with its splits, seen as an expense.
@@ -144,6 +184,120 @@ impl LocalExpense<'_> {
         cost_agrees && shares_agree && own_share_agrees
     }
 
+    /// The figures that make this transaction say what the expense says. Who paid decides
+    /// the direction, so a repayment stays one.
+    ///
+    /// The figures are checked with [`Self::agrees_with`] before they are returned. When
+    /// none can agree, the error says why, as the end of "it can't be pulled because ...".
+    pub fn figures_from(
+        &self,
+        expense: &ExternalExpenseDetail,
+        owner_id: &str,
+    ) -> Result<Figures, String> {
+        // A debt can be stored in ways that agree but that an expense doesn't tell apart,
+        // such as one with only the user's own share.
+        if self.debt.is_some() && self.agrees_with(expense, owner_id) {
+            return Ok(Figures {
+                amount: self.amount.clone(),
+                splits: self.splits.iter().map(|(_, s)| (*s).clone()).collect(),
+            });
+        }
+        if expense.currency_code != self.currency.as_str() {
+            return Err(format!(
+                "it is in {} and this transaction is in {}",
+                expense.currency_code,
+                self.currency.as_str()
+            ));
+        }
+
+        let zero = BigDecimal::from(0);
+        let theirs = shares_by_user(expense.users.iter().map(|u| {
+            (
+                u.external_user_id.as_str(),
+                u.paid_share.as_str(),
+                u.owed_share.as_str(),
+            )
+        }))
+        .ok_or("its shares can't be read")?;
+        let paid = |id: &str| theirs.get(id).map_or(&zero, |(paid, _)| paid);
+        let owed = |id: &str| theirs.get(id).map_or(&zero, |(_, owed)| owed);
+        let in_split = |id: &str| self.splits.iter().any(|(split_id, _)| *split_id == id);
+
+        let user_paid = *paid(owner_id) > zero;
+        let others_paid = theirs
+            .iter()
+            .any(|(id, (paid, _))| *id != owner_id && *paid > zero);
+        if user_paid && others_paid {
+            return Err("you and someone else both paid for it".to_string());
+        }
+        if !user_paid && !others_paid {
+            return Err("it doesn't say who paid".to_string());
+        }
+
+        let (figures, debt) = if self.debt.is_some() {
+            if user_paid {
+                return Err(
+                    "you paid for it, and this transaction is one that someone else paid"
+                        .to_string(),
+                );
+            }
+            if self.splits.iter().any(|(id, _)| *paid(id) <= zero) {
+                return Err("it was paid by someone who isn't on this transaction".to_string());
+            }
+            if *owed(owner_id) <= zero {
+                return Err("you have no share in it".to_string());
+            }
+            let amount = -owed(owner_id);
+            let splits = vec![amount.clone(); self.splits.len()];
+            (
+                Figures { amount, splits },
+                Some(DebtDetails::from_expense(expense)),
+            )
+        } else {
+            if let Some(user) = expense.users.iter().find(|u| {
+                let id = u.external_user_id.as_str();
+                id != owner_id && theirs.contains_key(id) && !in_split(id)
+            }) {
+                return Err(format!(
+                    "{} has a share in it and isn't in this transaction's split",
+                    full_name(user)
+                ));
+            }
+            if others_paid && self.splits.iter().any(|(id, _)| *owed(id) > zero) {
+                return Err("someone else paid for it and it isn't a repayment to you".to_string());
+            }
+            let cost = number(&expense.cost).abs();
+            let figures = if others_paid {
+                Figures {
+                    amount: cost,
+                    splits: self.splits.iter().map(|(id, _)| -paid(id)).collect(),
+                }
+            } else {
+                Figures {
+                    amount: -cost,
+                    splits: self.splits.iter().map(|(id, _)| owed(id).clone()).collect(),
+                }
+            };
+            (figures, None)
+        };
+
+        let pulled = LocalExpense {
+            amount: &figures.amount,
+            currency: self.currency,
+            splits: self
+                .splits
+                .iter()
+                .zip(&figures.splits)
+                .map(|((id, _), split)| (*id, split))
+                .collect(),
+            debt: debt.as_ref(),
+        };
+        if !pulled.agrees_with(expense, owner_id) {
+            return Err("its shares don't add up to its cost".to_string());
+        }
+        Ok(figures)
+    }
+
     fn split_total(&self) -> BigDecimal {
         self.splits.iter().map(|(_, split)| split.abs()).sum()
     }
@@ -158,7 +312,6 @@ fn participant_shares(
 ) -> Vec<Share> {
     let users = expense_users_from_participants(participants, &format!("{cost:.2}"));
     let mut owner_is_named = users.iter().any(|u| u.external_user_id == owner_id);
-    let number = |text: &str| BigDecimal::from_str(text.trim()).unwrap_or_default();
     users
         .into_iter()
         .filter_map(|user| {
@@ -177,4 +330,14 @@ fn participant_shares(
             })
         })
         .collect()
+}
+
+fn number(text: &str) -> BigDecimal {
+    BigDecimal::from_str(text.trim()).unwrap_or_default()
+}
+
+fn full_name(user: &ExternalExpenseUser) -> String {
+    format!("{} {}", user.first_name, user.last_name)
+        .trim()
+        .to_string()
 }

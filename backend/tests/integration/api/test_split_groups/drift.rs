@@ -7,10 +7,11 @@ use super::*;
 use master_of_coin_backend::models::drift_detection::{DriftReport, DriftedItem};
 use master_of_coin_backend::services::drift_detection_service::detect_drift;
 
-const BOTH: [SplitProviderType; 2] = [SplitProviderType::Splitwise, SplitProviderType::SplitPro];
-const DATE: &str = "2026-12-01T12:00:00Z";
+pub(super) const BOTH: [SplitProviderType; 2] =
+    [SplitProviderType::Splitwise, SplitProviderType::SplitPro];
+pub(super) const DATE: &str = "2026-12-01T12:00:00Z";
 
-fn fixture(provider_type: SplitProviderType) -> GroupFixture {
+pub(super) fn fixture(provider_type: SplitProviderType) -> GroupFixture {
     setup_group_fixture(GroupFixtureOptions {
         provider_type,
         ..Default::default()
@@ -18,7 +19,7 @@ fn fixture(provider_type: SplitProviderType) -> GroupFixture {
 }
 
 /// A transaction split with the first member, whose share is written as given.
-fn add_split(fx: &GroupFixture, amount: &str, split: &str) -> Uuid {
+pub(super) fn add_split(fx: &GroupFixture, amount: &str, split: &str) -> Uuid {
     let id = fx.add_transaction_with_group("Dinner", amount, DATE, None, &fx.person_ids[..1]);
     diesel::update(transaction_splits::table.filter(transaction_splits::transaction_id.eq(id)))
         .set(transaction_splits::amount.eq(dec(split)))
@@ -27,7 +28,7 @@ fn add_split(fx: &GroupFixture, amount: &str, split: &str) -> Uuid {
     id
 }
 
-async fn add_debt(
+pub(super) async fn add_debt(
     fx: &GroupFixture,
     amount: f64,
     total_cost: f64,
@@ -53,7 +54,7 @@ async fn add_debt(
     .id
 }
 
-async fn check(fx: &GroupFixture) -> DriftReport {
+pub(super) async fn check(fx: &GroupFixture) -> DriftReport {
     let stub: Arc<dyn SplitProviderImpl> = fx.stub.clone();
     let providers = HashMap::from([(stub.provider_type(), stub)]);
     let day = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
@@ -64,7 +65,7 @@ async fn check(fx: &GroupFixture) -> DriftReport {
 }
 
 /// Synced, drifted, missing on the provider, missing here.
-fn counts(report: &DriftReport) -> [i64; 4] {
+pub(super) fn counts(report: &DriftReport) -> [i64; 4] {
     let s = &report.summary;
     [
         s.synced,
@@ -88,7 +89,7 @@ async fn check_after(
     report.drifted.remove(0)
 }
 
-fn set_shares(expense: &mut ExternalExpenseDetail, user: &str, paid: &str, owed: &str) {
+pub(super) fn set_shares(expense: &mut ExternalExpenseDetail, user: &str, paid: &str, owed: &str) {
     let user = expense
         .users
         .iter_mut()

@@ -72,7 +72,7 @@ export function ConvertDialog({ open, onOpenChange, tx }: Props) {
           value={draft}
           onChange={(patch) => setDraft((d) => ({ ...d, ...patch }))}
         />
-        {error ? <FormAlert>{error}</FormAlert> : null}
+        {error ? <FormAlert reveal>{error}</FormAlert> : null}
       </div>
     </Dialog>
   );

@@ -77,6 +77,38 @@ test.describe("Jobs", () => {
     await removeSchedule(page, s.id);
   });
 
+  test("opens the failed sync from the status strip alert", async ({
+    authenticatedPage: page,
+  }) => {
+    // Stubbed: e2e has no bank whose sync could fail.
+    const at = new Date().toISOString();
+    const job = {
+      id: "44444444-4444-4444-8444-444444444444",
+      job_type: "BANK_SYNC",
+      status: "FAILED",
+      created_at: at,
+      started_at: at,
+      completed_at: at,
+      error: "The bank did not answer",
+    };
+    await page.route(/\/api\/v1\/jobs\?/, (r) => r.fulfill({ json: [job] }));
+    await page.route(`**/api/v1/jobs/${job.id}`, (r) =>
+      r.fulfill({ json: job }),
+    );
+
+    await page.goto("/accounts");
+    await page
+      .getByRole("region", { name: "Status" })
+      .getByRole("link", { name: "Last sync failed: Bank sync" })
+      .click();
+    await expect(page).toHaveURL(new RegExp(`/jobs/bank-sync/${job.id}$`));
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Bank Sync" }),
+    ).toBeVisible();
+    await expect(page.getByText(job.error).first()).toBeVisible();
+    await expect(page.getByText("Unknown job type")).toHaveCount(0);
+  });
+
   test("shows not found for an unknown job", async ({
     authenticatedPage: page,
   }) => {

@@ -390,8 +390,9 @@
   gap: 4px;
   margin-top: 6px;
 }
-/* A badge wider than its row wraps inside its border. */
-.badges > span {
+/* A badge wider than its row, in the ledger or the drawer, wraps inside its border. */
+.badges > span,
+.ddBadges > span {
   flex-wrap: wrap;
   gap: 0 5px;
   max-width: 100%;
@@ -483,6 +484,7 @@
 /* ---------- detail (drawer and page) ---------- */
 .dd {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   align-content: start;
 }
@@ -541,10 +543,12 @@
   flex-wrap: wrap;
   gap: 6px;
 }
+/* Long names wrap on either side; a figure or a badge never does, so it keeps its room. */
 .kv {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) fit-content(max(50%, 100% - 170px));
   margin: 0;
+  overflow-wrap: anywhere;
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
 }
@@ -561,13 +565,16 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
+  padding-right: 12px;
   color: var(--ink-2);
 }
 .kv dd {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   align-items: center;
-  gap: 8px;
+  align-content: center;
+  gap: 4px 8px;
   margin: 0;
   text-align: right;
 }

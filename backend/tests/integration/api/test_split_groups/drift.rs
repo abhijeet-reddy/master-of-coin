@@ -4,8 +4,16 @@
 //! stub provider, so the two can never disagree about who owes whom.
 
 use super::*;
+use axum::{
+    Json, Router,
+    extract::{Query, State},
+    routing::get,
+};
 use master_of_coin_backend::models::drift_detection::{DriftReport, DriftedItem};
 use master_of_coin_backend::services::drift_detection_service::detect_drift;
+use master_of_coin_backend::services::split_provider::SplitwiseProvider;
+use serde_json::Value;
+use std::sync::Mutex;
 
 pub(super) const BOTH: [SplitProviderType; 2] =
     [SplitProviderType::Splitwise, SplitProviderType::SplitPro];
@@ -55,8 +63,11 @@ pub(super) async fn add_debt(
 }
 
 pub(super) async fn check(fx: &GroupFixture) -> DriftReport {
-    let stub: Arc<dyn SplitProviderImpl> = fx.stub.clone();
-    let providers = HashMap::from([(stub.provider_type(), stub)]);
+    check_with(fx, fx.stub.clone()).await
+}
+
+async fn check_with(fx: &GroupFixture, provider: Arc<dyn SplitProviderImpl>) -> DriftReport {
+    let providers = HashMap::from([(provider.provider_type(), provider)]);
     let day = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
     let (from, to) = (day("2026-11-01T00:00:00Z"), day("2026-12-31T00:00:00Z"));
     detect_drift(&fx.pool, &providers, fx.user_id, from, to)
@@ -350,4 +361,116 @@ async fn test_items_missing_locally_are_listed_newest_first() {
         listed,
         ["newest", "a", "b", "offset", "oldest", "unreadable"]
     );
+}
+
+/// One synced transaction, behind `others` expenses that only the provider has.
+async fn synced_behind(provider: SplitProviderType, others: usize) -> GroupFixture {
+    let fx = fixture(provider);
+    let id = add_split(&fx, "-100.00", "50.00");
+    fx.service.sync_transaction(id).await.unwrap();
+    let synced = fx.stub.expenses().remove(0);
+    fx.stub.take_expense(&synced.external_expense_id);
+    for n in 0..others {
+        let mut expense = synced.clone();
+        expense.external_expense_id = format!("other-{n}");
+        fx.stub.seed_expense(expense);
+    }
+    fx.stub.seed_expense(synced);
+    fx
+}
+
+/// The offsets a check asks for, leaving out the searches the sync made.
+async fn check_offsets(fx: &GroupFixture) -> (DriftReport, Vec<u32>) {
+    let before = fx.stub.searched_offsets().len();
+    let report = check(fx).await;
+    (report, fx.stub.searched_offsets().split_off(before))
+}
+
+#[tokio::test]
+async fn test_a_check_reads_every_page_of_expenses() {
+    for provider in BOTH {
+        for (others, offsets) in [
+            (199, vec![0]),
+            (200, vec![0, 200]),
+            (450, vec![0, 200, 400]),
+        ] {
+            let fx = synced_behind(provider, others).await;
+
+            let (report, asked) = check_offsets(&fx).await;
+
+            // The synced one is last, so it is only found on the last page.
+            let expected = [1, 0, 0, others as i64];
+            assert_eq!(counts(&report), expected, "{provider} {others}");
+            assert_eq!(asked, offsets, "{provider} {others}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_a_check_ends_when_the_provider_ignores_the_offset() {
+    let fx = synced_behind(SplitProviderType::Splitwise, 205).await;
+    fx.stub.ignore_offsets();
+
+    let (report, asked) = check_offsets(&fx).await;
+
+    assert_eq!(asked, [0, 200]);
+    assert_eq!(report.summary.missing_on_local, 200);
+}
+
+/// A Splitwise list, and the offsets it was asked for.
+struct SplitwiseList {
+    expenses: Vec<Value>,
+    asked: Mutex<Vec<usize>>,
+}
+
+impl SplitwiseList {
+    /// Never more than 100 at a time, whatever the limit says.
+    async fn page(
+        State(this): State<Arc<Self>>,
+        Query(query): Query<HashMap<String, String>>,
+    ) -> Json<Value> {
+        let offset = query.get("offset").map_or(0, |o| o.parse().unwrap());
+        this.asked.lock().unwrap().push(offset);
+        let page: Vec<&Value> = this.expenses.iter().skip(offset).take(100).collect();
+        Json(json!({ "expenses": page }))
+    }
+}
+
+/// Splitwise lists deleted expenses too, and may send fewer than it was asked for. Neither
+/// is the end of the list.
+#[tokio::test]
+async fn test_a_check_reads_past_deleted_expenses_and_short_splitwise_pages() {
+    let fx = fixture(SplitProviderType::Splitwise);
+    let credentials = json!({ "access_token": "fake", "splitwise_user_id": 900001 });
+    let encrypted = encryption::encrypt_credentials(&credentials).unwrap();
+    diesel::update(split_providers::table.find(fx.provider_id))
+        .set(split_providers::credentials.eq(json!({ "encrypted": encrypted })))
+        .execute(&mut fx.pool.get().unwrap())
+        .unwrap();
+    let expense = |id: usize| {
+        let deleted_at = (id < 100 || id == 150).then_some(DATE);
+        json!({
+            "id": id, "description": "Dinner", "cost": "10.0", "currency_code": "EUR",
+            "date": DATE, "deleted_at": deleted_at,
+            "users": [{
+                "user": { "id": 900001, "first_name": "Local" },
+                "paid_share": "10.0", "owed_share": "5.0",
+            }],
+        })
+    };
+    let list = Arc::new(SplitwiseList {
+        expenses: (0..250).map(expense).collect(),
+        asked: Mutex::default(),
+    });
+    let app = Router::new()
+        .route("/get_expenses", get(SplitwiseList::page))
+        .with_state(list.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let report = check_with(&fx, Arc::new(SplitwiseProvider::with_base_url(base_url))).await;
+
+    assert_eq!(counts(&report), [0, 0, 0, 149]);
+    assert_eq!(*list.asked.lock().unwrap(), [0, 100, 200, 250]);
 }

@@ -22,9 +22,9 @@ use serde_json::Value;
 use super::SplitProvider;
 use super::balances::{CurrencyAmount, PersonShare, SharedExpense, owed_between, parse_amount};
 use super::types::{
-    CreateExternalExpense, CreateExternalGroup, ExternalExpenseDetail, ExternalExpenseResult,
-    ExternalExpenseUser, ExternalGroup, ExternalGroupMember, SplitProviderError,
-    UpdateExternalExpense,
+    CreateExternalExpense, CreateExternalGroup, ExpensePage, ExternalExpenseDetail,
+    ExternalExpenseResult, ExternalExpenseUser, ExternalGroup, ExternalGroupMember,
+    SplitProviderError, UpdateExternalExpense,
 };
 use crate::types::SplitProviderType;
 
@@ -60,6 +60,10 @@ struct StubState {
     fail_undeletes: Option<String>,
     fail_creates: Option<String>,
     fail_searches: Option<String>,
+    /// The offset of every `get_expenses` call, in order.
+    searched_offsets: Vec<u32>,
+    /// When set, every page `get_expenses` returns is the first one.
+    ignore_offsets: bool,
     /// The balances `get_friend_balances` answers with; other friends are left out.
     balances: HashMap<String, Vec<CurrencyAmount>>,
     fail_balances: Option<String>,
@@ -216,6 +220,16 @@ impl StubSplitProvider {
     /// Make every later `get_expenses` fail (`Some(reason)`) or succeed (`None`).
     pub fn fail_searches(&self, reason: Option<&str>) {
         self.lock().fail_searches = reason.map(str::to_string);
+    }
+
+    /// Make every later `get_expenses` answer with the first page, whatever the offset.
+    pub fn ignore_offsets(&self) {
+        self.lock().ignore_offsets = true;
+    }
+
+    /// The offset of every `get_expenses` call so far, in order.
+    pub fn searched_offsets(&self) -> Vec<u32> {
+        self.lock().searched_offsets.clone()
     }
 
     /// Set what `get_friend_balances` says about a friend, as `(currency, amount)`.
@@ -448,7 +462,7 @@ impl SplitProvider for StubSplitProvider {
         Ok(())
     }
 
-    /// Returns every held expense, optionally narrowed to those involving `friend_id`.
+    /// Returns the held expenses page by page, optionally narrowed to those involving `friend_id`.
     ///
     /// The date window is ignored on purpose: tests set the dates they want and the
     /// service applies its own cost and candidate filtering on top of this list.
@@ -458,24 +472,28 @@ impl SplitProvider for StubSplitProvider {
         friend_id: Option<&str>,
         _dated_after: Option<&str>,
         _dated_before: Option<&str>,
-        _limit: Option<u32>,
-    ) -> Result<Vec<ExternalExpenseDetail>, SplitProviderError> {
-        let (failure, expenses) = {
-            let state = self.lock();
-            (state.fail_searches.clone(), state.expenses.clone())
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> Result<ExpensePage, SplitProviderError> {
+        let (failure, expenses, offset) = {
+            let mut state = self.lock();
+            state.searched_offsets.push(offset.unwrap_or(0));
+            let offset = offset.filter(|_| !state.ignore_offsets);
+            (state.fail_searches.clone(), state.expenses.clone(), offset)
         };
         self.wait_to_respond().await;
         if let Some(reason) = failure {
             return Err(SplitProviderError::ApiError(reason));
         }
 
-        Ok(match friend_id {
+        let expenses = match friend_id {
             Some(friend) => expenses
                 .into_iter()
                 .filter(|e| e.users.iter().any(|u| u.external_user_id == friend))
                 .collect(),
             None => expenses,
-        })
+        };
+        Ok(ExpensePage::cut_from(expenses, limit, offset))
     }
 
     async fn get_expense_by_id(
@@ -530,8 +548,9 @@ impl SplitProvider for StubSplitProvider {
         credentials: &Value,
         friend_id: &str,
     ) -> Result<Vec<SharedExpense>, SplitProviderError> {
-        self.get_expenses(credentials, Some(friend_id), None, None, None)
+        self.get_expenses(credentials, Some(friend_id), None, None, None, None)
             .await?
+            .expenses
             .iter()
             .map(|expense| Self::shared(expense, friend_id))
             .collect()

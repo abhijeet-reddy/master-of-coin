@@ -29,7 +29,9 @@ use crate::schema::{
     split_sync_records, transaction_splits, transactions,
 };
 use crate::services::split_comparison::{DebtDetails, LocalExpense};
-use crate::services::split_provider::{ExternalExpenseDetail, SplitProvider, SplitProviderError};
+use crate::services::split_provider::{
+    ExpensePage, ExternalExpenseDetail, SplitProvider, SplitProviderError,
+};
 use crate::types::{AccountType, CurrencyCode, SplitProviderType};
 use crate::utils::encryption;
 
@@ -258,7 +260,7 @@ fn fetch_local_split_transactions(
 /// For each active `split_provider`:
 /// 1. Decrypt credentials
 /// 2. Get provider implementation
-/// 3. Call `get_expenses(None, ...)` with retry logic
+/// 3. Read every page of `get_expenses(None, ...)`, each with retry logic
 /// 4. Collect and deduplicate by external_expense_id
 ///
 /// If ANY provider fails after retries, returns an error (job should be marked FAILED).
@@ -349,9 +351,10 @@ async fn fetch_all_external_expenses(
         // Fetch expenses with retry and pagination
         let mut offset = 0u32;
         let limit = 200u32;
+        let mut listed_ids: HashSet<String> = HashSet::new();
 
         loop {
-            let expenses = fetch_with_retry(
+            let page = fetch_with_retry(
                 provider.as_ref(),
                 &credentials,
                 &dated_after,
@@ -367,9 +370,13 @@ async fn fetch_all_external_expenses(
                 ))
             })?;
 
-            let batch_size = expenses.len();
+            // A page with nothing new on it ends the list, so a provider that ignores the
+            // offset cannot keep this going.
+            let listed_before = listed_ids.len();
+            listed_ids.extend(page.listed_ids);
+            let nothing_new = listed_ids.len() == listed_before;
 
-            for expense in expenses {
+            for expense in page.expenses {
                 // Filter out expenses where current user has zero owed_share AND zero paid_share
                 let user_relevant = expense.users.iter().any(|u| {
                     u.external_user_id == current_ext_id
@@ -387,12 +394,10 @@ async fn fetch_all_external_expenses(
                 }
             }
 
-            // If we got fewer results than the limit, we've fetched everything
-            if (batch_size as u32) < limit {
-                break;
+            match page.next_offset {
+                Some(next_offset) if !nothing_new => offset = next_offset,
+                _ => break,
             }
-
-            offset += limit;
         }
     }
 
@@ -411,8 +416,8 @@ async fn fetch_with_retry(
     dated_after: &str,
     dated_before: &str,
     limit: u32,
-    _offset: u32,
-) -> Result<Vec<ExternalExpenseDetail>, SplitProviderError> {
+    offset: u32,
+) -> Result<ExpensePage, SplitProviderError> {
     let mut last_error: Option<SplitProviderError> = None;
 
     for attempt in 0..=MAX_RETRIES {
@@ -435,10 +440,11 @@ async fn fetch_with_retry(
                 Some(dated_after),
                 Some(dated_before),
                 Some(limit),
+                Some(offset),
             )
             .await
         {
-            Ok(expenses) => return Ok(expenses),
+            Ok(page) => return Ok(page),
             Err(e) => {
                 if !e.is_retryable() {
                     tracing::error!("Non-retryable provider error on attempt {}: {}", attempt, e);

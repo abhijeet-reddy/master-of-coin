@@ -346,10 +346,24 @@ impl SplitSyncService {
         for (provider_id, records) in unconfirmed {
             let record_ids: Vec<Uuid> = records.iter().map(|r| r.id).collect();
             let splits = grouped.remove(&provider_id).unwrap_or_default();
-            match self
-                .find_unconfirmed_create(&transaction, provider_id, &splits)
-                .await
-            {
+            let sent = match records.iter().find_map(sent_create) {
+                Some(sent) => Ok(Some(sent)),
+                // Recorded before the request was stored: the transaction as it stands is
+                // the best there is.
+                None if splits.is_empty() => Ok(None),
+                None => self
+                    .expense_as_it_stands(&transaction, provider_id, &splits)
+                    .await
+                    .map(Some),
+            };
+            let found = match sent {
+                Ok(sent) => {
+                    self.find_unconfirmed_create(transaction_id, provider_id, sent.as_ref())
+                        .await
+                }
+                Err(reason) => Err(reason),
+            };
+            match found {
                 Ok(UnconfirmedCreate::Found(expense_id)) => {
                     SplitSyncRecordRepository::repoint_ids(
                         &self.pool,
@@ -360,16 +374,7 @@ impl SplitSyncService {
                     )?;
                 }
                 Ok(UnconfirmedCreate::NotThere) => {
-                    let split_ids: Vec<Uuid> = records
-                        .iter()
-                        .filter_map(|r| r.transaction_split_id)
-                        .collect();
-                    SplitSyncRecordRepository::set_create_unconfirmed(
-                        &self.pool,
-                        &split_ids,
-                        provider_id,
-                        false,
-                    )?;
+                    SplitSyncRecordRepository::clear_create_unconfirmed(&self.pool, &record_ids)?;
                     SplitSyncRecordRepository::set_status_for_ids(
                         &self.pool,
                         &record_ids,
@@ -405,18 +410,26 @@ impl SplitSyncService {
         Ok(failures)
     }
 
-    /// Look on the provider for the expense a create without an answer may have left.
+    /// Look on the provider for the expense a create without an answer may have left, to
+    /// delete it.
     ///
     /// The create sent the title, cost, currency, exact time and every share, so its
     /// expense is the one that has all of them. Sync links on amount and shares alone;
-    /// that is not enough to delete on.
+    /// that is not enough to delete on. `sent` is `None` when it is not known.
     async fn find_unconfirmed_create(
         &self,
-        transaction: &Transaction,
+        transaction_id: Uuid,
         provider_id: Uuid,
-        splits: &[(TransactionSplit, PersonSplitConfig)],
+        sent: Option<&CreateExternalExpense>,
     ) -> Result<UnconfirmedCreate, String> {
-        let Some((_, friend)) = splits.first() else {
+        let candidates = match sent {
+            Some(sent) => {
+                self.expenses_like_create(transaction_id, provider_id, sent)
+                    .await?
+            }
+            None => None,
+        };
+        let Some(mut candidates) = candidates else {
             return Ok(UnconfirmedCreate::Unsure(
                 "The sync got no answer when it created the expense, and nobody on this split \
                  is linked to the provider any more, so MOC could not look for it. Check the \
@@ -425,7 +438,122 @@ impl SplitSyncService {
             ));
         };
 
+        if candidates.same.len() == 1 {
+            return Ok(UnconfirmedCreate::Found(
+                candidates.same.remove(0).external_expense_id,
+            ));
+        }
+        // Two that both fit: one of them is somebody else's.
+        let mut similar = candidates.same;
+        similar.append(&mut candidates.same_shares);
+        similar.append(&mut candidates.same_title);
+        let Some(first) = similar.first() else {
+            return Ok(UnconfirmedCreate::NotThere);
+        };
+        let others = match similar.len() {
+            1 => String::new(),
+            n => format!(" and {} more like it", n - 1),
+        };
+        Ok(UnconfirmedCreate::Unsure(format!(
+            "The sync got no answer when it created the expense. The provider has one that may \
+             be it: {}{}. It was not deleted, because it may have been \
+             added by hand. If it is a leftover, delete it on the provider.",
+            describe_expense(first),
+            others
+        )))
+    }
+
+    /// The provider's expenses that could come from a create that sent `sent`, without those
+    /// other transactions own. `None` when `sent` names nobody to look for.
+    async fn expenses_like_create(
+        &self,
+        transaction_id: Uuid,
+        provider_id: Uuid,
+        sent: &CreateExternalExpense,
+    ) -> Result<Option<CreateCandidates>, String> {
         let (provider, credentials) = self
+            .provider_and_credentials(provider_id)
+            .map_err(|e| e.to_string())?;
+        let payer_external_id = extract_external_user_id(&credentials)
+            .ok_or_else(|| "Missing external user ID in provider credentials".to_string())?;
+        let Some(friend) = sent
+            .users
+            .iter()
+            .find(|u| !u.external_user_id.is_empty() && u.external_user_id != payer_external_id)
+        else {
+            return Ok(None);
+        };
+        let sent_shares = shares_by_user(sent.users.iter().map(|u| {
+            (
+                u.external_user_id.as_str(),
+                u.paid_share.as_str(),
+                u.owed_share.as_str(),
+            )
+        }));
+        let sent_cost = sent.cost.parse::<BigDecimal>().map_err(|e| e.to_string())?;
+
+        let claimed_by_others =
+            SplitSyncRecordRepository::find_expense_ids_linked_to_other_transactions(
+                &self.pool,
+                transaction_id,
+                provider_id,
+            )
+            .map_err(|e| e.to_string())?;
+        let dated_after = (sent.date - chrono::Duration::days(3))
+            .format("%Y-%m-%dT00:00:00Z")
+            .to_string();
+        let dated_before = (sent.date + chrono::Duration::days(3))
+            .format("%Y-%m-%dT23:59:59Z")
+            .to_string();
+        let expenses = provider
+            .get_expenses(
+                &credentials,
+                Some(&friend.external_user_id),
+                Some(&dated_after),
+                Some(&dated_before),
+                Some(50),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let mut candidates = CreateCandidates::default();
+        for expense in expenses {
+            let same_total = expense.currency_code == sent.currency_code
+                && expense.cost.parse::<BigDecimal>().ok().as_ref() == Some(&sent_cost);
+            if !same_total || claimed_by_others.contains(&expense.external_expense_id) {
+                continue;
+            }
+            let same_title = expense.description.trim() == sent.description.trim();
+            let same_shares = sent_shares.is_some()
+                && sent_shares
+                    == shares_by_user(expense.users.iter().map(|u| {
+                        (
+                            u.external_user_id.as_str(),
+                            u.paid_share.as_str(),
+                            u.owed_share.as_str(),
+                        )
+                    }));
+            let same_time = chrono::DateTime::parse_from_rfc3339(&expense.date)
+                .is_ok_and(|date| date.timestamp() == sent.date.timestamp());
+            if same_title && same_shares && same_time {
+                candidates.same.push(expense);
+            } else if same_shares {
+                candidates.same_shares.push(expense);
+            } else if same_title {
+                candidates.same_title.push(expense);
+            }
+        }
+        Ok(Some(candidates))
+    }
+
+    /// What a create for the transaction would send now. The group is left out.
+    async fn expense_as_it_stands(
+        &self,
+        transaction: &Transaction,
+        provider_id: Uuid,
+        splits: &[(TransactionSplit, PersonSplitConfig)],
+    ) -> Result<CreateExternalExpense, String> {
+        let (_, credentials) = self
             .provider_and_credentials(provider_id)
             .map_err(|e| e.to_string())?;
         let payer_external_id = extract_external_user_id(&credentials)
@@ -441,88 +569,108 @@ impl SplitSyncService {
             .expense_users_and_cost(transaction, &account, splits, &payer_external_id)
             .await
             .map_err(|e| e.to_string())?;
-        let sent_shares = shares_by_user(users.iter().map(|u| {
-            (
-                u.external_user_id.as_str(),
-                u.paid_share.as_str(),
-                u.owed_share.as_str(),
-            )
-        }));
-        let sent_cost = cost.parse::<BigDecimal>().map_err(|e| e.to_string())?;
+        Ok(CreateExternalExpense {
+            description: transaction.title.clone(),
+            cost,
+            currency_code: account.currency.as_str().to_string(),
+            date: transaction.date,
+            group_id: None,
+            users,
+            notes: transaction.notes.clone(),
+        })
+    }
 
-        let claimed_by_others =
-            SplitSyncRecordRepository::find_expense_ids_linked_to_other_transactions(
+    /// Before a sync looks for the transaction's expense or creates one: find what an
+    /// earlier create without an answer left on the provider, by what THAT create sent, and
+    /// bring it up to date (#261). An edit since then means a search by the transaction as
+    /// it is now misses it, and the sync would create a second one.
+    ///
+    /// Linking follows the sync's own rule (amount and shares), with an exact match first.
+    ///
+    /// Returns the linked expense's id, or `None` when the normal sync should go on.
+    async fn adopt_unconfirmed_create(
+        &self,
+        transaction: &Transaction,
+        provider_id: Uuid,
+        splits: &[(TransactionSplit, PersonSplitConfig)],
+        retry_count: i32,
+    ) -> ApiResult<Option<String>> {
+        let mut records = Vec::new();
+        for (split, _) in splits {
+            records.extend(SplitSyncRecordRepository::find_by_split_and_provider(
                 &self.pool,
-                transaction.id,
+                split.id,
                 provider_id,
-            )
-            .map_err(|e| e.to_string())?;
-        let dated_after = (transaction.date - chrono::Duration::days(3))
-            .format("%Y-%m-%dT00:00:00Z")
-            .to_string();
-        let dated_before = (transaction.date + chrono::Duration::days(3))
-            .format("%Y-%m-%dT23:59:59Z")
-            .to_string();
-        let expenses = provider
-            .get_expenses(
-                &credentials,
-                Some(&friend.external_user_id),
-                Some(&dated_after),
-                Some(&dated_before),
-                Some(50),
-            )
+            )?);
+        }
+        if records.iter().any(|r| r.external_expense_id.is_some()) {
+            return Ok(None);
+        }
+        records.retain(|r| r.create_unconfirmed);
+        let Some(sent) = records.iter().find_map(sent_create) else {
+            return Ok(None);
+        };
+
+        let search_failed = |reason: String| {
+            let error = expense_search_error(provider_id, &reason);
+            self.record_sync_failure(splits, provider_id, &error, retry_count);
+            error
+        };
+        let candidates = self
+            .expenses_like_create(transaction.id, provider_id, &sent)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(search_failed)?
+            .unwrap_or_default();
 
-        let mut same = Vec::new();
-        let mut similar = Vec::new();
-        for expense in expenses {
-            let same_total = expense.currency_code == account.currency.as_str()
-                && expense.cost.parse::<BigDecimal>().ok().as_ref() == Some(&sent_cost);
-            if !same_total || claimed_by_others.contains(&expense.external_expense_id) {
-                continue;
+        let Some(expense) = candidates
+            .same
+            .into_iter()
+            .chain(candidates.same_shares)
+            .next()
+        else {
+            let Some(similar) = candidates.same_title.first() else {
+                let ids: Vec<Uuid> = records.iter().map(|r| r.id).collect();
+                SplitSyncRecordRepository::clear_create_unconfirmed(&self.pool, &ids)?;
+                return Ok(None);
+            };
+            // Same title and total, other shares. While the total and date are unchanged the
+            // normal search finds it too, and asks which side is right.
+            let now = self
+                .expense_as_it_stands(transaction, provider_id, splits)
+                .await
+                .map_err(ApiError::InternalWithMessage)?;
+            if now.cost == sent.cost && now.date == sent.date {
+                return Ok(None);
             }
-            let same_title = expense.description.trim() == transaction.title.trim();
-            let same_shares = sent_shares.is_some()
-                && sent_shares
-                    == shares_by_user(expense.users.iter().map(|u| {
-                        (
-                            u.external_user_id.as_str(),
-                            u.paid_share.as_str(),
-                            u.owed_share.as_str(),
-                        )
-                    }));
-            let same_time = chrono::DateTime::parse_from_rfc3339(&expense.date)
-                .is_ok_and(|date| date.timestamp() == transaction.date.timestamp());
-            if same_title && same_shares && same_time {
-                same.push(expense);
-            } else if same_title || same_shares {
-                similar.push(expense);
-            }
-        }
+            let error = ApiError::External(format!(
+                "An earlier sync got no answer when it created the expense. The provider has \
+                 one that may be it, with other shares: {}. Nothing was sent, so there is no \
+                 second expense. Delete or rename that one on the provider, then sync again.",
+                describe_expense(similar)
+            ));
+            self.record_sync_failure(splits, provider_id, &error, retry_count);
+            return Err(error);
+        };
 
-        if same.len() == 1 {
-            return Ok(UnconfirmedCreate::Found(same.remove(0).external_expense_id));
+        // Linked but not up to date until the push below says so.
+        let expense_id = expense.external_expense_id;
+        for (split, _) in splits {
+            self.upsert_sync_record(
+                split.id,
+                provider_id,
+                Some(expense_id.clone()),
+                SyncStatus::Failed,
+                Some("The expense was found but is not up to date yet".to_string()),
+                retry_count,
+            );
         }
-        // Two that both fit: one of them is somebody else's.
-        same.append(&mut similar);
-        let Some(first) = same.first() else {
-            return Ok(UnconfirmedCreate::NotThere);
-        };
-        let others = match same.len() {
-            1 => String::new(),
-            n => format!(" and {} more like it", n - 1),
-        };
-        Ok(UnconfirmedCreate::Unsure(format!(
-            "The sync got no answer when it created the expense. The provider has one that may \
-             be it: \"{}\", {} {}, dated {}{}. It was not deleted, because it may have been \
-             added by hand. If it is a leftover, delete it on the provider.",
-            first.description,
-            first.cost,
-            first.currency_code,
-            first.date.get(..10).unwrap_or(&first.date),
-            others
-        )))
+        if let Some(group_id) = sent.group_id {
+            let split_ids: Vec<Uuid> = splits.iter().map(|(split, _)| split.id).collect();
+            self.record_external_group(&split_ids, provider_id, Some(group_id));
+        }
+        self.update_splits_group(transaction, provider_id, splits.to_vec())
+            .await?;
+        Ok(Some(expense_id))
     }
 
     /// Mirror a restore from the trash onto the split provider (#115).
@@ -610,11 +758,63 @@ impl SplitSyncService {
     }
 
     /// Delete one released expense and record the outcome on its record.
+    ///
+    /// A record of a create that got no answer names no expense: it is looked for first, by
+    /// what the create sent (#261), with the outcomes of [`Self::trace_unconfirmed_creates`].
     async fn release_expense(&self, record: &SplitSyncRecord) -> Result<(), String> {
         let provider_id = record.split_provider_id;
-        let Some(expense_id) = record.external_expense_id.clone() else {
-            return SplitSyncRecordRepository::delete(&self.pool, record.id)
-                .map_err(|e| e.to_string());
+        let settle = |status: SyncStatus, reason: Option<String>| {
+            SplitSyncRecordRepository::set_status_for_ids(&self.pool, &[record.id], status, reason)
+                .map_err(|e| e.to_string())
+        };
+        let expense_id = match (&record.external_expense_id, record.released_transaction_id) {
+            (Some(expense_id), _) => expense_id.clone(),
+            (None, Some(transaction_id)) if record.create_unconfirmed => {
+                let sent = sent_create(record);
+                match self
+                    .find_unconfirmed_create(transaction_id, provider_id, sent.as_ref())
+                    .await
+                {
+                    Ok(UnconfirmedCreate::Found(expense_id)) => {
+                        SplitSyncRecordRepository::repoint_ids(
+                            &self.pool,
+                            &[record.id],
+                            Some(expense_id.clone()),
+                            SyncStatus::Pending,
+                            None,
+                        )
+                        .map_err(|e| e.to_string())?;
+                        expense_id
+                    }
+                    Ok(UnconfirmedCreate::NotThere) => {
+                        SplitSyncRecordRepository::clear_create_unconfirmed(
+                            &self.pool,
+                            &[record.id],
+                        )
+                        .map_err(|e| e.to_string())?;
+                        settle(SyncStatus::Deleted, None)?;
+                        return Ok(());
+                    }
+                    Ok(UnconfirmedCreate::Unsure(message)) => {
+                        tracing::warn!("Un-split transaction {}: {}", transaction_id, message);
+                        settle(SyncStatus::Failed, Some(message))?;
+                        return Ok(());
+                    }
+                    Err(reason) => {
+                        let message = format!(
+                            "The split was removed. Its sync got no answer when it created the \
+                             expense, and looking for that expense to delete it failed: {}",
+                            reason
+                        );
+                        settle(SyncStatus::Failed, Some(message.clone()))?;
+                        return Err(message);
+                    }
+                }
+            }
+            (None, _) => {
+                return SplitSyncRecordRepository::delete(&self.pool, record.id)
+                    .map_err(|e| e.to_string());
+            }
         };
 
         // Re-splitting the transaction (or a match from another one) may have linked
@@ -1527,7 +1727,7 @@ impl SplitSyncService {
         };
 
         // Call provider to create expense
-        match provider.create_expense(&credentials, request).await {
+        match provider.create_expense(&credentials, request.clone()).await {
             Ok(result) => {
                 // Upsert sync records for all splits in this group
                 let split_ids: Vec<Uuid> = splits.iter().map(|(split, _)| split.id).collect();
@@ -1557,15 +1757,15 @@ impl SplitSyncService {
                         retry_count,
                     );
                 }
-                // The expense may be there all the same. Remember that, so deleting the
-                // transaction looks for it (#240).
+                // The expense may be there all the same. Remember that and what was sent, so
+                // deleting (#240) or editing (#261) the transaction looks for it.
                 if e.may_have_saved() {
                     let split_ids: Vec<Uuid> = splits.iter().map(|(split, _)| split.id).collect();
                     if let Err(e) = SplitSyncRecordRepository::set_create_unconfirmed(
                         &self.pool,
                         &split_ids,
                         provider_id,
-                        true,
+                        serde_json::json!(request),
                     ) {
                         tracing::error!(
                             "Failed to mark the create for splits {:?} unconfirmed: {}",
@@ -2359,8 +2559,26 @@ impl SplitSyncService {
             .find(transaction.account_id)
             .first::<Account>(&mut conn)?;
         drop(conn);
+        let is_debt = account.account_type == crate::types::AccountType::Debt;
 
-        if account.account_type == crate::types::AccountType::Debt {
+        if let Some(expense_id) = self
+            .adopt_unconfirmed_create(&transaction, provider_id, &splits_group, retry_count)
+            .await?
+        {
+            if is_debt
+                && let Ok(Some(expense)) = self.fetch_linked_expense(provider_id, &expense_id).await
+            {
+                self.update_debt_metadata_from_expense(transaction.id, &expense)
+                    .await;
+            }
+            return Ok(serde_json::json!({
+                "status": "linked",
+                "external_expense_id": expense_id,
+                "message": "The expense of an earlier sync was found, linked and updated",
+            }));
+        }
+
+        if is_debt {
             // Debt transaction sync flow:
             // 1. Check if already linked to an external expense
             // 2. Search for matching expenses (where friend paid)
@@ -2808,13 +3026,14 @@ impl SplitSyncService {
     }
 
     /// Whether any split of the transaction points at a live remote expense, on any
-    /// provider. Errors reading the records count as linked, so a read failure never
+    /// provider, or may have left one there (#261). Errors reading the records count as linked, so a read failure never
     /// silently stops an expense that does exist from being updated.
     fn any_split_linked(&self, splits: &[(TransactionSplit, Option<PersonSplitConfig>)]) -> bool {
         splits.iter().any(|(split, _)| {
             match SplitSyncRecordRepository::find_by_split_id(&self.pool, split.id) {
                 Ok(records) => records.iter().any(|record| {
-                    record.external_expense_id.is_some() && record.status() != SyncStatus::Deleted
+                    (record.external_expense_id.is_some() || record.create_unconfirmed)
+                        && record.status() != SyncStatus::Deleted
                 }),
                 Err(_) => true,
             }
@@ -4359,6 +4578,38 @@ enum UnconfirmedCreate {
     Unsure(String),
 }
 
+/// The provider's expenses with the currency and total a create sent, best match first.
+#[derive(Default)]
+struct CreateCandidates {
+    /// Same title, exact time and shares: everything the create sent.
+    same: Vec<ExternalExpenseDetail>,
+    /// Same shares, other title or time.
+    same_shares: Vec<ExternalExpenseDetail>,
+    /// Same title, other shares.
+    same_title: Vec<ExternalExpenseDetail>,
+}
+
+/// What the create without an answer sent, when the record has it.
+fn sent_create(record: &SplitSyncRecord) -> Option<CreateExternalExpense> {
+    let request = record.unconfirmed_create.clone()?;
+    serde_json::from_value(request)
+        .inspect_err(|e| {
+            tracing::error!("Sync record {} has an unreadable create: {}", record.id, e);
+        })
+        .ok()
+}
+
+/// An expense as a sync error names it.
+fn describe_expense(expense: &ExternalExpenseDetail) -> String {
+    format!(
+        "\"{}\", {} {}, dated {}",
+        expense.description,
+        expense.cost,
+        expense.currency_code,
+        expense.date.get(..10).unwrap_or(&expense.date)
+    )
+}
+
 /// `(user, paid, owed)` rows as numbers by user, without people who neither paid nor
 /// owe: a provider may leave those out. `None` when a share is not a number.
 fn shares_by_user<'a>(
@@ -4436,7 +4687,7 @@ fn combine_provider_results(
 }
 
 /// The error for a provider that could not be searched for an existing expense.
-fn expense_search_error(provider_id: Uuid, error: &SplitProviderError) -> ApiError {
+fn expense_search_error(provider_id: Uuid, error: &impl std::fmt::Display) -> ApiError {
     tracing::error!(
         "Failed to search expenses from provider {}: {}",
         provider_id,

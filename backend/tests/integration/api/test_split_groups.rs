@@ -4485,6 +4485,34 @@ fn released_records(fx: &GroupFixture, transaction_id: Uuid) -> Vec<SplitSyncRec
         .unwrap()
 }
 
+/// The lost create filed its expense in the group, so clearing the group in the edit that
+/// follows still moves the expense out of it (#261).
+#[tokio::test]
+async fn test_clearing_the_group_after_a_lost_create_moves_the_expense_out() {
+    let fx = setup_group_fixture(GroupFixtureOptions::default());
+    let transaction = fx.add_group_transaction("Thai massage", "-100.00", "2026-12-01T12:00:00Z");
+    fx.stub.lose_create_responses(true);
+    fx.service
+        .sync_transaction(transaction)
+        .await
+        .expect_err("The lost response is reported as a failure");
+    fx.stub.lose_create_responses(false);
+
+    let request: master_of_coin_backend::models::UpdateTransactionRequest =
+        serde_json::from_value(json!({ "split_group_id": null })).expect("request");
+    transaction_service::update_transaction(&fx.pool, transaction, fx.user_id, request)
+        .await
+        .expect("Clearing the group must succeed");
+    fx.service
+        .sync_on_update(transaction)
+        .await
+        .expect("The sync succeeds");
+
+    assert_eq!(fx.stub.created_count(), 1);
+    assert_eq!(fx.stub.updated_expense_ids(), ["stub-expense-1"]);
+    assert_eq!(fx.stub.updated_removals(), [true]);
+}
+
 /// PUT the splits exactly the way the handler does: commit locally, THEN sync.
 async fn put_splits(
     fx: &GroupFixture,

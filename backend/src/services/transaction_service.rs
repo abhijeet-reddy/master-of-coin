@@ -1075,16 +1075,21 @@ pub async fn update_transaction(
                 // cascade away the only pointer to the expense. After the commit,
                 // `SplitSyncService::release_expenses` deletes the expense and drops the
                 // record, or marks it `failed` with the reason.
-                let mut held_after: HashSet<(Uuid, String)> = HashSet::new();
+                //
+                // A create that got no answer may have left an expense there too (#261).
+                // Its record names none, so the key has no expense id: `release_expenses`
+                // looks for it by what the create sent.
+                let mut held_after: HashSet<(Uuid, Option<String>)> = HashSet::new();
                 for split in &result_splits {
                     for record in SplitSyncRecordRepository::find_by_split_id_conn(conn, split.id)?
                     {
-                        if let Some(expense_id) = record.external_expense_id {
-                            held_after.insert((record.split_provider_id, expense_id));
+                        if record.external_expense_id.is_some() || record.create_unconfirmed {
+                            held_after
+                                .insert((record.split_provider_id, record.external_expense_id));
                         }
                     }
                 }
-                let mut released: HashSet<(Uuid, String)> = HashSet::new();
+                let mut released: HashSet<(Uuid, Option<String>)> = HashSet::new();
                 let mut release_ids = Vec::new();
                 for split in &doomed {
                     for record in SplitSyncRecordRepository::find_by_split_id_conn(conn, split.id)?
@@ -1095,10 +1100,10 @@ pub async fn update_transaction(
                         {
                             continue;
                         }
-                        let Some(expense_id) = record.external_expense_id.clone() else {
+                        if record.external_expense_id.is_none() && !record.create_unconfirmed {
                             continue;
-                        };
-                        let key = (record.split_provider_id, expense_id);
+                        }
+                        let key = (record.split_provider_id, record.external_expense_id.clone());
                         if held_after.contains(&key) || !released.insert(key) {
                             continue;
                         }

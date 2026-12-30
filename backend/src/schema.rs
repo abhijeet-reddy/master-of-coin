@@ -325,6 +325,7 @@ diesel::table! {
         #[max_length = 255]
         external_group_id -> Nullable<Varchar>,
         create_unconfirmed -> Bool,
+        unconfirmed_create -> Nullable<Jsonb>,
     }
 }
 

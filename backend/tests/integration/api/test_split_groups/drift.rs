@@ -9,6 +9,7 @@ use axum::{
     extract::{Query, State},
     routing::get,
 };
+use master_of_coin_backend::models::bulk_sync::BulkSyncReport;
 use master_of_coin_backend::models::drift_detection::{DriftReport, DriftedItem};
 use master_of_coin_backend::services::drift_detection_service::detect_drift;
 use master_of_coin_backend::services::split_provider::SplitwiseProvider;
@@ -63,11 +64,14 @@ pub(super) async fn add_debt(
 }
 
 pub(super) async fn check(fx: &GroupFixture) -> DriftReport {
-    check_with(fx, fx.stub.clone()).await
+    check_with(fx, vec![fx.stub.clone()]).await
 }
 
-async fn check_with(fx: &GroupFixture, provider: Arc<dyn SplitProviderImpl>) -> DriftReport {
-    let providers = HashMap::from([(provider.provider_type(), provider)]);
+async fn check_with(fx: &GroupFixture, providers: Vec<Arc<dyn SplitProviderImpl>>) -> DriftReport {
+    let providers = providers
+        .into_iter()
+        .map(|provider| (provider.provider_type(), provider))
+        .collect();
     let day = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
     let (from, to) = (day("2026-11-01T00:00:00Z"), day("2026-12-31T00:00:00Z"));
     detect_drift(&fx.pool, &providers, fx.user_id, from, to)
@@ -469,8 +473,114 @@ async fn test_a_check_reads_past_deleted_expenses_and_short_splitwise_pages() {
     let base_url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-    let report = check_with(&fx, Arc::new(SplitwiseProvider::with_base_url(base_url))).await;
+    let report = check_with(
+        &fx,
+        vec![Arc::new(SplitwiseProvider::with_base_url(base_url))],
+    )
+    .await;
 
     assert_eq!(counts(&report), [0, 0, 0, 149]);
     assert_eq!(*list.asked.lock().unwrap(), [0, 100, 200, 250]);
+}
+
+/// A synced transaction shared with one person on Splitwise and one on SplitPro (#340).
+struct AcrossProviders {
+    fx: GroupFixture,
+    service: SplitSyncService,
+    splitpro: Arc<StubSplitProvider>,
+    transaction: Uuid,
+}
+
+impl AcrossProviders {
+    async fn synced() -> Self {
+        let fx = fixture(SplitProviderType::Splitwise);
+        let (service, splitpro, _, nikil) = with_splitpro_nikil(&fx);
+        let people = [fx.person_ids[0], nikil];
+        let transaction = fx.add_transaction_with_group("Dinner", "-45.00", DATE, None, &people);
+        service.sync_transaction(transaction).await.unwrap();
+        // The stubs both count from 1, so the two expenses have the same id.
+        assert_eq!(
+            fx.linked_expense_id(transaction).unwrap(),
+            expense_id(&fx.stub)
+        );
+        assert_eq!(expense_id(&fx.stub), expense_id(&splitpro));
+        Self {
+            fx,
+            service,
+            splitpro,
+            transaction,
+        }
+    }
+
+    async fn check(&self) -> DriftReport {
+        check_with(&self.fx, vec![self.fx.stub.clone(), self.splitpro.clone()]).await
+    }
+
+    async fn push_to(&self, provider_type: SplitProviderType) -> BulkSyncReport {
+        let item = SyncItem {
+            provider_type: Some(provider_type),
+            ..bulk_push(self.transaction)
+        };
+        execute_bulk_sync(&self.service, &self.fx.pool, self.fx.user_id, vec![item]).await
+    }
+}
+
+fn expense_id(stub: &StubSplitProvider) -> String {
+    stub.expenses().remove(0).external_expense_id
+}
+
+/// Change what an expense costs, behind MOC's back.
+fn change_cost(stub: &StubSplitProvider) {
+    let mut expense = stub.expenses().remove(0);
+    stub.take_expense(&expense.external_expense_id);
+    expense.cost = "99.00".to_string();
+    stub.seed_expense(expense);
+}
+
+#[tokio::test]
+async fn test_a_transaction_synced_to_two_providers_is_not_drifted() {
+    let across = AcrossProviders::synced().await;
+    assert_eq!(counts(&across.check().await), [2, 0, 0, 0]);
+
+    across.splitpro.take_expense(&expense_id(&across.splitpro));
+    let report = across.check().await;
+    assert_eq!(counts(&report), [1, 0, 1, 0]);
+    let provider = &report.missing_on_external[0].provider_type;
+    assert_eq!(*provider, Some(SplitProviderType::SplitPro));
+}
+
+/// The report has an item for each provider, so a push of one leaves the other alone.
+#[tokio::test]
+async fn test_a_push_of_one_provider_leaves_the_other_expense_alone() {
+    let across = AcrossProviders::synced().await;
+    change_cost(&across.fx.stub);
+    across.splitpro.take_expense(&expense_id(&across.splitpro));
+    let report = across.check().await;
+    assert_eq!(counts(&report), [0, 1, 1, 0]);
+    assert_eq!(
+        report.drifted[0].provider_type,
+        SplitProviderType::Splitwise
+    );
+
+    let pushed = across.push_to(SplitProviderType::SplitPro).await;
+    assert_eq!(pushed.summary.succeeded, 1, "{:?}", pushed.items);
+    assert_eq!(across.splitpro.created_count(), 2);
+    assert!(across.fx.stub.updated_expense_ids().is_empty());
+    assert_eq!(counts(&across.check().await), [1, 1, 0, 0]);
+
+    let pushed = across.push_to(SplitProviderType::Splitwise).await;
+    assert_eq!(pushed.summary.succeeded, 1, "{:?}", pushed.items);
+    assert_eq!(counts(&across.check().await), [2, 0, 0, 0]);
+}
+
+#[tokio::test]
+async fn test_a_push_to_a_provider_the_transaction_is_not_on_is_refused() {
+    let fx = fixture(SplitProviderType::Splitwise);
+    let id = add_split(&fx, "-100.00", "50.00");
+    let refused = fx
+        .service
+        .sync_transaction_on(id, SplitProviderType::SplitPro)
+        .await;
+    assert!(refused.unwrap_err().to_string().contains("on splitpro"));
+    assert_eq!(fx.stub.created_count(), 0);
 }

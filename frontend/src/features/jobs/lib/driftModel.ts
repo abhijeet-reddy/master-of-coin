@@ -33,30 +33,51 @@ export type DriftEntry = {
   | { group: DriftGroup.MissingLocal; item: MissingOnLocal }
 );
 
+type TransactionItem = DriftedItem | MissingOnExternal;
+
+/** Unique within a report: a transaction can have an item for each provider it is split on. */
+export const transactionKey = (i: TransactionItem): string =>
+  `${i.transaction_id}:${i.provider_type ?? ''}`;
+
+/** Unique within a report: two providers can use the same expense id. */
+export const expenseKey = (i: MissingOnLocal): string =>
+  `${i.provider_type ?? ''}:${i.external_expense_id}`;
+
+/** Names a report's transactions, with the provider for one that is listed more than once. */
+export function transactionNames(r: DriftReport): (i: TransactionItem) => string {
+  const listed = new Map<string, number>();
+  for (const { transaction_id: id } of [...r.drifted, ...r.missing_on_external])
+    listed.set(id, (listed.get(id) ?? 0) + 1);
+  return (i) =>
+    (listed.get(i.transaction_id) ?? 0) > 1
+      ? `${i.transaction_title} (${providerName(i.provider_type)})`
+      : i.transaction_title;
+}
+
 /** Every item of a report, in the order of its groups. */
 export function driftEntries(r: DriftReport): DriftEntry[] {
+  const nameOf = transactionNames(r);
   return [
     ...r.drifted.map((item) => ({
       group: DriftGroup.Drifted as const,
       item,
-      id: item.transaction_id,
-      title: item.transaction_title,
-      ref: { transaction_id: item.transaction_id },
+      id: transactionKey(item),
+      title: nameOf(item),
+      ref: { transaction_id: item.transaction_id, provider_type: item.provider_type },
       ignored: !!item.ignored,
     })),
     ...r.missing_on_external.map((item) => ({
       group: DriftGroup.MissingExternal as const,
       item,
-      id: item.transaction_id,
-      title: item.transaction_title,
-      ref: { transaction_id: item.transaction_id },
+      id: transactionKey(item),
+      title: nameOf(item),
+      ref: { transaction_id: item.transaction_id, provider_type: item.provider_type },
       ignored: !!item.ignored,
     })),
     ...r.missing_on_local.map((item) => ({
       group: DriftGroup.MissingLocal as const,
       item,
-      // Two providers can use the same expense id.
-      id: `${item.provider_type ?? ''}:${item.external_expense_id}`,
+      id: expenseKey(item),
       title: item.description,
       ref: { external_expense_id: item.external_expense_id, provider_type: item.provider_type },
       ignored: !!item.ignored,

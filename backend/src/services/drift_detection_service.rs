@@ -8,7 +8,7 @@
 //! with `pool` and `providers` parameters.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use bigdecimal::BigDecimal;
@@ -114,8 +114,8 @@ pub async fn detect_drift(
 ///
 /// Performs a Diesel query joining:
 /// `transactions` INNER JOIN `transaction_splits` INNER JOIN `people`
-/// INNER JOIN `person_split_configs` LEFT JOIN `split_sync_records`, with the account's
-/// currency and type, and what is stored about a "paid by others" expense
+/// INNER JOIN `person_split_configs` LEFT JOIN `split_sync_records` (the record for the
+/// person's own provider), with the account's currency and type, and what is stored about a "paid by others" expense
 ///
 /// Results are grouped by transaction_id for the classification step, newest first like the
 /// ledger, so two checks over the same data list their items in the same order.
@@ -141,7 +141,7 @@ fn fetch_local_split_transactions(
         BigDecimal,                                      // ts.amount (split_amount)
         String,                                          // p.name
         String,                                          // psc.external_user_id
-        Uuid,                                            // psc.split_provider_id
+        SplitProviderType,                               // sp.provider_type
         Option<String>,                                  // ssr.external_expense_id
         Option<String>,                                  // ssr.sync_status
         CurrencyCode,                                    // a.currency
@@ -157,9 +157,14 @@ fn fetch_local_split_transactions(
             person_split_configs::table
                 .on(person_split_configs::person_id.eq(transaction_splits::person_id)),
         )
+        .inner_join(
+            split_providers::table
+                .on(split_providers::id.eq(person_split_configs::split_provider_id)),
+        )
         .left_join(
-            split_sync_records::table
-                .on(split_sync_records::transaction_split_id.eq(transaction_splits::id.nullable())),
+            split_sync_records::table.on(split_sync_records::transaction_split_id
+                .eq(transaction_splits::id.nullable())
+                .and(split_sync_records::split_provider_id.eq(split_providers::id))),
         )
         .left_join(
             debt_transaction_metadata::table
@@ -178,7 +183,7 @@ fn fetch_local_split_transactions(
             transaction_splits::amount,
             people::name,
             person_split_configs::external_user_id,
-            person_split_configs::split_provider_id,
+            split_providers::provider_type,
             split_sync_records::external_expense_id.nullable(),
             split_sync_records::sync_status.nullable(),
             accounts::currency,
@@ -211,7 +216,7 @@ fn fetch_local_split_transactions(
             split_amount,
             person_name,
             external_user_id,
-            provider_id,
+            provider_type,
             external_expense_id,
             sync_status,
             currency,
@@ -232,7 +237,7 @@ fn fetch_local_split_transactions(
             person_name,
             split_amount,
             external_user_id,
-            _provider_id: provider_id,
+            provider_type,
             external_expense_id,
             _sync_status: sync_status,
         };
@@ -261,7 +266,7 @@ fn fetch_local_split_transactions(
 /// 1. Decrypt credentials
 /// 2. Get provider implementation
 /// 3. Read every page of `get_expenses(None, ...)`, each with retry logic
-/// 4. Collect and deduplicate by external_expense_id
+/// 4. Collect and deduplicate by external_expense_id, per provider
 ///
 /// If ANY provider fails after retries, returns an error (job should be marked FAILED).
 ///
@@ -296,7 +301,6 @@ async fn fetch_all_external_expenses(
     }
 
     let mut all_expenses: Vec<ExternalExpenseDetail> = Vec::new();
-    let mut seen_expense_ids: HashSet<String> = HashSet::new();
     // Collect every provider-specific external ID for the current user so
     // `classify()` can match the payer across any provider.
     let mut current_user_external_ids: Vec<String> = Vec::new();
@@ -352,6 +356,8 @@ async fn fetch_all_external_expenses(
         let mut offset = 0u32;
         let limit = 200u32;
         let mut listed_ids: HashSet<String> = HashSet::new();
+        // Ids are only unique per provider, so each has its own set.
+        let mut seen_expense_ids: HashSet<String> = HashSet::new();
 
         loop {
             let page = fetch_with_retry(
@@ -486,13 +492,15 @@ fn build_external_user_mapping(pool: &DbPool, user_id: Uuid) -> ApiResult<HashMa
 
 /// Core classification logic.
 ///
-/// For each local transaction:
+/// Each provider holds its own expense for its own people, so a transaction split across
+/// providers is compared once per provider (#340), and counted once per expense. For each:
 /// - If it has a sync record with an external_expense_id AND that expense is in the
-///   external set → compare splits → **synced** or **drifted**
+///   provider's external set → compare splits → **synced** or **drifted**
 /// - If it has a sync record but the expense is NOT in the external set → **missing on external**
 /// - If it has NO sync record → **missing on external**
 ///
-/// For each external expense NOT matched by any sync record → **missing on local**
+/// For each external expense NOT matched by any sync record → **missing on local**. Expenses
+/// are matched by provider and id, because two providers can use the same id.
 ///
 /// Local items keep the order of `local_txns`; missing_on_local is sorted newest first.
 ///
@@ -510,106 +518,82 @@ pub fn classify(
     user_mapping: &HashMap<String, String>,
     current_user_external_ids: &[String],
 ) -> DriftReport {
-    // Build a lookup: external_expense_id -> &ExternalExpenseDetail
-    let external_map: HashMap<&str, &ExternalExpenseDetail> = external_expenses
+    let external_map: HashMap<ExpenseKey, &ExternalExpenseDetail> = external_expenses
         .iter()
-        .map(|e| (e.external_expense_id.as_str(), e))
+        .map(|e| (expense_key(e), e))
         .collect();
 
-    // Track which external expense IDs are matched by sync records
-    let mut matched_external_ids: HashSet<String> = HashSet::new();
+    // Track which external expenses are matched by sync records
+    let mut matched: HashSet<ExpenseKey> = HashSet::new();
 
     let mut synced_count: i64 = 0;
     let mut drifted_items: Vec<DriftedItem> = Vec::new();
     let mut missing_on_external: Vec<MissingOnExternal> = Vec::new();
 
     for txn in local_txns {
-        // Check if any split has a sync record with an external_expense_id
-        let linked_expense_id: Option<&str> = txn
-            .splits
-            .iter()
-            .filter_map(|s| s.external_expense_id.as_deref())
-            .next();
+        let parts = per_provider(txn);
+        let is_across_providers = parts.len() > 1;
+        for (provider_type, txn) in parts {
+            let linked_expense = txn
+                .splits
+                .iter()
+                .find_map(|s| s.external_expense_id.as_deref())
+                .and_then(|id| external_map.get(&(provider_type, id)));
 
-        match linked_expense_id {
-            Some(ext_id) if external_map.contains_key(ext_id) => {
-                // Linked and found in external set — compare splits
-                let external_expense = external_map[ext_id];
-                matched_external_ids.insert(ext_id.to_string());
-
-                let owner_id = owner_on(external_expense, current_user_external_ids);
-                let splits_match =
-                    owner_id.is_some_and(|id| as_expense(txn).agrees_with(external_expense, id));
-
-                if splits_match {
-                    synced_count += 1;
-                } else {
-                    // Drifted — build detailed comparison
-                    let local_splits = known_shares(txn, owner_id.unwrap_or_default());
-
-                    let external_splits: Vec<ExternalSplitInfo> = external_expense
-                        .users
-                        .iter()
-                        .map(|u| ExternalSplitInfo {
-                            external_user_id: u.external_user_id.clone(),
-                            first_name: u.first_name.clone(),
-                            last_name: u.last_name.clone(),
-                            owed_share: u.owed_share.clone(),
-                            paid_share: u.paid_share.clone(),
-                        })
-                        .collect();
-
-                    drifted_items.push(DriftedItem {
-                        transaction_id: txn.transaction_id,
-                        transaction_title: txn.transaction_title.clone(),
-                        transaction_date: txn.transaction_date,
-                        local_amount: format!("{:.2}", txn.transaction_amount),
-                        local_total: txn
-                            .debt
-                            .as_ref()
-                            .map(|_| format!("{:.2}", as_expense(txn).cost())),
-                        local_currency: Some(txn.currency.as_str().to_string()),
-                        external_expense_id: ext_id.to_string(),
-                        external_description: external_expense.description.clone(),
-                        external_cost: external_expense.cost.clone(),
-                        external_currency: Some(external_expense.currency_code.clone()),
-                        external_date: external_expense.date.clone(),
-                        local_splits,
-                        own_share: owner_id.map(|id| own_share(txn, id)),
-                        external_splits,
-                        provider_type: external_expense.provider_type.clone(),
-                        ignored: false,
-                    });
-                }
-            }
-            Some(ext_id) => {
-                // Has sync record but expense NOT in external set (deleted on provider)
-                matched_external_ids.insert(ext_id.to_string());
-
-                let splits = split_infos(txn, "");
-
+            let Some(external_expense) = linked_expense else {
+                // Never sent, or deleted on the provider
                 missing_on_external.push(MissingOnExternal {
                     transaction_id: txn.transaction_id,
                     transaction_title: txn.transaction_title.clone(),
                     transaction_date: txn.transaction_date,
                     amount: format!("{:.2}", txn.transaction_amount),
-                    splits,
+                    splits: split_infos(&txn, ""),
+                    provider_type: is_across_providers.then_some(provider_type),
                     ignored: false,
                 });
-            }
-            None => {
-                // No sync record — missing on external
-                let splits = split_infos(txn, "");
+                continue;
+            };
+            matched.insert(expense_key(external_expense));
 
-                missing_on_external.push(MissingOnExternal {
-                    transaction_id: txn.transaction_id,
-                    transaction_title: txn.transaction_title.clone(),
-                    transaction_date: txn.transaction_date,
-                    amount: format!("{:.2}", txn.transaction_amount),
-                    splits,
-                    ignored: false,
-                });
+            let owner_id = owner_on(external_expense, current_user_external_ids);
+            if owner_id.is_some_and(|id| as_expense(&txn).agrees_with(external_expense, id)) {
+                synced_count += 1;
+                continue;
             }
+
+            let external_splits: Vec<ExternalSplitInfo> = external_expense
+                .users
+                .iter()
+                .map(|u| ExternalSplitInfo {
+                    external_user_id: u.external_user_id.clone(),
+                    first_name: u.first_name.clone(),
+                    last_name: u.last_name.clone(),
+                    owed_share: u.owed_share.clone(),
+                    paid_share: u.paid_share.clone(),
+                })
+                .collect();
+
+            drifted_items.push(DriftedItem {
+                transaction_id: txn.transaction_id,
+                transaction_title: txn.transaction_title.clone(),
+                transaction_date: txn.transaction_date,
+                local_amount: format!("{:.2}", txn.transaction_amount),
+                local_total: txn
+                    .debt
+                    .as_ref()
+                    .map(|_| format!("{:.2}", as_expense(&txn).cost())),
+                local_currency: Some(txn.currency.as_str().to_string()),
+                external_expense_id: external_expense.external_expense_id.clone(),
+                external_description: external_expense.description.clone(),
+                external_cost: external_expense.cost.clone(),
+                external_currency: Some(external_expense.currency_code.clone()),
+                external_date: external_expense.date.clone(),
+                local_splits: known_shares(&txn, owner_id.unwrap_or_default()),
+                own_share: owner_id.map(|id| own_share(&txn, id)),
+                external_splits,
+                provider_type,
+                ignored: false,
+            });
         }
     }
 
@@ -617,7 +601,7 @@ pub fn classify(
     let mut missing_on_local: Vec<MissingOnLocal> = Vec::new();
 
     for expense in external_expenses {
-        if matched_external_ids.contains(&expense.external_expense_id) {
+        if matched.contains(&expense_key(expense)) {
             continue;
         }
 
@@ -693,6 +677,35 @@ pub fn classify(
         missing_on_external,
         missing_on_local,
     }
+}
+
+/// Names an expense: ids are only unique per provider.
+type ExpenseKey<'a> = (SplitProviderType, &'a str);
+
+fn expense_key(expense: &ExternalExpenseDetail) -> ExpenseKey<'_> {
+    (expense.provider_type, &expense.external_expense_id)
+}
+
+/// A transaction as each provider should hold it: whole, with only the people who are there.
+/// The others' shares are then part of the user's own, as they are in the expense a sync sends.
+fn per_provider(txn: &LocalTransactionGroup) -> Vec<(SplitProviderType, LocalTransactionGroup)> {
+    let mut splits: BTreeMap<SplitProviderType, Vec<LocalSplitRow>> = BTreeMap::new();
+    for split in &txn.splits {
+        splits
+            .entry(split.provider_type)
+            .or_default()
+            .push(split.clone());
+    }
+    splits
+        .into_iter()
+        .map(|(provider, splits)| {
+            let part = LocalTransactionGroup {
+                splits,
+                ..txn.clone()
+            };
+            (provider, part)
+        })
+        .collect()
 }
 
 /// Sorts expenses by date, newest first, then by provider and id. A date that cannot be read

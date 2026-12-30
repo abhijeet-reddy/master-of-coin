@@ -15,6 +15,9 @@
 `difference` is the amounts and shares that were ignored, as text. Numbers are written with two
 decimals and shares are sorted, so only a real change alters it. Titles and dates are not in it.
 
+A transaction split across providers can be missing on one of them. That item also has a
+`provider_type`, with no expense id.
+
 A row goes when its transaction is deleted for good.
 
 ## Reports are not rewritten
@@ -29,7 +32,8 @@ Every endpoint that returns a drift job must go through `mark_ignored`: `/jobs`,
 ## API
 
 `PUT /drift-detection/:job_id/ignored` with `{ignored, items}`, Transactions write. An item is named by
-`transaction_id`, or by `external_expense_id` and `provider_type` when it is missing locally. The server
+`transaction_id`, or by `external_expense_id` and `provider_type` when it is missing locally. When the
+transaction has an item on each of its providers, `provider_type` is needed with the transaction. The server
 finds it in that job's report and works out the difference. One unknown item refuses them all (422).
 
 ## UI

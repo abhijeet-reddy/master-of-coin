@@ -25,7 +25,8 @@ pub struct SetIgnoredRequest {
 }
 
 /// Names one item of a drift report: by its transaction, or by its expense when the item is
-/// missing locally.
+/// missing locally. A transaction split across providers can have an item for each, so there
+/// the provider is needed too.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DriftItemRef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,7 +91,8 @@ pub struct DriftReport {
     pub missing_on_local: Vec<MissingOnLocal>,
 }
 
-/// Summary counts for the drift report. `drifted` and the `missing_*` counts leave ignored
+/// Summary counts for the drift report. A transaction split across providers counts once for
+/// each, on both sides, because each provider holds its own expense for it. `drifted` and the `missing_*` counts leave ignored
 /// items out; the totals include them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DriftSummary {
@@ -145,7 +147,11 @@ pub struct MissingOnExternal {
     pub transaction_title: String,
     pub transaction_date: DateTime<Utc>,
     pub amount: String,
+    /// The people of the provider it is missing on
     pub splits: Vec<LocalSplitInfo>,
+    /// The provider it is missing on, when the transaction is split across several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_type: Option<SplitProviderType>,
     /// The user chose to leave this difference as it is. Set when a report is read.
     #[serde(default)]
     pub ignored: bool,
@@ -237,7 +243,7 @@ pub struct LocalSplitRow {
     pub person_name: String,
     pub split_amount: BigDecimal,
     pub external_user_id: String,
-    pub _provider_id: Uuid,
+    pub provider_type: SplitProviderType,
     pub external_expense_id: Option<String>,
     pub _sync_status: Option<String>,
 }

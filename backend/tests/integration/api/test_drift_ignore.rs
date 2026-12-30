@@ -418,3 +418,51 @@ async fn test_ignoring_a_transaction_deleted_since_the_check() {
     // The ignore went with its transaction, and the refused request added none.
     assert_eq!(counts(&fx.read(job).await), [1, 1, 1, 0]);
 }
+
+/// A transaction split across providers can have an item for each (#340).
+#[tokio::test]
+async fn test_each_provider_of_a_transaction_is_ignored_on_its_own() {
+    let fx = Fixture::new("ign_across").await;
+    let mut report = fx.report();
+    let on = |item: &Value, provider: &str| {
+        let mut item = item.clone();
+        item["provider_type"] = json!(provider);
+        item
+    };
+    let (drifted, missing) = (&report["drifted"][0], &report["missing_on_external"][0]);
+    let drifted = json!([on(drifted, "splitwise"), on(drifted, "splitpro")]);
+    let missing = json!([on(missing, "splitwise"), on(missing, "splitpro")]);
+    report["drifted"] = drifted;
+    report["missing_on_external"] = missing;
+    for group in ["drifted", "missing_on_external"] {
+        report["summary"][group] = json!(2);
+    }
+    let job = finished_job(fx.user.id(), report, json!({}));
+    assert_eq!(counts(&fx.read(job).await), [2, 2, 1, 0]);
+
+    let named = |id: &str, provider: &str| json!({"transaction_id": id, "provider_type": provider});
+    let picked = json!([
+        named(&fx.drifted_tx, "splitpro"),
+        named(&fx.missing_tx, "splitpro")
+    ]);
+    let after = fx.set(job, true, picked.clone()).await;
+    assert_eq!(counts(&after), [1, 1, 1, 2]);
+    for group in ["drifted", "missing_on_external"] {
+        assert_eq!(after[group][0]["ignored"], false, "{group}");
+        assert_eq!(after[group][1]["ignored"], true, "{group}");
+    }
+
+    // The transaction alone could be either.
+    for id in [&fx.drifted_tx, &fx.missing_tx] {
+        let (status, text) = fx.refusal(job, json!([{"transaction_id": id}])).await;
+        assert_eq!(status, 422);
+        assert!(text.contains("provider_type"), "{text}");
+    }
+
+    let both = json!([
+        named(&fx.missing_tx, "splitwise"),
+        named(&fx.missing_tx, "splitpro")
+    ]);
+    assert_eq!(counts(&fx.set(job, true, both).await), [1, 0, 1, 3]);
+    assert_eq!(counts(&fx.set(job, false, picked).await), [2, 1, 1, 1]);
+}

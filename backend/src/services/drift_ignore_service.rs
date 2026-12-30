@@ -29,7 +29,9 @@ use crate::types::{JobStatus, JobType, SplitProviderType};
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct ItemKey {
     transaction_id: Option<Uuid>,
-    expense: Option<(SplitProviderType, String)>,
+    /// Set for an expense, and for a transaction missing on one of its providers.
+    provider_type: Option<SplitProviderType>,
+    external_expense_id: Option<String>,
 }
 
 /// An item of a report as this service sees it.
@@ -44,7 +46,8 @@ impl ReportItem for DriftedItem {
     fn key(&self) -> ItemKey {
         ItemKey {
             transaction_id: Some(self.transaction_id),
-            expense: Some((self.provider_type.clone(), self.external_expense_id.clone())),
+            provider_type: Some(self.provider_type),
+            external_expense_id: Some(self.external_expense_id.clone()),
         }
     }
     fn difference(&self) -> String {
@@ -75,7 +78,8 @@ impl ReportItem for MissingOnExternal {
     fn key(&self) -> ItemKey {
         ItemKey {
             transaction_id: Some(self.transaction_id),
-            expense: None,
+            provider_type: self.provider_type,
+            external_expense_id: None,
         }
     }
     fn difference(&self) -> String {
@@ -94,7 +98,8 @@ impl ReportItem for MissingOnLocal {
     fn key(&self) -> ItemKey {
         ItemKey {
             transaction_id: None,
-            expense: Some((self.provider_type.clone(), self.external_expense_id.clone())),
+            provider_type: Some(self.provider_type),
+            external_expense_id: Some(self.external_expense_id.clone()),
         }
     }
     fn difference(&self) -> String {
@@ -164,7 +169,8 @@ impl Ignored {
                 .map(|row| {
                     let key = ItemKey {
                         transaction_id: row.transaction_id,
-                        expense: row.provider_type.zip(row.external_expense_id),
+                        provider_type: row.provider_type,
+                        external_expense_id: row.external_expense_id,
                     };
                     (key, row.difference)
                 })
@@ -260,12 +266,11 @@ pub async fn set_ignored(
     let mut rows: HashMap<ItemKey, (NewIgnoredDriftItem, String)> = HashMap::new();
     for item in items {
         let (key, difference, title) = find(report, item)?;
-        let (provider_type, external_expense_id) = key.expense.clone().unzip();
         let row = NewIgnoredDriftItem {
             user_id,
             transaction_id: key.transaction_id,
-            provider_type,
-            external_expense_id,
+            provider_type: key.provider_type,
+            external_expense_id: key.external_expense_id.clone(),
             difference,
         };
         rows.insert(key, (row, title));
@@ -306,18 +311,29 @@ fn find(
         &wanted.external_expense_id,
         &wanted.provider_type,
     ) {
-        (Some(id), None, None) => report
-            .drifted
-            .iter()
-            .find(|i| i.transaction_id == id)
-            .map(found)
-            .or_else(|| {
-                report
-                    .missing_on_external
-                    .iter()
-                    .find(|i| i.transaction_id == id)
-                    .map(found)
-            }),
+        (Some(id), None, provider) => {
+            let drifted = report
+                .drifted
+                .iter()
+                .filter(|i| i.transaction_id == id)
+                .map(found);
+            let missing = report
+                .missing_on_external
+                .iter()
+                .filter(|i| i.transaction_id == id)
+                .map(found);
+            let mut hits = drifted
+                .chain(missing)
+                .filter(|(key, _, _)| provider.is_none() || key.provider_type == *provider);
+            let hit = hits.next();
+            if hits.next().is_some() {
+                return Err(ApiError::Validation(
+                    "This transaction is split across providers, so name the provider_type too"
+                        .to_string(),
+                ));
+            }
+            hit
+        }
         (None, Some(expense), Some(provider)) => report
             .missing_on_local
             .iter()
@@ -325,8 +341,9 @@ fn find(
             .map(found),
         _ => {
             return Err(ApiError::Validation(
-                "Name each item by its transaction_id, or by its external_expense_id and \
-                 provider_type when it is missing locally"
+                "Name each item by its transaction_id, with its provider_type when it is \
+                 split across providers, or by its external_expense_id and provider_type when \
+                 it is missing locally"
                     .to_string(),
             ));
         }

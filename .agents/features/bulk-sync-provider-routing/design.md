@@ -65,6 +65,8 @@ The `SyncItem` in the request body gains an optional `provider_type` field:
 
 The field is optional for backward compatibility. If omitted, the existing behavior (first active provider) is used as fallback.
 
+On a push it limits the sync to that provider's expense (#340). If omitted, the transaction is pushed to every provider it is split on.
+
 ### 4.2 No Response Changes
 
 The response format remains unchanged.

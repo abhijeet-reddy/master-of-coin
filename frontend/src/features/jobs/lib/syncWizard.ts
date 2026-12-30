@@ -1,5 +1,6 @@
 /** The sync wizard state machine: 4 steps of picks from a drift report, then the POST /sync items. */
 import { SyncAction, type DriftReport, type SyncItem } from '@/api/types';
+import { expenseKey, transactionKey } from './driftModel';
 
 export enum WizardStep {
   Drifted = 0,
@@ -15,19 +16,13 @@ export const WIZARD_STEPS = [
   { step: WizardStep.Review, label: 'Review' },
 ] as const;
 
-export interface DriftedPick {
-  action: SyncAction;
-  externalExpenseId: string;
-  providerType?: string;
-}
-
 export interface WizardState {
   step: WizardStep;
-  /** transaction id to its push or pull choice */
-  drifted: ReadonlyMap<string, DriftedPick>;
-  /** transaction ids to push */
+  /** `transactionKey` to push or pull */
+  drifted: ReadonlyMap<string, SyncAction>;
+  /** `transactionKey`s to push */
   missingExternal: ReadonlySet<string>;
-  /** external expense ids to pull */
+  /** `expenseKey`s to pull */
   missingLocal: ReadonlySet<string>;
 }
 
@@ -35,7 +30,7 @@ export type WizardAction =
   | { type: 'next' }
   | { type: 'back' }
   | { type: 'goto'; step: WizardStep }
-  | { type: 'pickDrifted'; id: string; pick: DriftedPick }
+  | { type: 'pickDrifted'; id: string; action: SyncAction }
   | { type: 'clearDrifted'; id: string }
   | { type: 'allDrifted'; report: DriftReport; on: boolean }
   | { type: 'toggleExternal'; id: string; on: boolean }
@@ -73,7 +68,7 @@ export function wizardReducer(s: WizardState, a: WizardAction): WizardState {
       return { ...s, step: clamp(a.step) };
     case 'pickDrifted': {
       const next = new Map(s.drifted);
-      next.set(a.id, a.pick);
+      next.set(a.id, a.action);
       return { ...s, drifted: next };
     }
     case 'clearDrifted': {
@@ -86,12 +81,8 @@ export function wizardReducer(s: WizardState, a: WizardAction): WizardState {
       // Select all defaults to pull, keeping any choice already made.
       const next = new Map(s.drifted);
       for (const d of a.report.drifted) {
-        if (next.has(d.transaction_id)) continue;
-        next.set(d.transaction_id, {
-          action: SyncAction.PULL,
-          externalExpenseId: d.external_expense_id,
-          providerType: d.provider_type,
-        });
+        const key = transactionKey(d);
+        if (!next.has(key)) next.set(key, SyncAction.PULL);
       }
       return { ...s, drifted: next };
     }
@@ -130,38 +121,47 @@ export function firstStep(report: DriftReport): WizardStep {
   return hit ?? WizardStep.Review;
 }
 
-/** Drifted items carry both ids; missing-on-provider always pushes; missing-locally always pulls. */
+/**
+ * Drifted items carry both ids; missing-on-provider always pushes; missing-locally always pulls.
+ * Pulls of drifted items go first, so a transaction pulled from one provider and pushed to
+ * another is pushed as it is after the pull.
+ */
 export function buildSyncItems(s: WizardState, report: DriftReport): SyncItem[] {
-  const items: SyncItem[] = [];
-  for (const [transactionId, pick] of s.drifted) {
-    items.push({
-      action: pick.action,
-      transaction_id: transactionId,
-      external_expense_id: pick.externalExpenseId,
-      ...(pick.providerType ? { provider_type: pick.providerType } : {}),
-    });
-  }
-  for (const transactionId of s.missingExternal) {
-    items.push({ action: SyncAction.PUSH, transaction_id: transactionId });
-  }
-  for (const externalId of s.missingLocal) {
-    const providerType = report.missing_on_local.find(
-      (m) => m.external_expense_id === externalId
-    )?.provider_type;
-    items.push({
-      action: SyncAction.PULL,
-      external_expense_id: externalId,
-      ...(providerType ? { provider_type: providerType } : {}),
-    });
-  }
-  return items;
+  const provider = (type?: string) => (type ? { provider_type: type } : {});
+  const drifted = (action: SyncAction): SyncItem[] =>
+    report.drifted
+      .filter((d) => s.drifted.get(transactionKey(d)) === action)
+      .map((d) => ({
+        action,
+        transaction_id: d.transaction_id,
+        external_expense_id: d.external_expense_id,
+        ...provider(d.provider_type),
+      }));
+  return [
+    ...drifted(SyncAction.PULL),
+    ...drifted(SyncAction.PUSH),
+    ...report.missing_on_external
+      .filter((m) => s.missingExternal.has(transactionKey(m)))
+      .map((m) => ({
+        action: SyncAction.PUSH,
+        transaction_id: m.transaction_id,
+        ...provider(m.provider_type),
+      })),
+    ...report.missing_on_local
+      .filter((m) => s.missingLocal.has(expenseKey(m)))
+      .map((m) => ({
+        action: SyncAction.PULL,
+        external_expense_id: m.external_expense_id,
+        ...provider(m.provider_type),
+      })),
+  ];
 }
 
 export function selectionCounts(s: WizardState): { total: number; push: number; pull: number } {
   let push = s.missingExternal.size;
   let pull = s.missingLocal.size;
   for (const p of s.drifted.values()) {
-    if (p.action === SyncAction.PUSH) push++;
+    if (p === SyncAction.PUSH) push++;
     else pull++;
   }
   return { total: push + pull, push, pull };

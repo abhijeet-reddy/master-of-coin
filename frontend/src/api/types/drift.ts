@@ -28,9 +28,12 @@ export interface DriftReport {
   missing_on_local: MissingOnLocal[];
 }
 
-/** Names one item of a report: its transaction, or its expense when it is missing locally */
+/**
+ * Names one item of a report: its transaction, or its expense when it is missing locally. A
+ * transaction split across providers can have an item for each.
+ */
 export type DriftItemRef =
-  | { transaction_id: string }
+  | { transaction_id: string; provider_type?: SplitProviderType }
   | { external_expense_id: string; provider_type?: SplitProviderType };
 
 /** Aggregate counts from drift detection. Ignored items count only under `ignored`. */
@@ -76,6 +79,8 @@ export interface MissingOnExternal {
   transaction_date: string;
   amount: string;
   splits: LocalSplitInfo[];
+  /** The provider it is missing on, when the transaction is split across several */
+  provider_type?: SplitProviderType;
   /** The user chose to leave this difference as it is */
   ignored?: boolean;
 }

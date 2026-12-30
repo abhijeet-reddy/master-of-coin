@@ -13,6 +13,12 @@ use super::{
     UpdateExternalExpense,
 };
 
+/// Added to the notes (`details`) of every expense MOC creates on Splitwise (#321).
+///
+/// Never put it in the title: the search for a create whose answer was lost compares
+/// titles, and a pulled expense uses the title as the transaction's.
+const MOC_MARKER: &str = "Added automatically via MOC (an expense automation tool)";
+
 /// Splitwise API provider implementation
 pub struct SplitwiseProvider {
     http_client: Client,
@@ -103,14 +109,12 @@ impl SplitwiseProvider {
 }
 
 impl SplitwiseProvider {
-    /// Get one expense. Splitwise also answers for deleted ones, so `deleted` says which
-    /// kind is wanted; the other kind is `None`.
-    async fn fetch_expense(
+    /// Get one expense as Splitwise sends it, deleted or not. `None` when there is none.
+    async fn fetch_expense_json(
         &self,
         credentials: &Value,
         external_expense_id: &str,
-        deleted: bool,
-    ) -> Result<Option<ExternalExpenseDetail>, SplitProviderError> {
+    ) -> Result<Option<Value>, SplitProviderError> {
         let access_token = Self::get_access_token(credentials)?;
 
         let response = self
@@ -140,12 +144,47 @@ impl SplitwiseProvider {
         }
 
         // Splitwise returns { "expense": { ... } } for single expense
-        let json: Value = serde_json::from_str(&body)
+        let mut json: Value = serde_json::from_str(&body)
             .map_err(|e| SplitProviderError::InvalidResponse(e.to_string()))?;
 
-        let expense_val = json.get("expense").ok_or_else(|| {
-            SplitProviderError::InvalidResponse("Missing 'expense' field".to_string())
-        })?;
+        json.get_mut("expense")
+            .map(|expense| Some(expense.take()))
+            .ok_or_else(|| {
+                SplitProviderError::InvalidResponse("Missing 'expense' field".to_string())
+            })
+    }
+
+    /// Whether the expense's notes on Splitwise carry MOC's marker now. An expense that
+    /// is gone has none; the update that follows reports that itself.
+    async fn has_moc_marker(
+        &self,
+        credentials: &Value,
+        external_expense_id: &str,
+    ) -> Result<bool, SplitProviderError> {
+        let expense = self
+            .fetch_expense_json(credentials, external_expense_id)
+            .await?;
+        Ok(expense
+            .as_ref()
+            .and_then(|expense| expense.get("details"))
+            .and_then(|details| details.as_str())
+            .is_some_and(|details| details.contains(MOC_MARKER)))
+    }
+
+    /// Get one expense. Splitwise also answers for deleted ones, so `deleted` says which
+    /// kind is wanted; the other kind is `None`.
+    async fn fetch_expense(
+        &self,
+        credentials: &Value,
+        external_expense_id: &str,
+        deleted: bool,
+    ) -> Result<Option<ExternalExpenseDetail>, SplitProviderError> {
+        let Some(expense_val) = self
+            .fetch_expense_json(credentials, external_expense_id)
+            .await?
+        else {
+            return Ok(None);
+        };
 
         let is_deleted = expense_val
             .get("deleted_at")
@@ -260,10 +299,11 @@ impl SplitProvider for SplitwiseProvider {
             params.push(("group_id".to_string(), group_id.to_string()));
         }
 
-        // Add notes if provided
-        if let Some(notes) = request.notes {
-            params.push(("details".to_string(), notes));
-        }
+        // Always sent, so friends can tell the expense was not typed in by hand (#321)
+        params.push((
+            "details".to_string(),
+            with_moc_marker(request.notes.as_deref().unwrap_or_default()),
+        ));
 
         // Add flattened users
         params.extend(Self::build_users_params(&request.users));
@@ -359,8 +399,20 @@ impl SplitProvider for SplitwiseProvider {
         if let Some(group_id) = update_group_param(request.group_id, request.remove_from_group) {
             params.push(("group_id".to_string(), group_id));
         }
+        // Sending `details` replaces what is there, so the marker goes back on, but only if
+        // the expense had it: one MOC merely linked must not be labelled as MOC's (#321).
+        // Without notes nothing is sent, which leaves the marker and any text a friend
+        // added alone.
         if let Some(notes) = request.notes {
-            params.push(("details".to_string(), notes));
+            let details = if self
+                .has_moc_marker(credentials, external_expense_id)
+                .await?
+            {
+                with_moc_marker(&notes)
+            } else {
+                notes
+            };
+            params.push(("details".to_string(), details));
         }
 
         // Add users if provided (replaces all users)
@@ -731,6 +783,17 @@ impl SplitProvider for SplitwiseProvider {
         });
 
         Ok(Some(new_credentials))
+    }
+}
+
+/// The `details` text with the marker after the notes, never twice.
+fn with_moc_marker(notes: &str) -> String {
+    if notes.contains(MOC_MARKER) {
+        notes.to_string()
+    } else if notes.trim().is_empty() {
+        MOC_MARKER.to_string()
+    } else {
+        format!("{notes}\n\n{MOC_MARKER}")
     }
 }
 

@@ -7,6 +7,7 @@ import {
   type ProviderGroup,
   type ProviderGroupMember,
   type SplitGroup,
+  type SplitProvider,
 } from '@/api/types';
 import {
   LEAVE_OUT,
@@ -19,6 +20,7 @@ import {
   pickOptions,
 } from '@/features/split-groups/lib/importModel';
 import { driftBlocksSync, groupDrift } from '@/features/split-groups/lib/groupDrift';
+import { createBlocked, providerForGroups } from '@/features/split-groups/lib/splitGroupModel';
 
 const person = (id: string, name: string, linkedTo?: string): Person => ({
   id,
@@ -197,5 +199,45 @@ describe('what differs from the provider group', () => {
   it('is not known for an unlinked group, or before the provider answered', () => {
     expect(groupDrift(group([], { config: undefined }), [])).toBeNull();
     expect(groupDrift(group([]), undefined)).toBeNull();
+  });
+});
+
+describe('creating the group on a provider (#125)', () => {
+  const connected = (id: string, provider_type: SplitProviderType): SplitProvider => ({
+    id,
+    provider_type,
+    is_active: true,
+    created_at: '',
+    updated_at: '',
+  });
+  const splitwise = connected('sw', SplitProviderType.SPLITWISE);
+  const splitpro = connected('sp', SplitProviderType.SPLITPRO);
+  const group = (links: Record<string, string | undefined>) =>
+    ({
+      name: 'Trip',
+      members: Object.entries(links).map(([person_name, split_provider_id]) => ({
+        person_id: person_name,
+        person_name,
+        has_provider_mapping: !!split_provider_id,
+        split_provider_id,
+      })),
+    }) as SplitGroup;
+
+  it('goes to the provider that has groups', () => {
+    expect(providerForGroups([splitpro, splitwise])).toBe(splitwise);
+    expect(providerForGroups([splitpro])).toBe(splitpro);
+    expect(providerForGroups([])).toBeUndefined();
+  });
+
+  it('needs everyone linked to that provider, and says who is not', () => {
+    expect(createBlocked(group({ Arya: 'sw', Bran: 'sw' }), splitwise)).toBeNull();
+    expect(createBlocked(group({ Arya: 'sw', Bran: 'sp', Sansa: undefined }), splitwise)).toBe(
+      'Link to Splitwise first: Bran, Sansa'
+    );
+  });
+
+  it('is blocked for a group of nobody and for SplitPro', () => {
+    expect(createBlocked(group({}), splitwise)).toBe('Add someone to the group first.');
+    expect(createBlocked(group({ Arya: 'sp' }), splitpro)).toBe('Not supported for SplitPro.');
   });
 });

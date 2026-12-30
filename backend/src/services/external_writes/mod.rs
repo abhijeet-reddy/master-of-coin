@@ -24,7 +24,9 @@ use serde::Serialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::services::split_provider::{CreateExternalExpense, UpdateExternalExpense};
+use crate::services::split_provider::{
+    CreateExternalExpense, CreateExternalGroup, UpdateExternalExpense,
+};
 use crate::types::SplitProviderType;
 
 pub use guard::ConfirmedWrites;
@@ -73,6 +75,8 @@ pub enum WriteAction {
     Update,
     Delete,
     Restore,
+    /// Create a group, which its members see.
+    CreateGroup,
     /// Sign in to a service, which leaves a session there.
     Connect,
     /// Fetch from a bank or a broker in the background.
@@ -161,6 +165,14 @@ fn update_token(
         users.sort_by(|a, b| a.external_user_id.cmp(&b.external_user_id));
     }
     token(provider, "update", expense_id, json!(request))
+}
+
+fn create_group_token(provider: SplitProviderType, request: &CreateExternalGroup) -> String {
+    let mut request = request.clone();
+    request
+        .members
+        .sort_by(|a, b| a.external_user_id.cmp(&b.external_user_id));
+    token(provider, "create_group", "", json!(request))
 }
 
 fn delete_token(provider: SplitProviderType, expense_id: &str) -> String {

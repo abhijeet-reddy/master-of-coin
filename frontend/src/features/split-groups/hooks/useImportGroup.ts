@@ -3,7 +3,7 @@ import { toApiError } from '@/api/client';
 import { activeProviders } from '@/features/people/lib/splitLink';
 import { NAME_MAX } from '../forms/splitGroupForm';
 import { buildImport, importName, importRows } from '../lib/importModel';
-import { listsGroups } from '../lib/splitGroupModel';
+import { listsGroups, providerForGroups } from '../lib/splitGroupModel';
 import { useImportSplitGroup } from './useSplitGroupMutations';
 import { usePeople, useProviderGroups, useSplitProviders } from './useSplitGroupQueries';
 
@@ -30,9 +30,7 @@ export function useImportGroup(onDone: () => void) {
   const peopleQ = usePeople();
   const providers = useMemo(() => activeProviders(providersQ.data ?? []), [providersQ.data]);
   const provider =
-    providers.find((p) => p.id === chosen.providerId) ??
-    providers.find((p) => listsGroups(p.provider_type)) ??
-    providers[0];
+    providers.find((p) => p.id === chosen.providerId) ?? providerForGroups(providers);
   const supported = !!provider && listsGroups(provider.provider_type);
   const groupsQ = useProviderGroups(supported ? provider.id : null);
   const save = useImportSplitGroup();

@@ -25,9 +25,10 @@ use crate::{
     auth::context::AuthContext,
     errors::ApiError,
     models::{
-        ImportSplitGroupRequest, NamedRef, ProviderGroupMemberResponse, ProviderGroupResponse,
-        SetSplitGroupConfigRequest, SetSplitGroupMembersRequest, SplitGroupConfigInfo,
-        SplitGroupConfigResponse, SplitGroupMemberResponse, SplitGroupResponse,
+        CreateProviderGroupRequest, ImportSplitGroupRequest, NamedRef, ProviderGroupMemberResponse,
+        ProviderGroupResponse, SetSplitGroupConfigRequest, SetSplitGroupMembersRequest,
+        SplitGroupConfigInfo, SplitGroupConfigResponse, SplitGroupMemberResponse,
+        SplitGroupResponse,
         split_group::{CreateSplitGroupRequest, NewSplitGroup, UpdateSplitGroupRequest},
         split_group_config::NewSplitGroupConfig,
     },
@@ -35,7 +36,7 @@ use crate::{
     services::{
         split_group_import_service::{self, ImportSource},
         split_provider::{ExternalGroup, SplitProviderError},
-        split_sync_service::extract_external_user_id,
+        split_sync_service::{SplitSyncService, extract_external_user_id},
     },
     utils,
 };
@@ -121,6 +122,7 @@ async fn build_group_response(
             person_id: member.person_id,
             person_name: person.name,
             has_provider_mapping,
+            split_provider_id: person_provider_id,
         });
     }
 
@@ -313,8 +315,8 @@ pub async fn list(
 
         let mut member_responses = Vec::with_capacity(member_ids.len());
         for person_id in member_ids {
-            let has_provider_mapping =
-                can_push_member(person_provider.get(&person_id).copied(), config.as_ref());
+            let person_provider_id = person_provider.get(&person_id).copied();
+            let has_provider_mapping = can_push_member(person_provider_id, config.as_ref());
             member_responses.push(SplitGroupMemberResponse {
                 person_id,
                 person_name: names
@@ -322,6 +324,7 @@ pub async fn list(
                     .cloned()
                     .unwrap_or_else(|| "Unknown".to_string()),
                 has_provider_mapping,
+                split_provider_id: person_provider_id,
             });
         }
 
@@ -522,6 +525,33 @@ pub async fn set_members(
     Ok(Json(response))
 }
 
+/// Create this group on a provider, with the same members, and link it
+/// POST /split-groups/:id/provider-group
+pub async fn create_provider_group(
+    State(state): State<AppState>,
+    Extension(auth_context): Extension<AuthContext>,
+    Path(group_id): Path<Uuid>,
+    Json(request): Json<CreateProviderGroupRequest>,
+) -> Result<(StatusCode, Json<SplitGroupResponse>), ApiError> {
+    let user_id = auth_context.user_id();
+    tracing::info!(
+        "Creating split group {} on provider {} for user {}",
+        group_id,
+        request.split_provider_id,
+        user_id
+    );
+
+    let group = owned_group(&state, user_id, group_id).await?;
+    let provider = owned_provider(&state, user_id, request.split_provider_id).await?;
+    ensure_active(&provider)?;
+    split_sync(&state)?
+        .create_provider_group(group_id, provider.id)
+        .await?;
+
+    let response = build_group_response(&state, group).await?;
+    Ok((StatusCode::CREATED, Json(response)))
+}
+
 /// Get a split group's provider mapping
 /// GET /split-groups/:id/config
 pub async fn get_config(
@@ -650,6 +680,22 @@ async fn owned_provider(
     Ok(provider)
 }
 
+fn ensure_active(provider: &crate::models::SplitProvider) -> Result<(), ApiError> {
+    if provider.is_active {
+        return Ok(());
+    }
+    Err(ApiError::BadRequest(
+        "Provider is inactive. Please reconnect.".to_string(),
+    ))
+}
+
+fn split_sync(state: &AppState) -> Result<&SplitSyncService, ApiError> {
+    state
+        .split_sync
+        .as_ref()
+        .ok_or_else(|| ApiError::Configuration("Split sync service not configured".to_string()))
+}
+
 struct RemoteGroups {
     groups: Vec<ExternalGroup>,
     /// The user's own id on the provider, when the stored connection has it.
@@ -661,11 +707,7 @@ async fn provider_groups_for(
     state: &AppState,
     provider: &crate::models::SplitProvider,
 ) -> Result<RemoteGroups, ApiError> {
-    if !provider.is_active {
-        return Err(ApiError::BadRequest(
-            "Provider is inactive. Please reconnect.".to_string(),
-        ));
-    }
+    ensure_active(provider)?;
 
     let encrypted = provider
         .credentials
@@ -678,10 +720,7 @@ async fn provider_groups_for(
     })?;
 
     // The registry the push path uses, so both share its connections (#176).
-    let implementation = state
-        .split_sync
-        .as_ref()
-        .ok_or_else(|| ApiError::Configuration("Split sync service not configured".to_string()))?
+    let implementation = split_sync(state)?
         .provider(provider.provider_type)
         .ok_or_else(|| {
             ApiError::BadRequest(format!("Unknown provider type: {}", provider.provider_type))

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render } from '@testing-library/react';
 import { SplitProviderType, type SplitGroup } from '@/api/types';
 
-let providers: { id: string }[] | undefined;
+let providers: { id: string; provider_type?: SplitProviderType; is_active?: boolean }[] | undefined;
 
 vi.mock('@/features/split-groups/hooks/useSplitGroupQueries', () => ({
   useSplitProviders: () => ({ data: providers }),
@@ -13,6 +13,7 @@ vi.mock('@/features/split-groups/hooks/splitGroupDialogs', () => ({
 }));
 vi.mock('@/features/split-groups/hooks/useSplitGroupMutations', () => ({
   useUnmapSplitGroup: () => ({}),
+  useCreateProviderGroup: () => ({}),
 }));
 
 const { SplitGroupRow } = await import('@/features/split-groups/components/SplitGroupRow');

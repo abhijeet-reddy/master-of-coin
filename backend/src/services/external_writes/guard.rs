@@ -6,10 +6,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use async_trait::async_trait;
 use serde_json::Value;
 
-use super::{UNPREVIEWED, create_token, delete_token, undelete_token, update_token};
+use super::{
+    UNPREVIEWED, create_group_token, create_token, delete_token, undelete_token, update_token,
+};
 use crate::services::split_provider::{
-    CreateExternalExpense, ExternalExpenseDetail, ExternalExpenseResult, ExternalGroup,
-    SplitProvider, SplitProviderError, UpdateExternalExpense,
+    CreateExternalExpense, CreateExternalGroup, ExternalExpenseDetail, ExternalExpenseResult,
+    ExternalGroup, SplitProvider, SplitProviderError, UpdateExternalExpense,
 };
 use crate::types::SplitProviderType;
 
@@ -194,6 +196,16 @@ impl SplitProvider for GuardedProvider {
         credentials: &Value,
     ) -> Result<Vec<ExternalGroup>, SplitProviderError> {
         self.inner.get_groups(credentials).await
+    }
+
+    async fn create_group(
+        &self,
+        credentials: &Value,
+        request: CreateExternalGroup,
+    ) -> Result<ExternalGroup, SplitProviderError> {
+        self.confirmed
+            .take(&create_group_token(self.provider_type(), &request))?;
+        self.inner.create_group(credentials, request).await
     }
 
     async fn validate_credentials(&self, credentials: &Value) -> Result<bool, SplitProviderError> {

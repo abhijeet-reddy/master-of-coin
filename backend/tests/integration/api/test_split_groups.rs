@@ -54,6 +54,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod create_group;
 mod default_account;
 mod external_writes;
 mod import_group;

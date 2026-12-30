@@ -177,6 +177,7 @@ impl Rehearsal {
         }
 
         let mut tokens: Vec<String> = recorded.iter().map(|w| w.token.clone()).collect();
+        tokens.extend(self.log.group_tokens());
         if extra.iter().any(|w| w.action == WriteAction::Unknown) {
             tokens.push(UNPREVIEWED.to_string());
         }

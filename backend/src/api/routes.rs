@@ -235,6 +235,7 @@ fn api_routes() -> RouteTable {
         .put("/split-groups/:id", PEOPLE_WRITE, handlers::split_groups::update)
         .delete("/split-groups/:id", PEOPLE_WRITE, handlers::split_groups::delete)
         .put("/split-groups/:id/members", PEOPLE_WRITE, handlers::split_groups::set_members)
+        .post("/split-groups/:id/provider-group", PEOPLE_WRITE, handlers::split_groups::create_provider_group)
         .get("/split-groups/:id/config", PEOPLE_READ, handlers::split_groups::get_config)
         .put("/split-groups/:id/config", PEOPLE_WRITE, handlers::split_groups::set_config)
         .delete("/split-groups/:id/config", PEOPLE_WRITE, handlers::split_groups::delete_config)

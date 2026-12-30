@@ -123,6 +123,15 @@ pub struct ExternalGroupMember {
     pub last_name: String,
 }
 
+/// Request to create a group on an external platform
+#[derive(Debug, Clone, Serialize)]
+pub struct CreateExternalGroup {
+    pub name: String,
+    /// Everyone in it except the user, whom the provider adds. The names are ours and are
+    /// only for describing the request: providers know the members by id.
+    pub members: Vec<ExternalGroupMember>,
+}
+
 impl ExternalGroupMember {
     /// Their name on the provider, or their id there when they have none.
     pub fn display_name(&self) -> String {

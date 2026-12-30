@@ -38,17 +38,26 @@ export interface MenuItemProps {
   icon?: ReactNode;
   danger?: boolean;
   disabled?: boolean;
+  /**
+   * Why it can't be used now, shown under the label. The item stays reachable by keyboard,
+   * unlike a `disabled` one, or nobody using one would find the reason.
+   */
+  blocked?: string | null;
 }
 
-export function MenuItem({ children, onSelect, icon, danger, disabled }: MenuItemProps) {
+export function MenuItem({ children, onSelect, icon, danger, disabled, blocked }: MenuItemProps) {
   return (
     <RMenu.Item
-      className={cx(styles.item, danger && styles.danger)}
-      onSelect={onSelect}
+      className={cx(styles.item, danger && styles.danger, blocked && styles.blocked)}
+      onSelect={(e) => (blocked ? e.preventDefault() : onSelect())}
       disabled={disabled}
+      aria-disabled={!!blocked || undefined}
     >
       {icon}
-      <span>{children}</span>
+      <span>
+        {children}
+        {blocked ? <span className={styles.reason}>{blocked}</span> : null}
+      </span>
     </RMenu.Item>
   );
 }

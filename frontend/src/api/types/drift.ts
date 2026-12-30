@@ -50,9 +50,14 @@ export interface DriftedItem {
   transaction_title: string;
   transaction_date: string;
   local_amount: string;
+  /** The whole expense, when someone else paid it and local_amount is only the user's share */
+  local_total?: string;
+  /** Both currencies are missing in reports from before they were compared */
+  local_currency?: string;
   external_expense_id: string;
   external_description: string;
   external_cost: string;
+  external_currency?: string;
   external_date: string;
   local_splits: LocalSplitInfo[];
   external_splits: ExternalSplitInfo[];
@@ -88,11 +93,13 @@ export interface MissingOnLocal {
   ignored?: boolean;
 }
 
-/** Local split share info */
+/** What a person paid and owes here, in the same terms as on the provider */
 export interface LocalSplitInfo {
   person_name: string;
   external_user_id: string;
   owed_share: string;
+  /** Missing in reports from before the direction was compared */
+  paid_share?: string;
 }
 
 /** External split share info */

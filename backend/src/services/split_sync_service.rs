@@ -30,6 +30,7 @@ use crate::schema::{
 use crate::services::external_writes::provider_name;
 use crate::services::http_clients::ProviderClients;
 use crate::services::preferences_service;
+use crate::services::split_comparison::{DebtDetails, LocalExpense};
 use crate::services::split_provider::{
     CreateExternalExpense, CreateExternalGroup, ExpenseUser, ExternalExpenseDetail, ExternalGroup,
     ExternalGroupMember, SplitProvider, SplitProviderError, UpdateExternalExpense, all_providers,
@@ -2628,6 +2629,10 @@ impl SplitSyncService {
             let provider_model = split_providers::table
                 .find(provider_id)
                 .first::<SplitProviderModel>(&mut conn)?;
+            let currency = accounts::table
+                .find(transaction.account_id)
+                .select(accounts::currency)
+                .first::<CurrencyCode>(&mut conn)?;
 
             let provider = self
                 .providers
@@ -2676,15 +2681,16 @@ impl SplitSyncService {
                 .await
             {
                 Ok(expenses) => {
-                    // Filter by matching total amount (numeric) and exclude expenses
-                    // already claimed by another transaction
+                    // Filter by matching total amount (numeric) in the same currency, and
+                    // exclude expenses already claimed by another transaction
                     let tx_abs_amount = transaction.amount.abs();
                     for expense in expenses {
                         let cost_matches = expense
                             .cost
                             .parse::<BigDecimal>()
                             .map(|c| c == tx_abs_amount)
-                            .unwrap_or(false);
+                            .unwrap_or(false)
+                            && expense.currency_code == currency.as_str();
                         if cost_matches && !claimed_by_others.contains(&expense.external_expense_id)
                         {
                             all_matches.push(expense);
@@ -2812,13 +2818,12 @@ impl SplitSyncService {
                     let payer_info = self.get_payer_info(provider_id)?;
                     let current_user_external_id = &payer_info.0;
 
-                    // Compare: check if the user's owed share matches
-                    let user_owed = transaction.amount.abs();
                     let splits_match = self.compare_debt_splits(
-                        &user_owed,
-                        current_user_external_id,
+                        &transaction,
+                        account.currency,
                         &splits_group,
                         expense,
+                        current_user_external_id,
                     );
 
                     if splits_match {
@@ -2921,13 +2926,13 @@ impl SplitSyncService {
 
             // Check each match: the friend should be the payer (paid_share > 0)
             // and the current user should owe the transaction amount
-            let user_owed = transaction.amount.abs();
             for matched_expense in &matches {
                 if self.compare_debt_splits(
-                    &user_owed,
-                    current_user_external_id,
+                    &transaction,
+                    account.currency,
                     &splits_group,
                     matched_expense,
+                    current_user_external_id,
                 ) {
                     // Exact match -> link it and update metadata
                     for (split, _config) in &splits_group {
@@ -3049,6 +3054,16 @@ impl SplitSyncService {
             }
         }
 
+        let agrees = |expense: &ExternalExpenseDetail| {
+            Self::compare_splits(
+                &transaction,
+                account.currency,
+                &splits_group,
+                expense,
+                &payer_info.0,
+            )
+        };
+
         // Step 1: Check if already linked to an external expense
         let existing_expense_id = self.get_linked_expense_id(&splits_group);
 
@@ -3057,7 +3072,7 @@ impl SplitSyncService {
             let linked_expense = self.fetch_linked_expense(provider_id, ext_id).await?;
 
             if let Some(expense) = linked_expense {
-                let splits_match = self.compare_splits(&transaction, &splits_group, &expense);
+                let splits_match = agrees(&expense);
 
                 if splits_match {
                     // Already in sync — ensure sync records reflect this
@@ -3117,7 +3132,7 @@ impl SplitSyncService {
 
         // Step 3: Check each match for exact split alignment
         for matched_expense in &matches {
-            let splits_match = self.compare_splits(&transaction, &splits_group, matched_expense);
+            let splits_match = agrees(matched_expense);
 
             if splits_match {
                 // Exact match -> link it
@@ -3658,106 +3673,25 @@ impl SplitSyncService {
         }
     }
 
-    /// Compare local transaction splits with an external expense's user shares.
-    ///
-    /// Handles both expense and income transactions:
-    /// - **Expense** (amount < 0): Current user is the payer on Splitwise.
-    ///   Split participants' owed_shares must match, and the payer's owed_share must match.
-    /// - **Income** (amount > 0): Friend is the payer on Splitwise.
-    ///   The current user's owed_share should equal the transaction amount,
-    ///   and the friend's owed_share should be 0.
-    ///
-    /// Returns `true` only if all users' shares match.
+    /// Whether an expense says the same as a transaction on a regular account, by the rule
+    /// drift detection uses too ([`LocalExpense::agrees_with`]).
     fn compare_splits(
-        &self,
         transaction: &Transaction,
+        currency: CurrencyCode,
         local_splits: &[(TransactionSplit, PersonSplitConfig)],
         external_expense: &ExternalExpenseDetail,
+        owner_external_id: &str,
     ) -> bool {
-        let is_income = transaction.amount > BigDecimal::from(0);
-
-        // Build a map of external_user_id -> owed_share from the external expense
-        let external_map: HashMap<String, BigDecimal> = external_expense
-            .users
-            .iter()
-            .filter_map(|u| {
-                u.owed_share
-                    .parse::<BigDecimal>()
-                    .ok()
-                    .map(|amount| (u.external_user_id.clone(), amount))
-            })
-            .collect();
-
-        if is_income {
-            // Income transaction: friend is the payer on Splitwise.
-            // The friend's owed_share should be 0 (they paid).
-            // The current user's owed_share should equal |tx amount|.
-            for (_split, config) in local_splits {
-                match external_map.get(&config.external_user_id) {
-                    Some(external_owed) => {
-                        if *external_owed != BigDecimal::from(0) {
-                            return false;
-                        }
-                    }
-                    None => return false,
-                }
-            }
-
-            // The current user's owed_share on Splitwise should equal |tx amount|
-            let local_total = transaction.amount.abs();
-            let split_ext_ids: std::collections::HashSet<&str> = local_splits
+        LocalExpense {
+            amount: &transaction.amount,
+            currency,
+            splits: local_splits
                 .iter()
-                .map(|(_, config)| config.external_user_id.as_str())
-                .collect();
-            let current_user_owed: BigDecimal = external_expense
-                .users
-                .iter()
-                .filter(|u| !split_ext_ids.contains(u.external_user_id.as_str()))
-                .filter_map(|u| u.owed_share.parse::<BigDecimal>().ok())
-                .sum();
-
-            if local_total != current_user_owed {
-                return false;
-            }
-
-            true
-        } else {
-            // Expense transaction: current user is the payer on Splitwise.
-            for (split, config) in local_splits {
-                let local_owed = split.amount.abs();
-                match external_map.get(&config.external_user_id) {
-                    Some(external_owed) => {
-                        if local_owed != *external_owed {
-                            return false;
-                        }
-                    }
-                    None => return false,
-                }
-            }
-
-            let local_total = transaction.amount.abs();
-            let local_splits_total: BigDecimal =
-                local_splits.iter().map(|(s, _)| s.amount.abs()).sum();
-            let local_payer_share = &local_total - &local_splits_total;
-
-            let external_payer_owed: BigDecimal = external_expense
-                .users
-                .iter()
-                .filter(|u| {
-                    u.paid_share
-                        .parse::<BigDecimal>()
-                        .map(|p| p > BigDecimal::from(0))
-                        .unwrap_or(false)
-                })
-                .filter_map(|u| u.owed_share.parse::<BigDecimal>().ok())
-                .sum();
-
-            if local_payer_share != external_payer_owed {
-                return false;
-            }
-
-            true
+                .map(|(split, config)| (config.external_user_id.as_str(), &split.amount))
+                .collect(),
+            debt: None,
         }
+        .agrees_with(external_expense, owner_external_id)
     }
 
     /// Get the payer's external user ID and display name from provider credentials.
@@ -4474,88 +4408,42 @@ impl SplitSyncService {
         Ok(all_matches)
     }
 
-    /// Compare a debt transaction against an external Splitwise expense.
+    /// Whether an expense says the same as a debt transaction, by the rule drift detection
+    /// uses too ([`LocalExpense::agrees_with`]).
     ///
-    /// Compares ALL participants' owed_shares from the local metadata against the
-    /// external expense. If any participant's share differs, returns false (mismatch).
-    /// Also checks the total cost matches.
-    ///
-    /// This is different from `compare_splits()` which assumes the current user is the payer.
+    /// Without stored participants there is too little to tell two expenses apart, so the
+    /// answer is no and the caller goes on to create or push (which stores them).
     fn compare_debt_splits(
         &self,
-        _user_owed_amount: &BigDecimal,
-        _current_user_external_id: &str,
-        _local_splits: &[(TransactionSplit, PersonSplitConfig)],
+        transaction: &Transaction,
+        currency: CurrencyCode,
+        local_splits: &[(TransactionSplit, PersonSplitConfig)],
         external_expense: &ExternalExpenseDetail,
+        owner_external_id: &str,
     ) -> bool {
-        // Get local expense_participants from debt metadata
-        let transaction_id = _local_splits
-            .first()
-            .map(|(s, _)| s.transaction_id)
+        let Some(participants) = self.get_debt_participants(transaction.id) else {
+            return false;
+        };
+        // Rows from before the total was stored hold 0: then there is no total to compare.
+        let total_cost = self
+            .get_debt_total_cost(transaction.id)
+            .unwrap_or_else(|| external_expense.cost.clone())
+            .parse()
             .unwrap_or_default();
-
-        let local_participants = self.get_debt_participants(transaction_id);
-
-        match local_participants {
-            Some(participants) => {
-                // Build external map: external_user_id -> owed_share
-                let ext_map: HashMap<String, BigDecimal> = external_expense
-                    .users
-                    .iter()
-                    .filter_map(|u| {
-                        u.owed_share
-                            .parse::<BigDecimal>()
-                            .ok()
-                            .map(|v| (u.external_user_id.clone(), v))
-                    })
-                    .collect();
-
-                // Compare each local participant against external
-                for p in &participants {
-                    let ext_id = p.external_user_id.as_deref().unwrap_or("");
-                    if ext_id.is_empty() {
-                        continue; // Skip participants without external ID
-                    }
-
-                    let local_owed = p
-                        .owed_share
-                        .parse::<BigDecimal>()
-                        .unwrap_or_else(|_| BigDecimal::from(0));
-
-                    match ext_map.get(ext_id) {
-                        Some(ext_owed) => {
-                            if local_owed != *ext_owed {
-                                return false; // Owed share mismatch
-                            }
-                        }
-                        None => {
-                            if local_owed > BigDecimal::from(0) {
-                                return false; // Local participant not in external expense
-                            }
-                        }
-                    }
-                }
-
-                // Also check total cost matches
-                let local_total = self
-                    .get_debt_total_cost(transaction_id)
-                    .and_then(|s| s.parse::<BigDecimal>().ok());
-                let ext_total = external_expense.cost.parse::<BigDecimal>().ok();
-
-                if let (Some(lt), Some(et)) = (local_total, ext_total) {
-                    if lt != et {
-                        return false; // Total cost mismatch
-                    }
-                }
-
-                true
-            }
-            None => {
-                // No local participants — can't compare, treat as mismatch
-                // (will trigger metadata backfill on next sync)
-                false
-            }
+        let debt = DebtDetails {
+            total_cost,
+            participants: Some(participants),
+        };
+        LocalExpense {
+            amount: &transaction.amount,
+            currency,
+            splits: local_splits
+                .iter()
+                .map(|(split, config)| (config.external_user_id.as_str(), &split.amount))
+                .collect(),
+            debt: Some(&debt),
         }
+        .agrees_with(external_expense, owner_external_id)
     }
 
     /// Get expense_participants from debt metadata for a transaction.
@@ -4838,7 +4726,7 @@ fn describe_expense(expense: &ExternalExpenseDetail) -> String {
 
 /// `(user, paid, owed)` rows as numbers by user, without people who neither paid nor
 /// owe: a provider may leave those out. `None` when a share is not a number.
-fn shares_by_user<'a>(
+pub(crate) fn shares_by_user<'a>(
     rows: impl Iterator<Item = (&'a str, &'a str, &'a str)>,
 ) -> Option<BTreeMap<&'a str, (BigDecimal, BigDecimal)>> {
     let zero = BigDecimal::from(0);
@@ -4930,7 +4818,7 @@ fn expense_search_error(provider_id: Uuid, error: &impl std::fmt::Display) -> Ap
 /// Splitwise needs the paid shares to add up to the cost. A single payer paid the whole
 /// bill, so they get the full cost even when the stored share is stale. With several
 /// payers each stored share is sent as it is (#252).
-fn expense_users_from_participants(
+pub(crate) fn expense_users_from_participants(
     participants: &[ExpenseParticipantInput],
     cost: &str,
 ) -> Vec<ExpenseUser> {

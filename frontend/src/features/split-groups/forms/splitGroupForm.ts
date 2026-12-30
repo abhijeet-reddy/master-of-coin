@@ -7,13 +7,16 @@ export const NAME_MAX = 100;
 export const splitGroupSchema = z.object({
   name: z.string().trim().min(1, 'Enter a name').max(NAME_MAX, `At most ${NAME_MAX} characters`),
   /**
-   * People in the group. The owner is implicit and is never listed.
+   * People in the group, one row each. The owner is implicit and is never listed.
+   *
+   * Rows are objects because `useFieldArray` drops empty strings from a plain string
+   * array every time a row is added or removed (#292).
    *
    * No `.default([])`: a default makes the schema's INPUT type optional, which no
    * longer matches the resolver's output type and breaks `useForm`'s inference. The
    * form always supplies an array, so the default bought nothing.
    */
-  person_ids: z.array(z.string().min(1, 'Pick a person')),
+  members: z.array(z.object({ person_id: z.string().min(1, 'Pick a person') })),
 });
 
 export type SplitGroupFormValues = z.infer<typeof splitGroupSchema>;
@@ -21,8 +24,13 @@ export type SplitGroupFormValues = z.infer<typeof splitGroupSchema>;
 export function splitGroupDefaults(group?: SplitGroup): SplitGroupFormValues {
   return {
     name: group?.name ?? '',
-    person_ids: group?.members.map((m) => m.person_id) ?? [],
+    members: group?.members.map((m) => ({ person_id: m.person_id })) ?? [],
   };
+}
+
+/** The picked people, as the API takes them. */
+export function memberIds(v: SplitGroupFormValues): string[] {
+  return v.members.map((m) => m.person_id);
 }
 
 export interface SplitGroupCreate {
@@ -32,7 +40,7 @@ export interface SplitGroupCreate {
 
 export function buildSplitGroupCreate(v: SplitGroupFormValues): SplitGroupCreate {
   const out: SplitGroupCreate = { name: v.name.trim() };
-  if (v.person_ids.length > 0) out.person_ids = v.person_ids;
+  if (v.members.length > 0) out.person_ids = memberIds(v);
   return out;
 }
 
@@ -48,7 +56,7 @@ export function buildSplitGroupUpdate(
 
 /** Whether the membership in the form differs from what is stored. */
 export function membersChanged(v: SplitGroupFormValues, before: SplitGroup): boolean {
-  const next = [...v.person_ids].sort();
+  const next = memberIds(v).sort();
   const prev = before.members.map((m) => m.person_id).sort();
   return next.length !== prev.length || next.some((id, i) => id !== prev[i]);
 }

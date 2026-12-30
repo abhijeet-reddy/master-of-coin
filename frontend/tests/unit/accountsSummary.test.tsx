@@ -50,7 +50,7 @@ beforeEach(() => {
   );
   vi.spyOn(apiClient, 'get').mockImplementation((url: string) => {
     asked.push(url);
-    if (url === '/exchange-rates') return Promise.reject(new Error('no rates'));
+    if (url.startsWith('/exchange-rates')) return Promise.reject(new Error('no rates'));
     return Promise.resolve({ data: url === '/accounts/summary' ? summary : [] });
   });
 });
@@ -84,6 +84,6 @@ describe('accounts page totals (#28)', () => {
     for (const figure of ['4,321.09', '4,400.10', '79.01', '3,210.98'])
       expect(page).toContain(figure);
     expect(asked).toContain('/accounts/summary');
-    expect(asked).not.toContain('/exchange-rates');
+    expect(asked.filter((url) => url.startsWith('/exchange-rates'))).toEqual([]);
   });
 });

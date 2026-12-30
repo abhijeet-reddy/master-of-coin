@@ -199,6 +199,7 @@ fn test_only_the_agreed_routes_are_public_or_open_to_any_key() {
             "GET /api/v1/preferences",
             "GET /api/v1/version",
             "GET /api/v1/exchange-rates",
+            "GET /api/v1/exchange-rates/into",
         ])
     );
     assert!(with(Policy::Scopes(&[])).is_empty());

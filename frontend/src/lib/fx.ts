@@ -1,27 +1,26 @@
 /**
- * FX helpers. Rates come from GET /exchange-rates?base=X as
- * `conversion_rates[CUR] = how many CUR one unit of X buys`.
+ * FX helpers. Rates come from GET /exchange-rates/into, looked up from each foreign
+ * currency directly. Never divide by a rate: the rate service rounds each direction on
+ * its own, so an inverted rate gives a different figure from the server's (#297).
  */
 import { toNumber, type Decimalish } from './format';
 
 export interface RateTable {
   base: string;
+  /** `rates[CUR]` = how much `base` one unit of CUR buys. */
   rates: Record<string, number>;
 }
 
-/** Rate to turn one unit of `from` into `to`, or null when either leg is unknown. */
+/** Rate to turn one unit of `from` into `to`, or null when `table` does not hold it. */
 export function rateBetween(
   from: string,
   to: string,
   table: RateTable | null | undefined
 ): number | null {
   if (from === to) return 1;
-  if (!table) return null;
-  const r = (c: string) => (c === table.base ? 1 : table.rates[c]);
-  const rf = r(from);
-  const rt = r(to);
-  if (!rf || !rt || !Number.isFinite(rf) || !Number.isFinite(rt)) return null;
-  return rt / rf;
+  if (!table || to !== table.base) return null;
+  const rate = table.rates[from];
+  return rate && Number.isFinite(rate) ? rate : null;
 }
 
 /** Convert an amount; null (not 0) when the rate is missing so the UI can say so. */

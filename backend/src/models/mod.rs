@@ -98,6 +98,7 @@ pub use budget_range::BudgetRangeResponse;
 pub use category::CategoryResponse;
 pub use debt_transaction_metadata::DebtMetadataResponse;
 pub use exchange_rate::ExchangeRateResponse;
+pub use exchange_rate::{RatesIntoQuery, RatesIntoResponse};
 pub use investment_provider::InvestmentProviderResponse;
 pub use person::{DebtSummaryResponse, PersonResponse, PersonSplitConfigInfo};
 pub use person_split_config::PersonSplitConfigResponse;

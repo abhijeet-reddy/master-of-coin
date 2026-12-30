@@ -9,7 +9,7 @@ const accounts = new Map(
     ['jpy', 'JPY'],
   ].map(([id, currency]) => [id, { id, currency } as unknown as Account])
 );
-const ctx = { accounts, base: 'GBP', rates: { base: 'GBP', rates: { USD: 1.25 } } };
+const ctx = { accounts, base: 'GBP', rates: { base: 'GBP', rates: { USD: 0.8 } } };
 
 describe('scopedFlows', () => {
   it('converts every row into the default currency', () => {

@@ -1,12 +1,7 @@
-import { useQuery } from '@tanstack/react-query';
-import { fetchExchangeRates } from '@/api/exchangeRates';
-import { keys } from '@/api/keys';
-import type { CurrencyCode } from '@/api/types';
 import type { Decimalish, SignDisplay } from './format';
 import { convert, rateBetween } from './fx';
 import { usePreferences } from './preferences';
-
-const HOUR = 60 * 60_000;
+import { useRates } from './useRates';
 
 export interface PrimaryEquivalent {
   /** `approx. €41.20 at 1.1765`, or null while the rate loads or when there is none. */
@@ -28,14 +23,9 @@ export function usePrimaryEquivalent(
 ): PrimaryEquivalent {
   const { fmt, prefs } = usePreferences();
   const base = prefs.default_currency;
-  const rates = useQuery({
-    queryKey: keys.exchangeRates(base),
-    queryFn: () => fetchExchangeRates(base as CurrencyCode),
-    staleTime: HOUR,
-  });
-  const table = rates.data?.conversion_rates ? { base, rates: rates.data.conversion_rates } : null;
-  const value = convert(amount, currency, base, table);
-  const rate = rateBetween(currency, base, table);
+  const rates = useRates(base);
+  const value = convert(amount, currency, base, rates.data);
+  const rate = rateBetween(currency, base, rates.data);
   const text =
     value === null || rate === null
       ? null

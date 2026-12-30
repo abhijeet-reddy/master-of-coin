@@ -29,6 +29,17 @@ pub enum CurrencyCode {
 }
 
 impl CurrencyCode {
+    /// Every supported currency.
+    pub const ALL: [CurrencyCode; 7] = [
+        CurrencyCode::Usd,
+        CurrencyCode::Eur,
+        CurrencyCode::Gbp,
+        CurrencyCode::Inr,
+        CurrencyCode::Jpy,
+        CurrencyCode::Aud,
+        CurrencyCode::Cad,
+    ];
+
     /// Convert currency code to string representation
     pub fn as_str(&self) -> &'static str {
         match self {

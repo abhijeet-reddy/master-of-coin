@@ -1,4 +1,5 @@
-//! `GET /accounts/summary`: balances converted and summed by the server (#28).
+//! `GET /accounts/summary`: balances converted and summed by the server (#28), and
+//! `GET /exchange-rates/into`: the same rates for the web app to convert with (#297).
 
 use super::v2_helpers::*;
 use crate::common::*;
@@ -148,4 +149,80 @@ async fn test_accounts_summary_holds_only_the_users_own_accounts() {
     assert_eq!(s["accounts"], json!([]));
     assert_eq!(s["by_type"], json!([]));
     assert_eq!(dec(&s, "net"), dec_str("0"));
+}
+
+/// As the real rate service does, each table is rounded on its own: 1 / 0.8511 is
+/// 1.17495, not the 1.175 a pound buys.
+struct RoundedTables;
+
+#[async_trait]
+impl ExchangeRateProvider for RoundedTables {
+    async fn get_exchange_rates(
+        &self,
+        base: CurrencyCode,
+    ) -> Result<HashMap<CurrencyCode, BigDecimal>, ApiError> {
+        let (to, rate) = match base {
+            CurrencyCode::Eur => (CurrencyCode::Gbp, "0.8511"),
+            CurrencyCode::Gbp => (CurrencyCode::Eur, "1.175"),
+            _ => return Err(ApiError::Internal),
+        };
+        Ok(HashMap::from([(to, dec_str(rate))]))
+    }
+}
+
+async fn rates_response(server: &TestServer, token: &str, query: &str) -> axum_test::TestResponse {
+    get_authenticated(
+        server,
+        &format!("/api/v1/exchange-rates/into{query}"),
+        token,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn test_rates_into_are_the_ones_the_summary_uses() {
+    let server = create_test_server_with_state(|state| {
+        state.exchange_rate_provider = Arc::new(RoundedTables)
+    })
+    .await;
+    let user = new_user(&server, "into").await;
+    let token = user.token();
+    let uk = account_with(&server, token, ("Monzo", "CHECKING", "GBP", 1500.0)).await;
+
+    let response = rates_response(&server, token, "").await;
+    assert_status(&response, 200);
+    let into: Value = extract_json(response);
+    assert_eq!(into["currency"], json!("EUR"));
+    assert_eq!(dec(&into["rates"], "GBP"), dec_str("1.175"));
+
+    let s = summary(&server, token).await;
+    assert_eq!(dec(row(&s, &uk), "rate"), dec(&into["rates"], "GBP"));
+    assert_eq!(dec(row(&s, &uk), "converted_balance"), dec_str("1762.5"));
+
+    let into: Value = extract_json(rates_response(&server, token, "?currency=GBP").await);
+    assert_eq!(into["currency"], json!("GBP"));
+    assert_eq!(dec(&into["rates"], "EUR"), dec_str("0.8511"));
+}
+
+#[tokio::test]
+async fn test_rates_into_lists_currencies_without_a_rate() {
+    let server = server().await;
+    let user = new_user(&server, "intomiss").await;
+    let token = user.token();
+
+    // JPY never answers, which must not hold the others back for long.
+    let started = Instant::now();
+    let response = rates_response(&server, token, "").await;
+    assert!(started.elapsed() < Duration::from_secs(9));
+    assert_status(&response, 200);
+    let into: Value = extract_json(response);
+    assert_eq!(into["rates"], json!({"GBP": "1.25", "INR": "0.01"}));
+    assert_eq!(into["missing"], json!(["USD", "JPY", "AUD", "CAD"]));
+
+    // No rate at all is an error, so the client can offer a retry.
+    let response = rates_response(&server, token, "?currency=GBP").await;
+    assert_status(&response, 500);
+    assert_status(&rates_response(&server, token, "?currency=XYZ").await, 400);
+    let path = "/api/v1/exchange-rates/into";
+    assert_status(&get_unauthenticated(&server, path).await, 401);
 }

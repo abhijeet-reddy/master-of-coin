@@ -47,7 +47,7 @@ const ctx: SpendContext = {
     ['gbp', { currency: 'GBP' }],
   ]) as SpendContext['accounts'],
   base: 'EUR',
-  rates: { base: 'EUR', rates: { EUR: 1, USD: 2 } },
+  rates: { base: 'EUR', rates: { USD: 0.5 } },
 };
 
 describe('category list', () => {

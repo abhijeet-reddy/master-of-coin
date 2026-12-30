@@ -359,7 +359,7 @@ export function fxPairs(
     .sort();
   return codes.map((code) => {
     const r = rates?.[code];
-    return { code, rate: r && Number.isFinite(r) && r > 0 ? 1 / r : null };
+    return { code, rate: r && Number.isFinite(r) && r > 0 ? r : null };
   });
 }
 

@@ -15,7 +15,8 @@
 //!   callbacks (browser redirects from the provider; the encrypted `state` parameter
 //!   identifies the user).
 //! - `Policy::AnyKey`: any valid API key or session. `GET /auth/me`,
-//!   `GET /preferences`, `GET /version` and `GET /exchange-rates` only.
+//!   `GET /preferences`, `GET /version`, `GET /exchange-rates` and
+//!   `GET /exchange-rates/into` only.
 //! - `Policy::SessionOnly`: signed-in session; every API key gets 403. API key
 //!   management, profile, password and saving preferences.
 //! - `Policy::Scopes` (the `*_READ` / `*_WRITE` constants): a session, or an API key
@@ -127,6 +128,7 @@ fn api_routes() -> RouteTable {
         // Utilities
         .get("/version", AnyKey, handlers::version::get)
         .get("/exchange-rates", AnyKey, handlers::exchange_rates::get_exchange_rates)
+        .get("/exchange-rates/into", AnyKey, handlers::exchange_rates::get_rates_into)
 
         // Dashboard and analytics
         .get("/dashboard", DASHBOARD_READ, handlers::dashboard::get_summary)

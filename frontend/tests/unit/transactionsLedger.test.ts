@@ -45,7 +45,7 @@ const ctx: LedgerContext = {
   accounts: byId([acct('eur', 'EUR'), acct('gbp', 'GBP'), acct('jpy', 'JPY')]),
   categories: byId([cat]),
   base: 'EUR',
-  rates: { base: 'EUR', rates: { GBP: 0.8 } },
+  rates: { base: 'EUR', rates: { GBP: 1.25 } },
 };
 
 describe('groupByDay', () => {

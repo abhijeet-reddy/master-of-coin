@@ -1,7 +1,7 @@
 import { ArrowLeftRight, NotebookText, Split } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { DateStyle, SignDisplay } from '@/lib/format';
-import { convert } from '@/lib/fx';
+import { convert, type RateTable } from '@/lib/fx';
 import { usePreferences } from '@/lib/preferences';
 import {
   Badge,
@@ -21,14 +21,13 @@ import {
 import {
   useAccountsWithArchived,
   useCategoryList,
-  useRates,
   useRecentTransactions,
 } from '../hooks/useDashboardQueries';
 import { combineQueries } from '@/lib/panelQuery';
 import { activityRows, type ActivityRow } from '../lib/dashboardModel';
 import { usePeople } from '@/features/transactions/hooks/useTxQueries';
 import { byId } from '@/features/transactions/lib/ledger';
-import type { RateTable } from '@/lib/fx';
+import { useRates } from '@/lib/useRates';
 import { PanelState } from '@/ui/PanelState';
 import styles from './Dashboard.module.css';
 
@@ -44,9 +43,6 @@ export function RecentActivityPanel() {
   const base = prefs.default_currency;
   const foreign = (query.data?.[1] ?? []).some((a) => String(a.currency) !== base);
   const rates = useRates(base, foreign);
-  const table: RateTable | null = rates.data?.conversion_rates
-    ? { base, rates: rates.data.conversion_rates }
-    : null;
   return (
     <Panel
       title="Recent activity"
@@ -85,7 +81,7 @@ export function RecentActivityPanel() {
           <div className={styles.activity}>
             <ActivityTable
               rows={activityRows(recent, accounts, categories, byId(people.data))}
-              rates={table}
+              rates={rates.data ?? null}
             />
           </div>
         )}

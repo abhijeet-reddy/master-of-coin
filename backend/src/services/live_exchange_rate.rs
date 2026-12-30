@@ -125,17 +125,7 @@ impl LiveExchangeRateProvider {
         // Convert to our format - iterate through all supported currency codes
         let mut rates = HashMap::new();
 
-        let supported_currencies = [
-            CurrencyCode::Eur,
-            CurrencyCode::Usd,
-            CurrencyCode::Gbp,
-            CurrencyCode::Jpy,
-            CurrencyCode::Cad,
-            CurrencyCode::Aud,
-            CurrencyCode::Inr,
-        ];
-
-        for currency in supported_currencies {
+        for currency in CurrencyCode::ALL {
             if let Some(&rate) = conversion_rates.get(currency.as_str()) {
                 // Convert f64 to BigDecimal properly to preserve decimal places
                 let rate_str = rate.to_string();

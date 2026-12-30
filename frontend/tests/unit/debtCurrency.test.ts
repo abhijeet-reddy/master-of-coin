@@ -5,7 +5,7 @@ import { debtRows } from '@/features/dashboard/lib/dashboardModel';
 import { peopleTotals, personNet } from '@/features/people/lib/peopleModel';
 
 // 1 GBP buys 1.25 USD and 1.2 EUR.
-const table = { base: 'GBP', rates: { USD: 1.25, EUR: 1.2 } };
+const table = { base: 'GBP', rates: { USD: 0.8, EUR: 5 / 6 } };
 const currency: Record<string, string> = { gbp: 'GBP', usd: 'USD', eur: 'EUR' };
 const tx = (account: string, splits: [string, string][]) =>
   ({
@@ -47,7 +47,7 @@ describe('balanceOf', () => {
       'GBP',
       table
     );
-    expect(b.net).toBe(34); // 10 + 30 / 1.25
+    expect(b.net).toBe(34); // 10 + 30 * 0.8
     expect(b.natives).toEqual([
       { currency: 'USD', amount: 30 },
       { currency: 'GBP', amount: 10 },

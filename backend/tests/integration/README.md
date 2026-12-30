@@ -323,7 +323,7 @@ cargo test --test integration test_register_user -- --nocapture --test-threads=1
 | **Accounts**       | 25         | CRUD operations, user isolation, validation, account types                 |
 | **Transactions**   | 27         | Creation, updates, splits, filtering, date ranges                          |
 | **Categories**     | 18         | CRUD, hierarchies, validation, user isolation                              |
-| **People**         | 32         | CRUD, debt tracking, settlements, validation                               |
+| **People**         | 32         | CRUD, debt tracking, repayments, validation                                |
 | **Budgets**        | 30         | Creation, ranges, tracking, analytics, validation                          |
 | **Dashboard**      | 11         | Analytics, aggregations, date filtering                                    |
 | **Database**       | 19         | Connections, CRUD, relationships, custom types, transactions, async bridge |

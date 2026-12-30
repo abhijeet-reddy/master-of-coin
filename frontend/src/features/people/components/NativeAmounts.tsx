@@ -6,9 +6,9 @@ import styles from './People.module.css';
  * The debt in the currencies it was made in, under a converted figure. Renders nothing when
  * everything is already in the default currency.
  */
-export function NativeAmounts({ balance }: { balance?: DebtBalance }) {
+export function NativeAmounts({ balance }: { balance: DebtBalance }) {
   const { fmt } = usePreferences();
-  if (!balance?.foreign) return null;
+  if (!balance.foreign) return null;
   return (
     <span className={styles.natives}>
       <span>

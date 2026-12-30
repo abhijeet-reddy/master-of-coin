@@ -859,7 +859,7 @@ pub async fn update_transaction(
                         .map(|s| (s.person_id, s.clone()))
                         .collect();
                 // A transaction that was deliberately kept off the provider (created with
-                // `skip_split_sync`, or a settlement) stays off it across edits: people
+                // `skip_split_sync`, or by the old Settle up) stays off it across edits: people
                 // added later inherit the flag (#92).
                 let inherit_sync_skipped = existing_split_rows.iter().any(|s| s.sync_skipped);
                 let incoming_person_ids: HashSet<Uuid> = split_pairs

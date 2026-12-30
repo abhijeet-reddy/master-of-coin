@@ -111,7 +111,7 @@ A timestamp tells us both whether an account is archived and when. The API's exi
 
 | Where | Behaviour |
 |---|---|
-| Account pickers (transaction, transfer, import, settle, budget filters) | Hidden |
+| Account pickers (transaction, transfer, import, budget filters) | Hidden |
 | Accounts page | In a collapsed "Archived" group |
 | Their transactions | Still listed, searchable and counted in reports for their dates |
 | Net worth and totals | Still counted. A non-zero balance is real money. The UI warns when archiving an account whose balance isn't zero |
@@ -211,7 +211,7 @@ Everything goes under `/api/v1` and is scope checked like its neighbours. The ta
 | `/accounts`, `/accounts/:id` | As mocked, plus the Archived group, archive/unarchive, bank and portfolio sync with correct labels |
 | `/budgets`, `/budgets/:id` | As mocked, plus working edit and range history (list, edit, delete ranges) |
 | `/categories`, `/categories/:id` | Grid with colour, icon and the excluded-from-analysis flag |
-| `/people`, `/people/:id` | Debt overview from `GET /people` summaries, settle up, split provider link |
+| `/people`, `/people/:id` | Debt overview from `GET /people` debts per currency, split provider link |
 | `/reports` | Tabs in the URL (`?tab=`), date range picker, all data from server aggregates, FX-correct |
 | `/jobs`, `/jobs/:type/:id` | Type filter in the URL, pagination, schedule badge, sync wizard, bank sync import |
 | `/schedules`, `/schedules/:id` | Presets with correct labels, run now, delete, pause |

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AccountType, BudgetHealth, type Account, type Budget, type Person } from '@/api/types';
+import { AccountType, BudgetHealth, type Account, type Budget } from '@/api/types';
 import {
   activityRows,
   balanceSheet,
@@ -15,6 +15,7 @@ import {
   ProviderKind,
   topSpend,
 } from '@/features/dashboard/lib/dashboardModel';
+import type { PersonWithBalance } from '@/lib/debtCurrency';
 
 const acct = (id: string, type: AccountType, currency = 'EUR'): Account => ({
   id,
@@ -170,20 +171,14 @@ describe('categories', () => {
 });
 
 describe('debtRows', () => {
-  const person = (id: string, net: string): Person => ({
+  const person = (id: string, net: number): PersonWithBalance => ({
     id,
     name: id,
     transaction_count: 1,
-    created_at: '',
-    debt_summary: { owes_me: '0', i_owe: '0', net },
+    balance: { net, natives: [], missing: [], foreign: false },
   });
-  it('falls back to the server net without a converted balance', () => {
-    const rows = debtRows([
-      person('a', '10'),
-      person('b', '0.00'),
-      person('c', '-40'),
-      { ...person('d', '0'), debt_summary: undefined },
-    ]);
+  it('ranks open balances, largest first, and leaves out anyone who is even', () => {
+    const rows = debtRows([person('a', 10), person('b', 0), person('c', -40)]);
     expect(rows.map((r) => r.id)).toEqual(['c', 'a']);
     expect(rows[1].width).toBeCloseTo(0.25);
   });

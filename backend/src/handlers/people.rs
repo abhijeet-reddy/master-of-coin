@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 
-use bigdecimal::BigDecimal;
 use uuid::Uuid;
 
 use crate::{
@@ -8,9 +7,9 @@ use crate::{
     auth::context::AuthContext,
     errors::ApiError,
     models::{
-        BalanceCheck, CreatePersonRequest, DebtSummaryResponse, NewPerson, NewPersonSplitConfig,
-        PersonResponse, PersonSplitConfigInfo, PersonSplitConfigResponse,
-        SetPersonSplitConfigRequest, TransactionSplit, UpdatePerson, UpdatePersonRequest,
+        BalanceCheck, CreatePersonRequest, NewPerson, NewPersonSplitConfig, PersonResponse,
+        PersonSplitConfigInfo, PersonSplitConfigResponse, SetPersonSplitConfigRequest,
+        UpdatePerson, UpdatePersonRequest,
     },
     repositories, services,
 };
@@ -19,15 +18,7 @@ use axum::{
     extract::{Extension, Path, State},
     http::StatusCode,
 };
-use serde::Deserialize;
 use validator::Validate;
-
-/// Request DTO for settling debt
-#[derive(Debug, Deserialize)]
-pub struct SettleDebtRequest {
-    pub amount: f64,
-    pub account_id: Uuid,
-}
 
 /// List all people for the authenticated user
 /// GET /people
@@ -40,33 +31,19 @@ pub async fn list(
 
     let people = repositories::person::list_by_user(&state.db, user_id).await?;
 
-    // Batch-fetch all splits for all people (2 queries total, no N+1)
+    // One query each for the links and the debts of everyone, no N+1
     let person_ids: Vec<Uuid> = people.iter().map(|p| p.id).collect();
     let mut split_configs = split_configs_by_person(&state, person_ids.clone()).await?;
-    let all_splits = repositories::person::list_splits_for_people(&state.db, person_ids).await?;
+    let mut balances = services::debt_service::balances_by_person(&state.db, person_ids).await?;
 
-    // Group splits by person_id
-    let mut splits_by_person: HashMap<Uuid, Vec<&TransactionSplit>> = HashMap::new();
-    for split in &all_splits {
-        splits_by_person
-            .entry(split.person_id)
-            .or_default()
-            .push(split);
-    }
-
-    // Build responses with debt summaries
     let responses: Vec<PersonResponse> = people
         .into_iter()
         .map(|p| {
             let person_id = p.id;
             let mut response: PersonResponse = p.into();
-            let splits = splits_by_person
-                .get(&person_id)
-                .cloned()
-                .unwrap_or_default();
-            let (debt_summary, transaction_count) = calculate_debt_summary(&splits);
-            response.debt_summary = Some(debt_summary);
-            response.transaction_count = transaction_count;
+            let balance = balances.remove(&person_id).unwrap_or_default();
+            response.debts = Some(balance.debts);
+            response.transaction_count = balance.transaction_count;
             response.split_config = split_configs.remove(&person_id);
             response
         })
@@ -159,14 +136,11 @@ pub async fn get(
         ));
     }
 
-    // Fetch splits and calculate debt summary
-    let splits = repositories::person::list_splits_for_person(&state.db, id).await?;
-    let split_refs: Vec<&TransactionSplit> = splits.iter().collect();
-    let (debt_summary, transaction_count) = calculate_debt_summary(&split_refs);
+    let balance = services::debt_service::balance_with(&state.db, id).await?;
 
     let mut response: PersonResponse = person.into();
-    response.debt_summary = Some(debt_summary);
-    response.transaction_count = transaction_count;
+    response.debts = Some(balance.debts);
+    response.transaction_count = balance.transaction_count;
 
     Ok(Json(response))
 }
@@ -232,13 +206,13 @@ pub async fn delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Get debts for a specific person
+/// Get the debt with a specific person, per currency
 /// GET /people/:id/debts
 pub async fn get_debts(
     State(state): State<AppState>,
     Extension(auth_context): Extension<AuthContext>,
     Path(id): Path<Uuid>,
-) -> Result<Json<services::debt_service::PersonDebt>, ApiError> {
+) -> Result<Json<services::debt_service::PersonDebts>, ApiError> {
     let user_id = auth_context.user_id();
     tracing::debug!("Fetching debts for person {} and user {}", id, user_id);
 
@@ -250,16 +224,13 @@ pub async fn get_debts(
         ));
     }
 
-    let debt_amount =
-        services::debt_service::calculate_debt_for_person(&state.db, id, user_id).await?;
+    let balance = services::debt_service::balance_with(&state.db, id).await?;
 
-    let debt = services::debt_service::PersonDebt {
+    Ok(Json(services::debt_service::PersonDebts {
         person_id: id,
         person_name: person.name,
-        debt_amount,
-    };
-
-    Ok(Json(debt))
+        debts: balance.debts,
+    }))
 }
 
 /// Compare every linked person's balance with the provider they are linked on
@@ -296,28 +267,6 @@ pub async fn get_balance_check(
     )
     .await
     .map(Json)
-}
-
-/// Settle debt with a person
-/// POST /people/:id/settle
-pub async fn settle_debt(
-    State(state): State<AppState>,
-    Extension(auth_context): Extension<AuthContext>,
-    Path(id): Path<Uuid>,
-    Json(request): Json<SettleDebtRequest>,
-) -> Result<StatusCode, ApiError> {
-    let user_id = auth_context.user_id();
-    tracing::info!(
-        "Settling debt of {} with person {} for user {}",
-        request.amount,
-        id,
-        user_id
-    );
-
-    services::debt_service::settle_debt(&state.db, id, user_id, request.amount, request.account_id)
-        .await?;
-
-    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Set or update split provider configuration for a person
@@ -441,42 +390,4 @@ fn split_sync(
         .split_sync
         .as_ref()
         .ok_or_else(|| ApiError::InternalWithMessage("Split sync is not set up".to_string()))
-}
-
-/// Calculate debt summary and transaction count from a set of splits.
-///
-/// Returns `(DebtSummaryResponse, transaction_count)`.
-/// - `owes_me`: sum of positive split amounts (they owe you)
-/// - `i_owe`: sum of absolute values of negative split amounts (you owe them)
-/// - `net`: total sum of all split amounts
-/// - `transaction_count`: number of distinct transactions
-fn calculate_debt_summary(splits: &[&TransactionSplit]) -> (DebtSummaryResponse, i64) {
-    use std::collections::HashSet;
-
-    let zero = BigDecimal::from(0);
-    let mut owes_me = zero.clone();
-    let mut i_owe = zero.clone();
-    let mut net = zero.clone();
-    let mut transaction_ids = HashSet::new();
-
-    for split in splits {
-        let amount = &split.amount;
-        net += amount;
-
-        if *amount > zero {
-            owes_me += amount;
-        } else if *amount < zero {
-            i_owe += amount.abs();
-        }
-
-        transaction_ids.insert(split.transaction_id);
-    }
-
-    let summary = DebtSummaryResponse {
-        owes_me: owes_me.to_string(),
-        i_owe: i_owe.to_string(),
-        net: net.to_string(),
-    };
-
-    (summary, transaction_ids.len() as i64)
 }

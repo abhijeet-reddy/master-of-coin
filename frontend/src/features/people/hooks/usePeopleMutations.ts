@@ -1,7 +1,6 @@
 /**
  * Person writes. A link also decides how a split group compares with its provider group.
- * A new or deleted person has no transactions, a renamed one
- * shows up in split names, and settling adds a transaction.
+ * A new or deleted person has no transactions; a renamed one shows up in split names.
  */
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { keys } from '@/api/keys';
@@ -10,13 +9,11 @@ import {
   deletePerson,
   deletePersonSplitConfig,
   setPersonSplitConfig,
-  settleDebt,
   updatePerson,
 } from '@/api/people';
 import type { Person } from '@/api/types';
 import { toast } from '@/ui';
 import { buildPersonCreate, buildPersonUpdate, type PersonFormValues } from '../forms/personForm';
-import { buildSettleRequest, type SettleFormValues } from '../forms/settleForm';
 
 function refresh(qc: QueryClient, also: readonly (readonly unknown[])[] = []) {
   for (const k of [keys.people.all, ...also]) void qc.invalidateQueries({ queryKey: k });
@@ -44,17 +41,6 @@ export function useDeletePerson() {
       qc.removeQueries({ queryKey: keys.people.detail(p.id) });
       refresh(qc);
       toast.success('Person deleted', { description: p.name });
-    },
-  });
-}
-
-export function useSettle(person: Person) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (v: SettleFormValues) => settleDebt(person.id, buildSettleRequest(v)),
-    onSuccess: () => {
-      refresh(qc, [keys.transactions.all, keys.accounts.all, keys.analytics.all, keys.budgets.all]);
-      toast.success('Debt settled', { description: person.name });
     },
   });
 }

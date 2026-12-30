@@ -95,3 +95,22 @@ async fn test_unknown_api_path_returns_json_404() {
             serde_json::from_str(&body).unwrap_or_else(|_| panic!("GET {path} body is not JSON"));
     }
 }
+
+/// A write to an API path that does not exist is a 404 like a read of it (#347). A page of
+/// the web app does exist, so writing to one is still 405.
+#[tokio::test]
+async fn test_unknown_api_path_returns_404_for_writes_too() {
+    let static_dir = StaticDir::new();
+    let server = create_test_server_with_static_dir(&static_dir.0).await;
+
+    for response in [
+        server.post("/api/v1/nope").await,
+        server.put("/api/v1/nope").await,
+        server.delete("/api/v1/nope").await,
+    ] {
+        assert_eq!(response.status_code().as_u16(), 404);
+        assert!(response.text().contains("API route not found"));
+    }
+    let response = server.post("/transactions").await;
+    assert_eq!(response.status_code().as_u16(), 405);
+}

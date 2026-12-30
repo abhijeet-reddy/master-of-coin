@@ -1,14 +1,8 @@
 import { apiClient, toApiError } from './client';
-import type {
-  BalanceCheck,
-  Person,
-  PersonDebt,
-  PersonSplitConfig,
-  SetPersonSplitConfigRequest,
-} from './types';
+import type { BalanceCheck, Person, PersonSplitConfig, SetPersonSplitConfigRequest } from './types';
 
 /**
- * Get all people with debt summaries
+ * Get all people with their debts
  */
 export async function getPeople(): Promise<Person[]> {
   const response = await apiClient.get<Person[]>('/people');
@@ -20,12 +14,6 @@ export async function getPeople(): Promise<Person[]> {
  */
 export async function getPerson(id: string): Promise<Person> {
   const response = await apiClient.get<Person>(`/people/${id}`);
-  return response.data;
-}
-
-/** The net debt with a person (positive: they owe me). */
-export async function getPersonDebts(id: string): Promise<PersonDebt> {
-  const response = await apiClient.get<PersonDebt>(`/people/${id}/debts`);
   return response.data;
 }
 
@@ -83,18 +71,6 @@ export async function updatePerson(id: string, data: UpdatePersonData): Promise<
  */
 export async function deletePerson(id: string): Promise<void> {
   await apiClient.delete(`/people/${id}`);
-}
-
-/**
- * Settle debt with a person: records a payment of `amount` on the account, in
- * whichever direction the debt runs. The server answers 204 and does not cap
- * the amount, so callers keep it within the current net.
- */
-export async function settleDebt(
-  personId: string,
-  data: { amount: number; account_id: string }
-): Promise<void> {
-  await apiClient.post(`/people/${personId}/settle`, data);
 }
 
 // --- Split provider configuration ---

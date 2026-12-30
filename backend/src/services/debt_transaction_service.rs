@@ -191,6 +191,7 @@ pub async fn create_debt_transaction(
     response.debt_metadata = Some(DebtMetadataResponse {
         payer_person_id: request.payer_person_id,
         payer_person_name: payer.name,
+        currency,
         total_cost: format!("{:.2}", total_cost),
         expense_participants: participants_response,
     });

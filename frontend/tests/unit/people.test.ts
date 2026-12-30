@@ -11,11 +11,6 @@ import {
   personSchema,
 } from '@/features/people/forms/personForm';
 import {
-  buildSettleRequest,
-  settleDefaults,
-  settleSchema,
-} from '@/features/people/forms/settleForm';
-import {
   DebtDirection,
   dayBefore,
   debtHistory,
@@ -23,8 +18,6 @@ import {
   filterPeople,
   initials,
   peopleTotals,
-  settleAccounts,
-  settleCap,
   sortPeople,
   splitAmountFor,
 } from '@/features/people/lib/peopleModel';
@@ -35,11 +28,11 @@ import {
   suggestFriend,
 } from '@/features/people/lib/splitLink';
 
-const person = (name: string, net: string, over: Partial<Person> = {}): Person => ({
+const person = (name: string, net: number, over: Partial<Person> = {}) => ({
   id: name.toLowerCase(),
   name,
   transaction_count: 1,
-  debt_summary: { owes_me: '0', i_owe: '0', net },
+  balance: { net },
   ...over,
 });
 
@@ -68,50 +61,27 @@ describe('debt state', () => {
   });
 
   it('totals each side and counts open balances', () => {
-    const t = peopleTotals([
-      person('A', '10'),
-      person('B', '-4'),
-      person('C', '0'),
-      person('D', '2.5'),
-    ]);
+    const t = peopleTotals([person('A', 10), person('B', -4), person('C', 0), person('D', 2.5)]);
     expect(t).toEqual({ owedToMe: 12.5, iOwe: 4, net: 8.5, open: 3 });
   });
 
   it('sorts by the largest balance either way, then by name', () => {
-    const list = [person('Bo', '5'), person('Al', '-9'), person('Cy', '0'), person('Di', '5')];
+    const list = [person('Bo', 5), person('Al', -9), person('Cy', 0), person('Di', 5)];
     expect(sortPeople(list, 'balance').map((p) => p.name)).toEqual(['Al', 'Bo', 'Di', 'Cy']);
     expect(sortPeople(list, 'name').map((p) => p.name)).toEqual(['Al', 'Bo', 'Cy', 'Di']);
   });
 
   it('filters by direction and searches name or email', () => {
-    const list = [
-      person('Alex', '5', { email: 'alex@x.io' }),
-      person('Sam', '-1'),
-      person('Kim', '0'),
-    ];
+    const list = [person('Alex', 5, { email: 'alex@x.io' }), person('Sam', -1), person('Kim', 0)];
     expect(filterPeople(list, 'owes-me', '').map((p) => p.name)).toEqual(['Alex']);
     expect(filterPeople(list, 'settled', '').map((p) => p.name)).toEqual(['Kim']);
     expect(filterPeople(list, 'all', 'X.IO').map((p) => p.name)).toEqual(['Alex']);
-  });
-
-  it('caps a settlement at the size of the debt', () => {
-    expect(settleCap(-12.345)).toBe(12.35);
   });
 
   it('makes initials', () => {
     expect(initials('ada lovelace')).toBe('AL');
     expect(initials('Cher')).toBe('C');
     expect(initials('  ')).toBe('?');
-  });
-
-  it('keeps archived and inactive accounts out of the settle picker', () => {
-    const accounts = [
-      { id: '1', name: 'Zed', is_active: true, archived_at: null },
-      { id: '2', name: 'Old', is_active: true, archived_at: '2026-01-01' },
-      { id: '3', name: 'Off', is_active: false },
-      { id: '4', name: 'Amex', is_active: true },
-    ];
-    expect(settleAccounts(accounts).map((a) => a.id)).toEqual(['4', '1']);
   });
 });
 
@@ -195,30 +165,6 @@ describe('person form', () => {
       buildPersonUpdate({ name: 'Al', email: 'a@b.co', phone: '1', notes: '' }, before)
     ).toEqual({
       name: 'Al',
-    });
-  });
-});
-
-describe('settle form', () => {
-  const s = settleSchema(40);
-  const ok = (amount: string) => s.safeParse({ amount, account_id: 'a' }).success;
-
-  it('accepts up to the debt, with at most 2 decimals', () => {
-    expect(ok('40')).toBe(true);
-    expect(ok('39.99')).toBe(true);
-    expect(ok('40.01')).toBe(false);
-    expect(ok('0')).toBe(false);
-    expect(ok('1.234')).toBe(false);
-    expect(ok('')).toBe(false);
-    expect(s.safeParse({ amount: '5', account_id: '' }).success).toBe(false);
-  });
-
-  it('defaults to the full debt and sends a number', () => {
-    expect(settleDefaults(12.5, 'acc')).toEqual({ amount: '12.50', account_id: 'acc' });
-    expect(settleDefaults(0).amount).toBe('');
-    expect(buildSettleRequest({ amount: ' 12.50 ', account_id: 'acc' })).toEqual({
-      amount: 12.5,
-      account_id: 'acc',
     });
   });
 });

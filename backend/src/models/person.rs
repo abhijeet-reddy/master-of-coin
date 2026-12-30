@@ -3,8 +3,10 @@ use diesel::{Identifiable, Insertable, Queryable, Selectable};
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
+use crate::repositories::person::PersonCurrencyTotal;
 use crate::schema::people;
-use crate::types::SplitProviderType;
+use crate::types::{CurrencyCode, SplitProviderType};
+use crate::utils::decimal::money_string;
 
 /// Deserialize a double-Option field: absent → None, null → Some(None), value → Some(Some(v)).
 /// Use with `#[serde(default, deserialize_with = "deserialize_optional_field")]`.
@@ -119,12 +121,34 @@ impl UpdatePersonRequest {
 
 // Response DTOs
 
-/// Debt summary for a person (owes_me, i_owe, net)
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DebtSummaryResponse {
+/// The debt with a person in one currency. Amounts are never added across currencies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CurrencyDebt {
+    pub currency: CurrencyCode,
+    /// What they owe the user.
     pub owes_me: String,
+    /// What the user owes them, as a positive number.
     pub i_owe: String,
+    /// `owes_me - i_owe`: positive means they owe the user.
     pub net: String,
+}
+
+impl From<&PersonCurrencyTotal> for CurrencyDebt {
+    fn from(total: &PersonCurrencyTotal) -> Self {
+        Self {
+            currency: total.currency,
+            owes_me: money_string(&total.owes_me),
+            i_owe: money_string(&total.i_owe),
+            net: money_string(&(&total.owes_me - &total.i_owe)),
+        }
+    }
+}
+
+/// Everything a person's live splits come to.
+#[derive(Debug, Default)]
+pub struct PersonBalance {
+    pub debts: Vec<CurrencyDebt>,
+    pub transaction_count: i64,
 }
 
 /// Split config info included in PersonResponse
@@ -143,9 +167,10 @@ pub struct PersonResponse {
     pub email: Option<String>,
     pub phone: Option<String>,
     pub notes: Option<String>,
-    /// Debt summary (owes_me, i_owe, net)
+    /// The debt in each currency they share transactions in; empty when there are none.
+    /// `GET /people` and `GET /people/:id` fill it in.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub debt_summary: Option<DebtSummaryResponse>,
+    pub debts: Option<Vec<CurrencyDebt>>,
     /// Number of transactions involving this person
     pub transaction_count: i64,
     /// The person's split provider mapping. Only `GET /people` fills it in; absent there
@@ -163,7 +188,7 @@ impl From<Person> for PersonResponse {
             email: person.email,
             phone: person.phone,
             notes: person.notes,
-            debt_summary: None,   // Populated by handler
+            debts: None,          // Populated by handler
             transaction_count: 0, // Populated by handler
             split_config: None,   // Populated separately when needed
         }

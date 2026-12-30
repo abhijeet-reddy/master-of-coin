@@ -4907,41 +4907,30 @@ async fn test_changing_the_person_across_providers_deletes_the_old_expense() {
 // #92: an edit never pushes a row whose create deliberately did not
 // ============================================================================
 
-/// The #92 incident: a settlement (POST /people/:id/settle) is not pushed, and a
-/// category-only edit of it then created a phantom expense on the provider.
+/// The #92 incident: a row the old Settle up recorded was never pushed, and a
+/// category-only edit of it then created a phantom expense on the provider. Settle up is
+/// gone (#347); its rows are still there.
 #[tokio::test]
 async fn test_editing_a_settlement_does_not_push_it() {
-    use master_of_coin_backend::services::debt_service;
     let fx = setup_group_fixture(GroupFixtureOptions::default());
     let person = fx.person_ids[0];
-    // Give the person a debt to settle; written straight to the DB, never pushed.
-    fx.add_transaction_with_group("Owed", "-60.00", "2026-12-01T12:00:00Z", None, &[person]);
-
-    debt_service::settle_debt(&fx.pool, person, fx.user_id, 10.0, fx.account_id)
-        .await
-        .expect("settle");
     let settlement: Uuid = {
         let mut conn = fx.pool.get().unwrap();
-        transactions::table
-            .filter(transactions::user_id.eq(fx.user_id))
-            .filter(transactions::title.like("Debt settlement with%"))
-            .select(transactions::id)
-            .first(&mut conn)
-            .unwrap()
+        let row = TransactionFactory::new(fx.user_id, fx.account_id)
+            .title("Debt settlement with a friend")
+            .amount("10.00")
+            .build(&mut conn);
+        diesel::insert_into(transaction_splits::table)
+            .values(&NewTransactionSplit {
+                transaction_id: row.id,
+                person_id: person,
+                amount: BigDecimal::from(-10),
+                sync_skipped: true,
+            })
+            .execute(&mut conn)
+            .unwrap();
+        row.id
     };
-    let flags: Vec<bool> = {
-        let mut conn = fx.pool.get().unwrap();
-        transaction_splits::table
-            .filter(transaction_splits::transaction_id.eq(settlement))
-            .select(transaction_splits::sync_skipped)
-            .load(&mut conn)
-            .unwrap()
-    };
-    assert_eq!(
-        flags,
-        vec![true],
-        "A settlement split is stored as sync-skipped"
-    );
 
     // Category-only edit, then what the PUT handler runs after it.
     let request: master_of_coin_backend::models::UpdateTransactionRequest =

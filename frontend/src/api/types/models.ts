@@ -69,7 +69,8 @@ export interface Person {
   email?: string | null;
   phone?: string | null;
   notes?: string | null;
-  debt_summary?: DebtSummary;
+  /** The debt in each currency shared with them; empty when there is none. */
+  debts?: CurrencyDebt[];
   transaction_count: number;
   /**
    * The person's split provider mapping. Only the list (GET /people) sends it; there,
@@ -85,17 +86,12 @@ export interface PersonSplitConfigInfo {
   external_user_id: string;
 }
 
-export interface DebtSummary {
+/** The debt with a person in one currency. Positive `net`: they owe me. */
+export interface CurrencyDebt {
+  currency: string;
   owes_me: string;
   i_owe: string;
   net: string;
-}
-
-/** GET /people/:id/debts: the net debt only (positive: they owe me). */
-export interface PersonDebt {
-  person_id: string;
-  person_name: string;
-  debt_amount: string;
 }
 
 // Transaction split types
@@ -127,6 +123,8 @@ export interface ExpenseParticipant {
 export interface DebtMetadata {
   payer_person_id: string;
   payer_person_name: string;
+  /** The transaction's currency. Its account is hidden, so it cannot be looked up there. */
+  currency: string;
   total_cost: string;
   expense_participants?: ExpenseParticipant[] | null;
 }

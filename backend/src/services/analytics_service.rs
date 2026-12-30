@@ -2,7 +2,6 @@ use bigdecimal::BigDecimal;
 use chrono::{DateTime, Datelike, Days, Months, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use std::collections::{BTreeMap, HashMap};
-use std::str::FromStr;
 use uuid::Uuid;
 
 use crate::{
@@ -576,7 +575,7 @@ pub async fn get_dashboard_summary(
             currency,
             exchange_provider
         ),
-        get_debt_overview(pool, user_id)
+        get_debt_overview(pool, user_id, currency, exchange_provider)
     );
 
     let category_breakdown = category_breakdown?;
@@ -611,24 +610,35 @@ async fn get_recent_transactions(
         .collect())
 }
 
-/// Helper: Get aggregate debt overview (total owed to me and total I owe)
-async fn get_debt_overview(pool: &DbPool, user_id: Uuid) -> Result<DebtOverview, ApiError> {
-    let debts = super::debt_service::get_all_debts_for_user(pool, user_id).await?;
+/// Helper: total owed to me and total I owe, in `currency`.
+///
+/// Each currency is converted before anything is added, then netted per person, so a
+/// person counts on one side only (#347).
+async fn get_debt_overview(
+    pool: &DbPool,
+    user_id: Uuid,
+    currency: CurrencyCode,
+    exchange_provider: &dyn ExchangeRateProvider,
+) -> Result<DebtOverview, ApiError> {
+    let people = repositories::person::list_by_user(pool, user_id).await?;
+    let person_ids = people.iter().map(|person| person.id).collect();
+    let totals = repositories::person::split_totals_by_currency(pool, person_ids).await?;
 
-    let mut total_owed_to_me = BigDecimal::from(0);
-    let mut total_i_owe = BigDecimal::from(0);
-
-    for debt in &debts {
-        let amount = BigDecimal::from_str(&debt.debt_amount).map_err(|e| {
-            tracing::error!("Unparseable debt amount {:?}: {}", debt.debt_amount, e);
-            ApiError::Internal
-        })?;
-        if amount > BigDecimal::from(0) {
-            total_owed_to_me += amount;
-        } else if amount < BigDecimal::from(0) {
-            total_i_owe += amount.abs();
+    let zero = BigDecimal::from(0);
+    let mut fx = Fx::new(exchange_provider, currency);
+    let mut nets: HashMap<Uuid, BigDecimal> = HashMap::new();
+    for total in &totals {
+        let net = &total.owes_me - &total.i_owe;
+        // Even in this currency: no rate needed, so a missing one cannot fail the request.
+        if net == zero {
+            continue;
         }
+        *nets.entry(total.person_id).or_default() += fx.convert(&net, total.currency).await?;
     }
+
+    let (owed, owing): (Vec<_>, Vec<_>) = nets.into_values().partition(|net| *net > zero);
+    let total_owed_to_me: BigDecimal = owed.iter().sum();
+    let total_i_owe: BigDecimal = owing.iter().map(BigDecimal::abs).sum();
 
     Ok(DebtOverview {
         total_owed_to_me: total_owed_to_me.to_string(),

@@ -118,9 +118,8 @@ CREATE INDEX idx_api_keys_key_hash ON api_keys(key_hash);
 | `people` | Debts, split groups, Splitwise and SplitPro connections |
 
 Some routes need more than one permission: `GET /dashboard` needs read on transactions,
-accounts, budgets and people, and `POST /people/:id/settle` needs write on people and
-transactions. Portfolio jobs and schedules also need accounts read to see, and portfolio
-and bank sync schedules need accounts write to create, change or run.
+accounts, budgets and people. Portfolio jobs and schedules also need accounts read to see,
+and portfolio and bank sync schedules need accounts write to create, change or run.
 
 No API key, whatever its scopes, can manage API keys, edit the profile, change the
 password or save preferences. Those need a signed-in session.

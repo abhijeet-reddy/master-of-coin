@@ -5,7 +5,6 @@ import type { Person } from '@/api/types';
 export enum PersonDialog {
   Form = 'form',
   Delete = 'delete',
-  Settle = 'settle',
   Link = 'link',
 }
 
@@ -21,7 +20,6 @@ export interface PeopleDialogsApi {
   openCreate: () => void;
   openEdit: (person: Person) => void;
   confirmDelete: (person: Person, onDeleted?: () => void) => void;
-  openSettle: (person: Person) => void;
   openLink: (person: Person) => void;
 }
 

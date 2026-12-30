@@ -3197,8 +3197,8 @@ impl SplitSyncService {
             }));
         }
 
-        // A transaction whose create deliberately did not push (a settlement, or a
-        // create with `skip_split_sync`) is never pushed by an edit either: the edit
+        // A transaction whose create deliberately did not push (one with
+        // `skip_split_sync`, or an old Settle up row) is never pushed by an edit either: the edit
         // would create an expense nobody asked for (#92). Once it IS linked (the owner
         // synced it by hand), edits keep that expense up to date as usual.
         if splits_with_configs

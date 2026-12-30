@@ -537,7 +537,6 @@ This checklist covers the React + TypeScript frontend implementation using Vite,
   - [x] Email/phone display
   - [x] Debt amount (owes me / I owe)
   - [x] Recent transactions list
-  - [x] Settle up button
   - [x] Edit/delete buttons
 - [x] `PersonFormModal.tsx`
   - [x] Name input
@@ -551,13 +550,6 @@ This checklist covers the React + TypeScript frontend implementation using Vite,
   - [x] Total I owe
   - [x] Net amount
   - [x] Visual indicator
-- [x] `SettleDebtModal.tsx`
-  - [x] Person name display
-  - [x] Amount owed
-  - [x] Settlement amount input
-  - [x] Settlement date
-  - [x] Notes
-  - [x] Confirm button
 - [x] Test all people components
 
 ---

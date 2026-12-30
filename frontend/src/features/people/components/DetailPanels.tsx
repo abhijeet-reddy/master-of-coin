@@ -1,12 +1,13 @@
 import { Link2, Unlink } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import type { Person } from '@/api/types';
+import type { Person, Transaction } from '@/api/types';
 import { AreaChart } from '@/charts';
 import { DateStyle } from '@/lib/format';
 import { convert } from '@/lib/fx';
 import type { PanelQuery } from '@/lib/panelQuery';
 import { usePreferences } from '@/lib/preferences';
+import { useAccountCurrencies } from '@/lib/useAccountCurrencies';
 import {
   Button,
   ConfirmDialog,
@@ -23,7 +24,7 @@ import {
 import { usePeopleDialogs } from '../hooks/peopleDialogs';
 import { useUnlinkSplit } from '../hooks/usePeopleMutations';
 import { usePersonHistory, useSplitConfig, useSplitProviders } from '../hooks/usePeopleQueries';
-import type { DebtContext } from '@/lib/useDebtContext';
+import type { DebtRates } from '@/lib/useDebtBalances';
 import type { PersonWithBalance } from '@/lib/debtCurrency';
 import {
   DEBT_LABEL,
@@ -45,7 +46,7 @@ export function BalancePanel({ person: p }: { person: PersonWithBalance }) {
   const { prefs } = usePreferences();
   const cur = prefs.default_currency;
   const d = personNet(p);
-  const s = p.debt_summary;
+  const own = p.debts?.find((debt) => debt.currency === cur);
   return (
     <Panel title="Balance">
       <div className={styles.identity}>
@@ -73,7 +74,7 @@ export function BalancePanel({ person: p }: { person: PersonWithBalance }) {
         <NativeAmounts balance={p.balance} />
       </div>
       <dl className={`${styles.facts} moc-stagger`}>
-        {p.balance?.foreign ? (
+        {p.balance.foreign ? (
           <div>
             <dt>By currency</dt>
             <dd>
@@ -89,13 +90,13 @@ export function BalancePanel({ person: p }: { person: PersonWithBalance }) {
             <div>
               <dt>They owe you</dt>
               <dd>
-                <Money amount={s?.owes_me ?? 0} currency={cur} />
+                <Money amount={own?.owes_me ?? 0} currency={cur} />
               </dd>
             </div>
             <div>
               <dt>You owe them</dt>
               <dd>
-                <Money amount={s?.i_owe ?? 0} currency={cur} />
+                <Money amount={own?.i_owe ?? 0} currency={cur} />
               </dd>
             </div>
           </>
@@ -209,28 +210,29 @@ export function SplitLinkPanel({ person }: { person: Person }) {
 /** The running balance, rebuilt from the shared transactions, and the latest changes. */
 export function DebtHistoryPanel({
   person,
-  ctx,
+  rates: { base, rates },
 }: {
   person: PersonWithBalance;
-  ctx?: DebtContext;
+  rates: DebtRates;
 }) {
   const { prefs, fmt } = usePreferences();
   const cur = prefs.default_currency;
   const { query: q, truncated } = usePersonHistory(person.id);
+  const { currencyOf, pending } = useAccountCurrencies();
   const net = personNet(person).net;
   const model = useMemo(() => {
-    if (!q.data) return undefined;
-    // Each change is converted from its account's currency so the line ends at the converted net.
-    const toBase = (tx: { account_id: string }, change: number) => {
-      const from = ctx?.currencyOf(tx.account_id);
-      if (!ctx || !from || from === ctx.base) return change;
-      return convert(change, from, ctx.base, ctx.rates) ?? 0;
+    if (!q.data || pending) return undefined;
+    // Each change is converted from its own currency so the line ends at the converted net.
+    const toBase = (tx: Transaction, change: number) => {
+      const from = tx.debt_metadata?.currency ?? currencyOf(tx.account_id);
+      if (!from || from === base) return change;
+      return convert(change, from, base, rates) ?? 0;
     };
     return debtHistory(q.data.data, person.id, net, toBase);
-  }, [q.data, person.id, net, ctx]);
+  }, [q.data, pending, person.id, net, currencyOf, base, rates]);
   const query: PanelQuery<DebtHistory> = {
     data: model,
-    isPending: q.isPending,
+    isPending: q.isPending || (!q.isError && pending),
     error: q.error,
     refetch: () => void q.refetch(),
   };

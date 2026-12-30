@@ -40,11 +40,13 @@ import {
 } from '../forms/accountForm';
 import { rememberBankConnect } from '../lib/bankConnect';
 
+/** People too: a debt is in the currency of the account it was made on, which can be edited. */
 const ACCOUNT_ROOTS = [
   keys.accounts.all,
   keys.analytics.all,
   keys.budgets.all,
   keys.transactions.all,
+  keys.people.all,
 ];
 
 function refreshAccounts(qc: QueryClient, extra: readonly (readonly unknown[])[] = []) {

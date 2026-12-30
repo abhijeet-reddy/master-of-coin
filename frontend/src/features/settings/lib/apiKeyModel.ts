@@ -80,7 +80,6 @@ export const emptyScopes = (): ApiKeyScopes => ({
 /** Rules that span more than one permission. */
 export const SCOPE_NOTES: readonly string[] = [
   'The dashboard needs read for Transactions, Accounts, Budgets and People.',
-  'Settling a debt needs write for People and Transactions.',
   'Seeing why a balance differs from Splitwise or SplitPro needs read for People and Transactions.',
   'Scheduling a bank or portfolio sync needs write for Transactions and Accounts.',
   'No key can manage API keys, or change your profile, password or preferences.',

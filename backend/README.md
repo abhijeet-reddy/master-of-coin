@@ -19,7 +19,7 @@ Rust backend API for Master of Coin personal finance application.
 - ✅ Budget tracking (with date ranges and filters)
 - ✅ Category management (hierarchical categories)
 - ✅ People management (for shared expenses)
-- ✅ Debt tracking and settlement
+- ✅ Debt tracking, per currency
 - ✅ Analytics dashboard (net worth, spending trends, category breakdown)
 
 ## Getting Started
@@ -93,8 +93,7 @@ Server will start on `http://127.0.0.1:8080`
 - `GET /api/v1/people/:id` - Get person
 - `PUT /api/v1/people/:id` - Update person
 - `DELETE /api/v1/people/:id` - Delete person
-- `GET /api/v1/people/:id/debts` - Get debts for person
-- `POST /api/v1/people/:id/settle` - Settle debt
+- `GET /api/v1/people/:id/debts` - Get debts for person, per currency
 
 ### Categories
 

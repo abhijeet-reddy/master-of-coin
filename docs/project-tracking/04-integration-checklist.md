@@ -136,10 +136,6 @@ This checklist covers the integration of frontend and backend systems, including
   - [ ] PUT /api/people/:id
 - [ ] Implement `deletePerson(id)`
   - [ ] DELETE /api/people/:id
-- [ ] Implement `getPersonDebts(id)`
-  - [ ] GET /api/people/:id/debts
-- [ ] Implement `settleDebt(id, data)`
-  - [ ] POST /api/people/:id/settle
 - [ ] Test all people service functions
 
 #### Category Service (`categoryService.ts`)
@@ -331,13 +327,9 @@ This checklist covers the integration of frontend and backend systems, including
   - [ ] Create transaction with split
   - [ ] Verify debt calculated correctly
   - [ ] Verify debt shown in person card
-- [ ] Test settling debt
-  - [ ] Open settle debt modal
-  - [ ] Enter settlement details
-  - [ ] Submit form
-  - [ ] Verify API call made
+- [ ] Test recording a repayment
+  - [ ] Add a transaction with a split
   - [ ] Verify debt updated
-  - [ ] Verify settlement transaction created
 - [ ] Test updating person
   - [ ] Modify person details
   - [ ] Submit form
@@ -531,9 +523,8 @@ This checklist covers the integration of frontend and backend systems, including
 - [ ] Create transaction with split
 - [ ] Verify person debt updated
 - [ ] Verify people page shows debt
-- [ ] Settle debt
+- [ ] Record the repayment with a split
 - [ ] Verify debt cleared
-- [ ] Verify settlement transaction created
 
 ### Account → Dashboard Flow
 - [ ] Create account

@@ -48,7 +48,7 @@ async fn state(fx: &GroupFixture, id: Uuid) -> State {
     let balance = repositories::account::calculate_balance(&fx.pool, transaction.account_id)
         .await
         .unwrap();
-    let debt = debt_service::calculate_debt_for_person(&fx.pool, fx.person_ids[0], fx.user_id)
+    let debt = debt_service::balance_with(&fx.pool, fx.person_ids[0])
         .await
         .unwrap();
     let record = record_for(fx, id, fx.person_ids[0], fx.provider_id).expect("a sync record");
@@ -56,7 +56,7 @@ async fn state(fx: &GroupFixture, id: Uuid) -> State {
         amount: transaction.amount,
         split: stored_splits(&fx.pool, id).remove(0).1,
         balance,
-        debt: dec(&debt),
+        debt: debt.debts.iter().map(|d| dec(&d.net)).sum(),
         details,
         record: (
             record.external_expense_id,

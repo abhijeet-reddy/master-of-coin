@@ -34,9 +34,10 @@ export function debtState(net: number | string | null | undefined): DebtState {
   };
 }
 
-/** Prefers the balance converted into the default currency; the server's raw sum otherwise. */
-export const personNet = (p: Pick<Person, 'debt_summary'> & { balance?: { net: number } }) =>
-  debtState(p.balance?.net ?? p.debt_summary?.net);
+/** Someone with a balance in the default currency. */
+export type WithDebt = { balance: { net: number } };
+
+export const personNet = (p: WithDebt) => debtState(p.balance.net);
 
 export const DEBT_LABEL: Record<DebtDirection, string> = {
   [DebtDirection.OwesMe]: 'Owes you',
@@ -51,9 +52,6 @@ export interface PeopleTotals {
   /** People with a balance either way. */
   open: number;
 }
-
-/** Something with a debt: the server summary, and a converted balance when there is one. */
-export type WithDebt = Pick<Person, 'debt_summary'> & { balance?: { net: number } };
 
 /** Totals over the per-person nets (a person is on one side only). */
 export function peopleTotals(people: readonly WithDebt[]): PeopleTotals {
@@ -85,7 +83,7 @@ export function sortPeople<T extends WithDebt & Pick<Person, 'name'>>(
 export const PEOPLE_SHOWS = ['all', 'owes-me', 'i-owe', 'settled'] as const;
 export type PeopleShow = (typeof PEOPLE_SHOWS)[number];
 
-export function filterPeople<T extends Pick<Person, 'name' | 'email' | 'debt_summary'>>(
+export function filterPeople<T extends WithDebt & Pick<Person, 'name' | 'email'>>(
   list: readonly T[],
   show: PeopleShow,
   q: string
@@ -169,9 +167,6 @@ export function dayBefore(day: string): string {
   return t.toISOString().slice(0, 10);
 }
 
-/** Settling can clear the debt but not overshoot it. */
-export const settleCap = (net: number) => round2(Math.abs(net));
-
 /** Up to two initials for the avatar. */
 export function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -179,13 +174,4 @@ export function initials(name: string): string {
   const first = [...parts[0]][0] ?? '';
   const last = parts.length > 1 ? ([...parts[parts.length - 1]][0] ?? '') : '';
   return (first + last).toLocaleUpperCase();
-}
-
-/** Accounts for settling: archived ones never appear (GET /accounts omits them; this is a second guard). */
-export function settleAccounts<
-  T extends { is_active: boolean; archived_at?: string | null; name: string },
->(list: readonly T[]): T[] {
-  return list
-    .filter((a) => a.is_active && !a.archived_at)
-    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
 }

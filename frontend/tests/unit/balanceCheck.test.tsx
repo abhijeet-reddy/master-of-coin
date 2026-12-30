@@ -41,7 +41,7 @@ const person = {
   id: 'p1',
   name: 'Arya',
   transaction_count: 2,
-  debt_summary: { owes_me: '30.00', i_owe: '0', net: '30.00' },
+  debts: [{ currency: 'EUR', owes_me: '30.00', i_owe: '0.00', net: '30.00' }],
   split_config: link,
 } as unknown as Person;
 

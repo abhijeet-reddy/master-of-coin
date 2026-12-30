@@ -95,6 +95,9 @@ pub struct ExpenseParticipantInput {
 pub struct DebtMetadataResponse {
     pub payer_person_id: Uuid,
     pub payer_person_name: String,
+    /// What the transaction's amounts are in. Its account is a hidden one that
+    /// `GET /accounts` leaves out, so a client cannot look the currency up there.
+    pub currency: crate::types::CurrencyCode,
     /// The full expense amount. "0" for legacy rows without this data.
     pub total_cost: String,
     /// All participants with their shares. Null if not available.

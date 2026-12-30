@@ -1,5 +1,5 @@
 import { apiClient } from './client';
-import type { Account } from './types';
+import type { Account, AccountsSummary } from './types';
 
 /**
  * Get all accounts for the current user
@@ -14,6 +14,12 @@ export async function getAccountsWithArchived(): Promise<Account[]> {
   const response = await apiClient.get<Account[]>('/accounts', {
     params: { include_archived: true },
   });
+  return response.data;
+}
+
+/** Every account converted into the user's default currency, with the totals. */
+export async function getAccountsSummary(): Promise<AccountsSummary> {
+  const response = await apiClient.get<AccountsSummary>('/accounts/summary');
   return response.data;
 }
 

@@ -14,10 +14,10 @@ import {
 import {
   useAccount,
   useBankProviders,
+  useConvertedAccount,
   useInvestmentProviders,
-  useRateTable,
 } from '../hooks/useAccountQueries';
-import { convertBalance, providerState } from '../lib/accountsModel';
+import { convertedOf, providerState } from '../lib/accountsModel';
 import styles from '../components/Accounts.module.css';
 import { cx } from '@/ui/cx';
 
@@ -36,7 +36,7 @@ function AccountDetailView() {
   const banks = useBankProviders();
   const investments = useInvestmentProviders();
   const a = account.data;
-  const fx = useRateTable(a ? [a] : undefined);
+  const { base, converted } = useConvertedAccount(a);
   useSetPageMeta(a?.name, [{ label: 'Accounts', to: '/accounts' }]);
 
   if (account.error)
@@ -53,11 +53,7 @@ function AccountDetailView() {
     <div className={styles.page}>
       <PanelGrid>
         <GridCell span={4} spanMd={12}>
-          <SummaryPanel
-            account={a}
-            converted={convertBalance(a, fx.base, fx.table)}
-            base={fx.base}
-          />
+          <SummaryPanel account={a} converted={convertedOf(converted)} base={base} />
         </GridCell>
         <GridCell span={8} spanMd={12}>
           <HistoryPanel account={a} />

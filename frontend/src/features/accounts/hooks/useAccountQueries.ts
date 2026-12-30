@@ -1,14 +1,12 @@
 /** Every query the accounts pages read. Keys come from api/keys so invalidation reaches the dashboard too. */
 import { useQuery } from '@tanstack/react-query';
-import { getAccount, getAccountsWithArchived } from '@/api/accounts';
+import { getAccount, getAccountsSummary, getAccountsWithArchived } from '@/api/accounts';
 import { getBalance, listBankProviders, listExternalAccounts } from '@/api/bankProviders';
-import { fetchExchangeRates } from '@/api/exchangeRates';
 import { getPortfolioSyncJob, listProviders } from '@/api/investmentProviders';
 import { listJobs } from '@/api/jobs';
 import { keys } from '@/api/keys';
 import { getTransactions } from '@/api/transactions';
-import { JobStatus, JobType, type Account, type CurrencyCode } from '@/api/types';
-import type { RateTable } from '@/lib/fx';
+import { JobStatus, JobType, type Account } from '@/api/types';
 import { usePreferences } from '@/lib/preferences';
 
 const MINUTE = 60_000;
@@ -29,21 +27,22 @@ export const useBankProviders = () =>
 export const useInvestmentProviders = () =>
   useQuery({ queryKey: keys.investmentProviders, queryFn: listProviders });
 
-/** Rates into the user's currency; only fetched when some account is in another currency. */
-export function useRateTable(accounts: readonly Account[] | undefined) {
+/** Every account and the totals, converted by the server into the user's default currency. */
+export function useAccountsSummary(enabled = true) {
+  const { prefs } = usePreferences();
+  return useQuery({
+    queryKey: keys.accounts.summary(prefs.default_currency),
+    queryFn: getAccountsSummary,
+    enabled,
+  });
+}
+
+/** The server's conversion of one account, for an account that is not in the default currency. */
+export function useConvertedAccount(account: Account | undefined) {
   const { prefs } = usePreferences();
   const base = prefs.default_currency;
-  const foreign = (accounts ?? []).some((a) => String(a.currency) !== base);
-  const q = useQuery({
-    queryKey: keys.exchangeRates(base),
-    queryFn: () => fetchExchangeRates(base as CurrencyCode),
-    staleTime: 60 * MINUTE,
-    enabled: foreign,
-  });
-  const table: RateTable | null = q.data?.conversion_rates
-    ? { base, rates: q.data.conversion_rates }
-    : null;
-  return { base, table, foreign, query: q, ready: !foreign || q.data !== undefined || q.isError };
+  const summary = useAccountsSummary(!!account && String(account.currency) !== base);
+  return { base, converted: summary.data?.accounts.find((a) => a.id === account?.id) };
 }
 
 /** Start of the history window, local midnight `HISTORY_DAYS` ago. */

@@ -28,6 +28,28 @@ export interface Account {
   notes?: string;
 }
 
+/** An account in `GET /accounts/summary`, with its balance in the summary's currency. */
+export interface ConvertedAccount extends Account {
+  /** Null when there is no rate for the account's currency. */
+  converted_balance: string | null;
+  /** What one unit of the account's currency buys; null when there is no rate. */
+  rate: string | null;
+}
+
+/** `GET /accounts/summary`: totals are in `currency` and leave out `missing_rates` accounts. */
+export interface AccountsSummary {
+  currency: CurrencyCode;
+  net: string;
+  assets: string;
+  /** Negative or zero. */
+  liabilities: string;
+  /** Active accounts only. */
+  by_type: { account_type: AccountType; total: string }[];
+  missing_rates: CurrencyCode[];
+  /** Archived accounts included. */
+  accounts: ConvertedAccount[];
+}
+
 // Category types
 export interface Category {
   id: string;

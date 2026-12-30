@@ -16,6 +16,7 @@
 mod common;
 
 mod test_accounts;
+mod test_accounts_summary;
 mod test_api_keys;
 mod test_atomic_writes;
 mod test_auth;

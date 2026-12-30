@@ -19,10 +19,9 @@ import { ReconnectBanner } from '../components/ReconnectBanner';
 import { SortBar } from '../components/SortBar';
 import { useAccountDialogs } from '../hooks/accountDialogs';
 import {
-  useAllAccounts,
+  useAccountsSummary,
   useBankProviders,
   useInvestmentProviders,
-  useRateTable,
 } from '../hooks/useAccountQueries';
 import { accountsOverview } from '../lib/accountsModel';
 import { listSchema } from '../lib/listParams';
@@ -39,11 +38,8 @@ export function AccountsPage() {
 
 function AccountsView() {
   const dialogs = useAccountDialogs();
-  const accounts = useAllAccounts();
-  const fx = useRateTable(accounts.data);
-  const query = combineQueries(accounts, useBankProviders(), useInvestmentProviders());
+  const query = combineQueries(useAccountsSummary(), useBankProviders(), useInvestmentProviders());
   const [params, setParams] = useUrlState(listSchema);
-  const ratesPending = !fx.ready;
 
   return (
     <div className={styles.page}>
@@ -61,14 +57,10 @@ function AccountsView() {
       </PageActions>
       <ReconnectBanner />
       <PanelState
-        query={{
-          ...query,
-          data: ratesPending ? undefined : query.data,
-          isPending: query.isPending || ratesPending,
-        }}
+        query={query}
         skeleton={<ListSkeleton />}
-        empty={([list]) =>
-          list.length === 0 ? (
+        empty={([summary]) =>
+          summary.accounts.length === 0 ? (
             <Panel>
               <EmptyState
                 title="No accounts yet"
@@ -87,23 +79,24 @@ function AccountsView() {
           ) : null
         }
       >
-        {([list, banks, investments]) => {
-          const o = accountsOverview(list, fx.base, fx.table, params.sort);
-          const ctx: CardContext = { base: fx.base, rates: fx.table, banks, investments };
+        {([summary, banks, investments]) => {
+          const base = String(summary.currency);
+          const o = accountsOverview(summary, params.sort);
+          const ctx: CardContext = { base, banks, investments };
           return (
             <>
               <PanelGrid>
                 <GridCell span={5} spanMd={12}>
-                  <TotalPanel o={o} base={fx.base} />
+                  <TotalPanel o={o} base={base} />
                 </GridCell>
                 <GridCell span={7} spanMd={12}>
-                  <ExposurePanel o={o} base={fx.base} />
+                  <ExposurePanel o={o} base={base} />
                 </GridCell>
               </PanelGrid>
               <SortBar
                 sort={params.sort}
                 onSort={(sort) => setParams({ sort })}
-                convertedTo={o.currencies.length > 1 ? fx.base : null}
+                convertedTo={o.currencies.length > 1 ? base : null}
               />
               {o.groups.map((g) => (
                 <AccountGroupSection key={g.type} group={g} ctx={ctx} />

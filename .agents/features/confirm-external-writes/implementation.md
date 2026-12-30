@@ -10,7 +10,7 @@
 
 ## Phase 2: frontend (#114)
 
-- [ ] The HTTP client asks on every write and resends once confirmed
-- [ ] The confirmation dialog
-- [ ] One request for a paid-by-others edit
-- [ ] Unit and e2e tests
+- [x] The HTTP client asks on every write and resends once confirmed
+- [x] The confirmation dialog
+- [x] One request for a paid-by-others edit
+- [x] Unit and e2e tests

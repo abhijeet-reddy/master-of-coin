@@ -1,12 +1,12 @@
 /** The trash list and the writes it adds; restore comes from the ledger. */
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { toApiError } from '@/api/client';
 import { keys } from '@/api/keys';
 import { retrySync } from '@/api/splitSync';
 import { getTrashTransactions, permanentDeleteTransaction } from '@/api/transactions';
 import type { SplitSyncStatus, Transaction } from '@/api/types';
 import { providerLabel } from '@/features/people/lib/splitLink';
 import { invalidateAfterWrite } from '@/features/transactions/hooks/useTxMutations';
+import { toastFailure } from '@/lib/toastFailure';
 import { toast } from '@/ui';
 import { pageParams } from '../lib/trashModel';
 
@@ -29,7 +29,7 @@ export function useRetryRemoteDelete() {
       if (record.sync_status === 'deleted') toast.success(`No longer on ${provider}`);
       else toast.info(`May still be on ${provider}`, { description: 'Nothing was deleted.' });
     },
-    onError: (e) => toast.error('Retry failed', { description: toApiError(e).message }),
+    onError: (e) => toastFailure('Retry failed', e),
     // Awaited, so the button stays busy until the row shows the outcome.
     onSettled: () =>
       Promise.all([

@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Check, RefreshCw, TriangleAlert } from 'lucide-react';
 import { keys } from '@/api/keys';
 import { retrySync } from '@/api/splitSync';
+import { toastFailure } from '@/lib/toastFailure';
 import { Badge, IconButton, Tone, toast } from '@/ui';
 import { useSplitSyncStatus } from '../hooks/useTxQueries';
 import styles from './Transactions.module.css';
@@ -19,8 +20,7 @@ export function SplitSyncBadge({ splitId }: { splitId: string }) {
       void qc.invalidateQueries({ queryKey: keys.splitSyncStatus(splitId) });
       toast.success('Retry queued', { description: 'The sync will run again shortly.' });
     },
-    onError: () =>
-      toast.error('Retry failed', { description: 'Could not retry the sync. Try again later.' }),
+    onError: (e) => toastFailure('Retry failed', e, 'Could not retry the sync. Try again later.'),
   });
   if (status.isLoading) return <Badge>Checking</Badge>;
   const rec = status.data?.[0];

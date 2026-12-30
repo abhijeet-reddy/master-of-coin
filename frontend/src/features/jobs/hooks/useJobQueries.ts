@@ -17,6 +17,7 @@ import {
   type SyncItem,
 } from '@/api/types';
 import type { BankSyncReport } from '@/api/types/bankProvider';
+import { toastFailure } from '@/lib/toastFailure';
 import { toast } from '@/ui';
 import { isJobActive, jobListParams, JOB_ROUTE } from '../lib/jobModel';
 
@@ -127,7 +128,7 @@ export function useRetryJob(type: JobType) {
       toast.success('Job queued', { description: 'Opened the new job.' });
       void navigate(`/jobs/${JOB_ROUTE[type]}/${jobId}`);
     },
-    onError: (e) => toast.error('Could not retry', { description: toApiError(e).message }),
+    onError: (e) => toastFailure('Could not retry', e),
   });
 }
 

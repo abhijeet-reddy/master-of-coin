@@ -15,6 +15,7 @@ import { disconnectProvider as disconnectBroker } from '@/api/investmentProvider
 import { keys } from '@/api/keys';
 import type { SplitProvider } from '@/api/types';
 import { ProviderKind, type ProviderLink } from '@/features/dashboard/lib/dashboardModel';
+import { toastFailure } from '@/lib/toastFailure';
 import { toast } from '@/ui';
 import {
   driftDefaults,
@@ -26,8 +27,7 @@ import {
 
 const SPLIT_KEY = [...keys.integrations, 'providers'];
 
-const fail = (title: string) => (err: unknown) =>
-  toast.error(title, { description: toApiError(err).message });
+const fail = (title: string) => (err: unknown) => toastFailure(title, err);
 
 /** Hands the browser to Splitwise; it comes back to `/settings?tab=split&status=...`. */
 export function useConnectSplitwise() {
@@ -70,7 +70,8 @@ export function useSplitProForm(onDone: () => void) {
       form.reset({ email: '' });
       onDone();
     } catch (err) {
-      form.setError('root', { message: toApiError(err).message });
+      const e = toApiError(err);
+      if (!e.isDeclined) form.setError('root', { message: e.message });
     }
   });
   return { form, submit, saving: save.isPending };

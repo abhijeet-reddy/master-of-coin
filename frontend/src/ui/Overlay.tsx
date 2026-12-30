@@ -16,6 +16,8 @@ export interface OverlayProps {
   description?: ReactNode;
   /** Extra header buttons, left of the close button. */
   actions?: ReactNode;
+  /** Runs once closed. Call `preventDefault` to place the focus yourself. */
+  onCloseAutoFocus?: (event: Event) => void;
 }
 
 enum Kind {
@@ -35,6 +37,7 @@ function Surface({
   children,
   hazard,
   wide,
+  onCloseAutoFocus,
 }: OverlayProps & { kind: Kind; hazard?: boolean; wide?: boolean }) {
   return (
     <RDialog.Root open={open} onOpenChange={onOpenChange}>
@@ -42,6 +45,7 @@ function Surface({
         <RDialog.Overlay className={styles.scrim} />
         <RDialog.Content
           className={cx(styles.surface, styles[kind], wide && styles.wide)}
+          onCloseAutoFocus={onCloseAutoFocus}
           {...(description ? {} : { 'aria-describedby': undefined })}
         >
           <div>

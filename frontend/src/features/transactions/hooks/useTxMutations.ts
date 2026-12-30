@@ -14,7 +14,6 @@ import {
   createTransaction,
   deleteTransaction,
   restoreTransaction,
-  updateDebtExpenseDetails,
   updateTransaction,
 } from '@/api/transactions';
 import { convertToTransfer, createTransfer } from '@/api/transfers';
@@ -24,6 +23,7 @@ import type {
   SplitSyncResult,
   Transaction,
 } from '@/api/types';
+import { toastFailure } from '@/lib/toastFailure';
 import { toast } from '@/ui';
 import type { TxSubmitPlan } from '../forms/transactionForm';
 
@@ -52,12 +52,14 @@ export function useRestore() {
     async (ids: readonly string[]) => {
       const results = await Promise.allSettled(ids.map((id) => restoreTransaction(id)));
       invalidateAfterWrite(qc);
-      const rejected = results.filter((r) => r.status === 'rejected');
-      const failed = rejected.length;
+      const errors = results
+        .filter((r) => r.status === 'rejected')
+        .map((r) => toApiError(r.reason));
+      // Declined in the confirmation: left in Trash on purpose.
+      if (errors.some((e) => e.isDeclined)) return;
+      const failed = errors.length;
       // A refusal (e.g. the bank row was imported again) says why; anything else points to Trash.
-      const refusal = rejected
-        .map((r) => toApiError(r.reason))
-        .find((e) => e.kind === ApiErrorKind.Conflict);
+      const refusal = errors.find((e) => e.kind === ApiErrorKind.Conflict);
       if (failed)
         toast.error(`${plural(failed, 'transaction')} could not be restored`, {
           description: refusal?.message ?? 'Find them in Trash.',
@@ -113,7 +115,7 @@ export function useBulkDelete() {
   });
 }
 
-/** Runs a planned create / debt create / update (metadata first, then the core fields). */
+/** Runs a planned create, debt create or update. */
 export function useSaveTransaction() {
   const qc = useQueryClient();
   // The key of the last create that did not succeed. Saving the same body again
@@ -129,8 +131,8 @@ export function useSaveTransaction() {
         return tx;
       }
       if (plan.kind === 'createDebt') return createDebtTransaction(plan.body);
-      if (plan.metadata) await updateDebtExpenseDetails(plan.id, plan.metadata);
-      return updateTransaction(plan.id, plan.body);
+      // One request, so declining what it changes elsewhere keeps none of the edit.
+      return updateTransaction(plan.id, { ...plan.body, expense_details: plan.metadata });
     },
     onSuccess: (tx, plan) => {
       invalidateAfterWrite(qc);
@@ -184,7 +186,7 @@ export function useSplitSync(onMismatch: (m: MismatchResult) => void) {
         toast.success('Synced', { description: 'Existing expense found and linked.' });
       else toast.success('Synced', { description: 'New expense created on the split provider.' });
     },
-    onError: (e) => toast.error('Sync failed', { description: toApiError(e).message }),
+    onError: (e) => toastFailure('Sync failed', e),
   });
   const resolve = useMutation({
     mutationFn: ({

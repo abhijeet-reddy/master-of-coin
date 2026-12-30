@@ -4,9 +4,13 @@
  * - Bearer token from localStorage (`auth_token`).
  * - A 401 clears the session and sends the user to `/login?from=<where they were>`.
  * - Every failure rejects with one `ApiError` shape.
+ * - Every write first asks what it would change outside Master of Coin. If there is
+ *   anything, it waits for the user and is sent again once confirmed (#114).
  */
-import axios, { type AxiosError, type InternalAxiosRequestConfig } from 'axios';
+import axios, { AxiosHeaders, type AxiosError, type InternalAxiosRequestConfig } from 'axios';
+import { ASK, confirmWrites, EXTERNAL_WRITES_HEADER, trackAsk } from './externalWrites';
 import type { ApiErrorBody } from './types/api';
+import type { ConfirmationRequired } from './types/externalWrites';
 import { clearToken, getToken, isPublicPath, loginUrlFor } from './session';
 
 export const API_BASE_URL =
@@ -22,6 +26,8 @@ export enum ApiErrorKind {
   Validation = 'validation',
   BadRequest = 'bad_request',
   Server = 'server',
+  /** The user did not confirm what the write changes elsewhere. Nothing was saved. */
+  Declined = 'declined',
   Unknown = 'unknown',
 }
 
@@ -35,6 +41,7 @@ const DEFAULT_MESSAGES: Record<ApiErrorKind, string> = {
   [ApiErrorKind.Validation]: 'Some fields need attention.',
   [ApiErrorKind.BadRequest]: 'The request was not valid.',
   [ApiErrorKind.Server]: 'Something went wrong on the server. Try again later.',
+  [ApiErrorKind.Declined]: 'You didn’t confirm, so nothing was changed.',
   [ApiErrorKind.Unknown]: 'Something went wrong. Try again.',
 };
 
@@ -46,6 +53,7 @@ export const WRITE_TIMEOUT_MESSAGE =
   'The server took too long to respond, so this may already be saved. Check before trying again.';
 
 const READ_METHODS = new Set(['get', 'head', 'options']);
+const isWrite = (method: string | undefined) => !READ_METHODS.has((method ?? 'get').toLowerCase());
 
 function kindForStatus(status: number): ApiErrorKind {
   if (status === 401) return ApiErrorKind.Unauthorized;
@@ -95,6 +103,11 @@ export class ApiError extends Error {
   get outcomeUnknown(): boolean {
     return this.kind === ApiErrorKind.Timeout && this.wasWrite;
   }
+
+  /** The user said no to the confirmation, so there is nothing to report to them. */
+  get isDeclined(): boolean {
+    return this.kind === ApiErrorKind.Declined;
+  }
 }
 
 function fieldErrorsFrom(body: ApiErrorBody | undefined): Record<string, string> {
@@ -116,10 +129,10 @@ export function toApiError(error: unknown): ApiError {
     const ax = error as AxiosError<ApiErrorBody | string>;
     if (!ax.response) {
       const kind = ax.code === 'ECONNABORTED' ? ApiErrorKind.Timeout : ApiErrorKind.Network;
-      const isWrite = !READ_METHODS.has((ax.config?.method ?? 'get').toLowerCase());
+      const write = isWrite(ax.config?.method);
       const message =
-        kind === ApiErrorKind.Timeout && isWrite ? WRITE_TIMEOUT_MESSAGE : DEFAULT_MESSAGES[kind];
-      return new ApiError(kind, message, null, {}, isWrite);
+        kind === ApiErrorKind.Timeout && write ? WRITE_TIMEOUT_MESSAGE : DEFAULT_MESSAGES[kind];
+      return new ApiError(kind, message, null, {}, write);
     }
     const { status, data } = ax.response;
     const kind = kindForStatus(status);
@@ -155,8 +168,39 @@ export const apiClient = axios.create({
 apiClient.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   const token = getToken();
   if (token) config.headers.Authorization = `Bearer ${token}`;
+  if (isWrite(config.method) && !config.headers.has(EXTERNAL_WRITES_HEADER)) {
+    config.headers.set(EXTERNAL_WRITES_HEADER, ASK);
+    asks.set(config, trackAsk());
+  }
   return config;
 });
+
+/** Requests that asked and are still waiting for their answer. */
+const asks = new WeakMap<object, () => void>();
+
+/** The list the server wants confirmed, when that is what this error is. */
+function confirmationIn(error: unknown): ConfirmationRequired | null {
+  if (!axios.isAxiosError(error) || error.response?.status !== 428) return null;
+  return error.response.data as ConfirmationRequired;
+}
+
+apiClient.interceptors.response.use(
+  (response) => {
+    asks.get(response.config)?.();
+    return response;
+  },
+  async (error: unknown) => {
+    const config = axios.isAxiosError(error) ? error.config : undefined;
+    if (config) asks.get(config)?.();
+    const required = confirmationIn(error);
+    if (!required || !config) throw error;
+    if (!(await confirmWrites(required.writes)))
+      throw new ApiError(ApiErrorKind.Declined, DEFAULT_MESSAGES[ApiErrorKind.Declined], null);
+    const headers = AxiosHeaders.from(config.headers);
+    headers.set(EXTERNAL_WRITES_HEADER, required.confirm_with);
+    return apiClient.request({ ...config, headers });
+  }
+);
 
 apiClient.interceptors.response.use(
   (response) => response,

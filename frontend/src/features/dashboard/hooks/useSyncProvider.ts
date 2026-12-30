@@ -3,6 +3,7 @@ import { startSync } from '@/api/bankProviders';
 import { startPortfolioSync } from '@/api/investmentProviders';
 import { keys } from '@/api/keys';
 import { DEFAULT_SYNC_RANGE, syncRange } from '@/lib/syncRange';
+import { toastFailure } from '@/lib/toastFailure';
 import { toast } from '@/ui';
 import { ProviderKind, type ProviderLink } from '../lib/dashboardModel';
 
@@ -26,10 +27,6 @@ export function useSyncProvider(link: ProviderLink) {
         queryKey: link.kind === ProviderKind.Bank ? keys.bankProviders : keys.investmentProviders,
       });
     },
-    onError: (error) => {
-      toast.error(`Couldn't sync ${link.accountName}`, {
-        description: error instanceof Error ? error.message : undefined,
-      });
-    },
+    onError: (error) => toastFailure(`Couldn't sync ${link.accountName}`, error),
   });
 }

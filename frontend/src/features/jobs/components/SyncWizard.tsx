@@ -103,7 +103,7 @@ export function SyncWizard({ open, onOpenChange, report }: SyncWizardProps) {
         ) : (
           <ReviewStep report={report} state={state} />
         )}
-        {start.isError ? (
+        {start.isError && !toApiError(start.error).isDeclined ? (
           <p className={styles.error} role="alert">
             <TriangleAlert aria-hidden />
             <span>Could not start the sync: {toApiError(start.error).message}</span>

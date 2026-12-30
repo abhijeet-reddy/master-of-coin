@@ -3,13 +3,18 @@
 import { apiClient } from './client';
 import type { BulkSyncRequest, StartSyncJobResponse, BulkSyncJobResponse } from './types';
 
+/** The server previews every item before it asks for a confirmation (#114). */
+const PREVIEW_TIMEOUT = 45_000;
+
 /**
  * Start a new bulk sync job
  * @param request - Items to sync (push/pull)
  * @returns Job response with job_id and initial status
  */
 export async function startBulkSync(request: BulkSyncRequest): Promise<StartSyncJobResponse> {
-  const response = await apiClient.post<StartSyncJobResponse>('/sync', request);
+  const response = await apiClient.post<StartSyncJobResponse>('/sync', request, {
+    timeout: PREVIEW_TIMEOUT,
+  });
   return response.data;
 }
 
@@ -29,6 +34,8 @@ export async function getBulkSyncJob(jobId: string): Promise<BulkSyncJobResponse
  * @returns New job response with new job_id
  */
 export async function retryBulkSync(jobId: string): Promise<BulkSyncJobResponse> {
-  const response = await apiClient.post<BulkSyncJobResponse>(`/sync/${jobId}/retry`);
+  const response = await apiClient.post<BulkSyncJobResponse>(`/sync/${jobId}/retry`, undefined, {
+    timeout: PREVIEW_TIMEOUT,
+  });
   return response.data;
 }

@@ -35,7 +35,8 @@ export function ConvertDialog({ open, onOpenChange, tx }: Props) {
       await convert.mutateAsync({ id: tx.id, req: buildConvertRequest(draft) });
       onOpenChange(false);
     } catch (err) {
-      setError(toApiError(err).message);
+      const e = toApiError(err);
+      if (!e.isDeclined) setError(e.message);
     }
   };
 

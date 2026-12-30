@@ -14,7 +14,7 @@ export function TxBadges({ row, base }: { row: LedgerRow; base: string }) {
       ) : null}
       {row.paidBy ? (
         <Badge tone={Tone.Warn} icon={<UserRound aria-hidden />}>
-          Paid by {row.paidBy}
+          Paid by <span>{row.paidBy}</span>
         </Badge>
       ) : null}
       {row.transfer ? (

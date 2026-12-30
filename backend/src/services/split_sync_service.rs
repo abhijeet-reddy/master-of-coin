@@ -4359,13 +4359,10 @@ impl SplitSyncService {
                         provider_id,
                     )?;
 
-                    // Split amount is negative (matches the expense sign convention)
-                    let split_amount = -owed_share.abs();
-
                     let new_split = NewTransactionSplit {
                         transaction_id: transaction.id,
                         person_id,
-                        amount: split_amount,
+                        amount: rules::signed_share(&transaction.amount, &owed_share),
                         sync_skipped: false,
                     };
 

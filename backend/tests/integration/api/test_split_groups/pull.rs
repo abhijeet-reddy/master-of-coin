@@ -3,6 +3,8 @@
 //! Who paid decides the signs. A pull writes everything or nothing, and what it wrote is
 //! what a drift check then calls synced. Every case goes through the bulk sync, as a pull
 //! from the drift report does, and is judged by the account's balance and the person's debt.
+//!
+//! Importing an expense that isn't here yet follows the same signs (#345).
 
 use super::drift::{BOTH, DATE, add_debt, add_split, check, counts, fixture, set_shares};
 use super::*;
@@ -470,4 +472,73 @@ async fn test_a_pull_leaves_room_for_the_shares_on_another_provider() {
         [share_of(friend), share_of(nikil)],
         [dec("40.00"), dec("30.00")]
     );
+}
+
+/// Import an expense of 100.00 that no transaction here is linked to, as "Missing locally"
+/// in the drift report does. `shares` are `(paid, owes)` of the user and the first members.
+async fn import(fx: &GroupFixture, shares: &[(&str, &str)]) -> Uuid {
+    let expense_id = format!("imp345{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let ids = std::iter::once(&fx.payer_external_id).chain(&fx.member_external_ids);
+    let users: Vec<_> = ids
+        .zip(shares)
+        .map(|(id, (paid, owed))| {
+            json!({"external_user_id": id, "first_name": "Some", "last_name": "One",
+                   "paid_share": paid, "owed_share": owed})
+        })
+        .collect();
+    let mut expense = external_expense(&expense_id, json!(users));
+    expense.cost = "100.00".to_string();
+    expense.provider_type = fx.stub.provider_type();
+    fx.stub.seed_expense(expense);
+
+    let item = bulk_pull(&expense_id);
+    let mut report = execute_bulk_sync(&fx.service, &fx.pool, fx.user_id, vec![item]).await;
+    let item = report.items.remove(0);
+    assert_eq!(item.error, None);
+    item.transaction_id.expect("an imported transaction")
+}
+
+/// An imported expense reads like the same one entered by hand: they owe the user (#345).
+#[tokio::test]
+async fn test_importing_an_expense_i_paid_makes_the_others_owe_me() {
+    for provider in BOTH {
+        let by_hand = fixture(provider);
+        let id = synced(&by_hand, "-100.00", "50.00").await;
+        let expected = state(&by_hand, id).await.figures();
+        assert_eq!(expected, ["-100.00", "50.00", "-100.00", "50.00"]);
+
+        let fx = fixture(provider);
+        let id = import(&fx, &[("100.00", "50.00"), ("0.00", "50.00")]).await;
+
+        assert_eq!(state(&fx, id).await.figures(), expected, "{provider}");
+        assert_eq!(counts(&check(&fx).await), [1, 0, 0, 0], "{provider}");
+    }
+}
+
+#[tokio::test]
+async fn test_importing_an_expense_i_paid_gives_each_person_their_own_debt() {
+    for provider in BOTH {
+        let fx = fixture(provider);
+        let shares = [("100.00", "20.00"), ("0.00", "50.00"), ("0.00", "30.00")];
+        import(&fx, &shares).await;
+
+        for (person, owes_me) in fx.person_ids.iter().zip(["50.00", "30.00"]) {
+            let balance = debt_service::balance_with(&fx.pool, *person).await.unwrap();
+            let net: Vec<_> = balance.debts.iter().map(|d| dec(&d.net)).collect();
+            assert_eq!(net, [dec(owes_me)], "{provider}");
+        }
+    }
+}
+
+/// The other direction keeps its sign: the user owes whoever paid.
+#[tokio::test]
+async fn test_importing_an_expense_someone_else_paid_makes_me_owe_them() {
+    for provider in BOTH {
+        let fx = fixture(provider);
+        let id = import(&fx, &[("0.00", "50.00"), ("100.00", "50.00")]).await;
+
+        let figures = state(&fx, id).await.figures();
+        assert_eq!(figures, ["-50.00", "-50.00", "-50.00", "-50.00"]);
+        assert_eq!(counts(&check(&fx).await), [1, 0, 0, 0], "{provider}");
+    }
 }

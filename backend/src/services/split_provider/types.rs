@@ -123,6 +123,17 @@ pub struct ExternalGroupMember {
     pub last_name: String,
 }
 
+impl ExternalGroupMember {
+    /// Their name on the provider, or their id there when they have none.
+    pub fn display_name(&self) -> String {
+        let name = format!("{} {}", self.first_name.trim(), self.last_name.trim());
+        match name.trim() {
+            "" => format!("User {}", self.external_user_id),
+            name => name.to_string(),
+        }
+    }
+}
+
 /// Result of creating/updating an expense
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExternalExpenseResult {

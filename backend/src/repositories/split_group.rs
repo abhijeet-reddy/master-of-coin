@@ -21,20 +21,27 @@ pub async fn create_group(pool: &DbPool, new_group: NewSplitGroup) -> Result<Spl
         ApiError::InternalWithMessage("Failed to get database connection".to_string())
     })?;
 
-    tokio::task::spawn_blocking(move || {
-        diesel::insert_into(split_groups::table)
-            .values(&new_group)
-            .get_result::<SplitGroup>(&mut conn)
-    })
-    .await
-    .map_err(|e| {
-        tracing::error!("Task join error: {}", e);
-        ApiError::InternalWithMessage("Task execution error".to_string())
-    })?
-    .map_err(|e| {
-        tracing::error!("Failed to create split group: {}", e);
-        ApiError::from(e)
-    })
+    tokio::task::spawn_blocking(move || create_group_conn(&mut conn, new_group))
+        .await
+        .map_err(|e| {
+            tracing::error!("Task join error: {}", e);
+            ApiError::InternalWithMessage("Task execution error".to_string())
+        })?
+}
+
+/// [`create_group`] on an existing connection, for use inside
+/// `repositories::in_transaction`.
+pub fn create_group_conn(
+    conn: &mut PgConnection,
+    new_group: NewSplitGroup,
+) -> Result<SplitGroup, ApiError> {
+    diesel::insert_into(split_groups::table)
+        .values(&new_group)
+        .get_result::<SplitGroup>(conn)
+        .map_err(|e| {
+            tracing::error!("Failed to create split group: {}", e);
+            ApiError::from(e)
+        })
 }
 
 /// Find a split group by id.
@@ -241,35 +248,43 @@ pub async fn set_members(
         ApiError::InternalWithMessage("Failed to get database connection".to_string())
     })?;
 
-    tokio::task::spawn_blocking(move || {
-        conn.transaction::<Vec<SplitGroupMember>, diesel::result::Error, _>(|conn| {
-            diesel::delete(
-                split_group_members::table.filter(split_group_members::split_group_id.eq(group_id)),
-            )
-            .execute(conn)?;
+    tokio::task::spawn_blocking(move || set_members_conn(&mut conn, group_id, person_ids))
+        .await
+        .map_err(|e| {
+            tracing::error!("Task join error: {}", e);
+            ApiError::InternalWithMessage("Task execution error".to_string())
+        })?
+}
 
-            if person_ids.is_empty() {
-                return Ok(Vec::new());
-            }
+/// [`set_members`] on an existing connection, for use inside
+/// `repositories::in_transaction`.
+pub fn set_members_conn(
+    conn: &mut PgConnection,
+    group_id: Uuid,
+    person_ids: Vec<Uuid>,
+) -> Result<Vec<SplitGroupMember>, ApiError> {
+    conn.transaction::<Vec<SplitGroupMember>, diesel::result::Error, _>(|conn| {
+        diesel::delete(
+            split_group_members::table.filter(split_group_members::split_group_id.eq(group_id)),
+        )
+        .execute(conn)?;
 
-            let new_members: Vec<NewSplitGroupMember> = person_ids
-                .into_iter()
-                .map(|person_id| NewSplitGroupMember {
-                    split_group_id: group_id,
-                    person_id,
-                })
-                .collect();
+        if person_ids.is_empty() {
+            return Ok(Vec::new());
+        }
 
-            diesel::insert_into(split_group_members::table)
-                .values(&new_members)
-                .get_results::<SplitGroupMember>(conn)
-        })
+        let new_members: Vec<NewSplitGroupMember> = person_ids
+            .into_iter()
+            .map(|person_id| NewSplitGroupMember {
+                split_group_id: group_id,
+                person_id,
+            })
+            .collect();
+
+        diesel::insert_into(split_group_members::table)
+            .values(&new_members)
+            .get_results::<SplitGroupMember>(conn)
     })
-    .await
-    .map_err(|e| {
-        tracing::error!("Task join error: {}", e);
-        ApiError::InternalWithMessage("Task execution error".to_string())
-    })?
     .map_err(|e| {
         tracing::error!("Failed to set split group members: {}", e);
         ApiError::from(e)

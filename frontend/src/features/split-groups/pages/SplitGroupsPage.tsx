@@ -1,13 +1,29 @@
-import { Plus, Search } from 'lucide-react';
+import { Download, Plus, Search } from 'lucide-react';
 import { useMemo } from 'react';
 import { z } from 'zod';
 import { PageActions } from '@/app/shell/PageActions';
 import { u, useUrlState } from '@/lib/urlState';
-import { Button, ButtonVariant, EmptyState, Field, Input, Panel, PanelState, Skeleton } from '@/ui';
+import {
+  Button,
+  ButtonVariant,
+  ControlSize,
+  EmptyState,
+  Field,
+  Input,
+  Panel,
+  PanelState,
+  Skeleton,
+} from '@/ui';
+import { activeProviders } from '@/features/people/lib/splitLink';
+import { Warning } from '../components/Notice';
 import { SplitGroupDialogsProvider } from '../components/SplitGroupDialogsProvider';
 import { SplitGroupRow } from '../components/SplitGroupRow';
 import { useSplitGroupDialogs } from '../hooks/splitGroupDialogs';
-import { useSplitGroups } from '../hooks/useSplitGroupQueries';
+import {
+  useProviderGroups,
+  useSplitGroups,
+  useSplitProviders,
+} from '../hooks/useSplitGroupQueries';
 import type { SplitGroup } from '@/api/types';
 import styles from '../components/SplitGroups.module.css';
 
@@ -35,11 +51,24 @@ function AddButton() {
   );
 }
 
+/** Nothing to import from until a provider is connected. */
+function ImportButton() {
+  const dialogs = useSplitGroupDialogs();
+  const providers = useSplitProviders();
+  if (activeProviders(providers.data ?? []).length === 0) return null;
+  return (
+    <Button icon={<Download aria-hidden />} onClick={() => dialogs.openImport()}>
+      Import group
+    </Button>
+  );
+}
+
 function SplitGroupsView() {
   const groups = useSplitGroups();
   return (
     <div>
       <PageActions>
+        <ImportButton />
         <AddButton />
       </PageActions>
       <PanelState
@@ -65,6 +94,9 @@ function SplitGroupsView() {
 
 function SplitGroupsBody({ list }: { list: SplitGroup[] }) {
   const [state, setState] = useUrlState(listSchema);
+  // Only Splitwise groups can be linked, so there is one provider to compare with.
+  const linkedTo = list.find((g) => g.config)?.config?.split_provider_id ?? null;
+  const remote = useProviderGroups(linkedTo);
   const query = state.q.trim().toLocaleLowerCase();
   const shown = useMemo(
     () =>
@@ -89,11 +121,23 @@ function SplitGroupsBody({ list }: { list: SplitGroup[] }) {
           onChange={(e) => setState({ q: e.target.value })}
         />
       </Field>
+      {remote.error && !remote.data ? (
+        <div className={styles.uncompared}>
+          <Warning>Could not check whether your linked groups still match Splitwise.</Warning>
+          <Button
+            size={ControlSize.Sm}
+            loading={remote.isFetching}
+            onClick={() => void remote.refetch()}
+          >
+            Check again
+          </Button>
+        </div>
+      ) : null}
       {shown.length > 0 ? (
         <Panel flush>
           <ul className={`${styles.list} moc-stagger`}>
             {shown.map((group) => (
-              <SplitGroupRow key={group.id} group={group} />
+              <SplitGroupRow key={group.id} group={group} remote={remote.data} />
             ))}
           </ul>
         </Panel>

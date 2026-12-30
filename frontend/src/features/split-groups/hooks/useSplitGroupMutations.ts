@@ -5,6 +5,7 @@ import {
   createSplitGroup,
   deleteSplitGroup,
   deleteSplitGroupConfig,
+  importSplitGroup,
   setSplitGroupConfig,
   setSplitGroupMembers,
   updateSplitGroup,
@@ -49,6 +50,19 @@ export function useSaveSplitGroup(before: SplitGroup | undefined) {
       refresh(qc);
       if (before) qc.setQueryData(keys.splitGroups.detail(saved.id), saved);
       toast.success(before ? 'Group saved' : 'Group added', { description: saved.name });
+    },
+  });
+}
+
+export function useImportSplitGroup() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: importSplitGroup,
+    onSuccess: (group) => {
+      refresh(qc);
+      // It can add people and link them.
+      void qc.invalidateQueries({ queryKey: keys.people.all });
+      toast.success('Group imported', { description: group.name });
     },
   });
 }

@@ -99,6 +99,36 @@ pub struct SetSplitGroupMembersRequest {
     pub person_ids: Vec<Uuid>,
 }
 
+/// POST /split-groups/import: create a split group from a provider group (#326).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportSplitGroupRequest {
+    pub split_provider_id: Uuid,
+    pub external_group_id: String,
+    pub name: String,
+    /// One entry for every member of the provider group except the user.
+    pub members: Vec<ImportMember>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ImportMember {
+    pub external_user_id: String,
+    #[serde(flatten)]
+    pub choice: MemberChoice,
+}
+
+/// What a member of the provider group becomes here.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum MemberChoice {
+    /// An existing person, who gets linked to the member unless they already are.
+    Link { person_id: Uuid },
+    /// A new person, linked to the member.
+    Create { name: String },
+    /// Not in the split group.
+    LeaveOut,
+}
+
 // ============================================================================
 // Response DTOs
 // ============================================================================
@@ -161,12 +191,25 @@ pub struct ProviderGroupResponse {
     pub external_group_id: String,
     pub name: String,
     pub members: Vec<ProviderGroupMemberResponse>,
+    /// The user's split groups that are linked to this one.
+    pub split_groups: Vec<NamedRef>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderGroupMemberResponse {
     pub external_user_id: String,
     pub full_name: String,
+    /// The user themselves, who is never listed as a split group member.
+    pub is_you: bool,
+    /// The people linked to this member. More than one only when two were linked by hand.
+    pub people: Vec<NamedRef>,
+}
+
+/// Something of the user's, by id and name.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NamedRef {
+    pub id: Uuid,
+    pub name: String,
 }
 
 // ⛔ THE PREVIEW DTOs WERE DELETED WITH THEIR ENDPOINT on 2026-12-12.

@@ -1,11 +1,21 @@
 import type { ReactNode } from 'react';
 import { CircleAlert, TriangleAlert } from 'lucide-react';
+import { useReveal } from '@/lib/useReveal';
 import styles from './SplitGroups.module.css';
 
-/** Inline error in a dialog. `id` lets the control it is about point at it. */
-export function Notice({ id, children }: { id?: string; children: ReactNode }) {
+interface NoticeProps {
+  /** Lets the control it is about point at it. */
+  id?: string;
+  /** Scroll it into view: for the answer to a footer button. */
+  reveal?: boolean;
+  children: ReactNode;
+}
+
+/** Inline error in a dialog. */
+export function Notice({ id, reveal = false, children }: NoticeProps) {
+  const ref = useReveal<HTMLParagraphElement>(reveal);
   return (
-    <p id={id} className={styles.notice} role="alert">
+    <p ref={ref} id={id} className={styles.notice} role="alert">
       <CircleAlert aria-hidden />
       <span>{children}</span>
     </p>

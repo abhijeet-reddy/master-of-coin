@@ -1,20 +1,29 @@
 import { Link2, MoreHorizontal, Pencil, Trash2, Unlink } from 'lucide-react';
-import type { SplitGroup } from '@/api/types';
+import type { ProviderGroup, SplitGroup } from '@/api/types';
 import { Badge, ControlSize, IconButton, Menu, MenuItem, MenuSeparator, Tone } from '@/ui';
 import { providerLabel } from '@/features/people/lib/splitLink';
 import { useSplitGroupDialogs } from '../hooks/splitGroupDialogs';
 import { useUnmapSplitGroup } from '../hooks/useSplitGroupMutations';
 import { useSplitProviders } from '../hooks/useSplitGroupQueries';
+import { driftBlocksSync, groupDrift, type GroupDrift } from '../lib/groupDrift';
 import { memberSummary, unmappedMembers, waysLabel, wouldBlockSync } from '../lib/splitGroupModel';
 import styles from './SplitGroups.module.css';
 
+interface Props {
+  group: SplitGroup;
+  /** The groups on the provider it is linked to, once known. */
+  remote?: readonly ProviderGroup[];
+}
+
 /** One group: who is in it, how many ways it splits, and where it files. */
-export function SplitGroupRow({ group }: { group: SplitGroup }) {
+export function SplitGroupRow({ group, remote }: Props) {
   const dialogs = useSplitGroupDialogs();
   const unmap = useUnmapSplitGroup(group);
   const providers = useSplitProviders();
   // With no provider connected nothing syncs, so an unlinked member is not a problem.
   const syncs = !!group.config || (providers.data?.length ?? 0) > 0;
+  const drift = groupDrift(group, remote);
+  const provider = group.config ? providerLabel(group.config.provider_type) : '';
 
   return (
     <li className={styles.row} aria-labelledby={`split-group-${group.id}`}>
@@ -32,8 +41,10 @@ export function SplitGroupRow({ group }: { group: SplitGroup }) {
       <div className={styles.rowActions}>
         {syncs && wouldBlockSync(group) ? (
           <Badge tone={Tone.Crit}>{unmappedMembers(group).length} unlinked</Badge>
+        ) : driftBlocksSync(drift) ? (
+          <Badge tone={Tone.Crit}>Will not sync</Badge>
         ) : group.config ? (
-          <Badge tone={Tone.Pos}>{providerLabel(group.config.provider_type)}</Badge>
+          <Badge tone={Tone.Pos}>{provider}</Badge>
         ) : (
           <Badge tone={Tone.Neutral}>Not linked</Badge>
         )}
@@ -68,6 +79,25 @@ export function SplitGroupRow({ group }: { group: SplitGroup }) {
           </MenuItem>
         </Menu>
       </div>
+      {drift ? <Drift drift={drift} provider={provider} /> : null}
     </li>
+  );
+}
+
+function Drift({ drift, provider }: { drift: GroupDrift; provider: string }) {
+  const { gone, otherName, onlyHere, onlyThere } = drift;
+  const lines = [
+    gone && `Its ${provider} group is gone, or you are no longer in it. Link it to another one.`,
+    otherName && `Called “${otherName}” on ${provider}`,
+    onlyHere.length > 0 && `Not in the ${provider} group: ${onlyHere.join(', ')}`,
+    onlyThere.length > 0 && `Only in the ${provider} group: ${onlyThere.join(', ')}`,
+  ].filter((line): line is string => !!line);
+  if (lines.length === 0) return null;
+  return (
+    <ul className={styles.drift}>
+      {lines.map((line) => (
+        <li key={line}>{line}</li>
+      ))}
+    </ul>
   );
 }

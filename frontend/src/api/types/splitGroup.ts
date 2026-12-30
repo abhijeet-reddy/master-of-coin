@@ -50,11 +50,43 @@ export interface ProviderGroup {
   external_group_id: string;
   name: string;
   members: ProviderGroupMember[];
+  /** Your split groups that are linked to this one. */
+  split_groups: NamedRef[];
 }
 
 export interface ProviderGroupMember {
   external_user_id: string;
   full_name: string;
+  is_you: boolean;
+  /** The people linked to this member. More than one only when two were linked by hand. */
+  people: NamedRef[];
+}
+
+export interface NamedRef {
+  id: string;
+  name: string;
+}
+
+/** What a member of a provider group becomes when it is imported. */
+export enum ImportAction {
+  LINK = 'link',
+  CREATE = 'create',
+  LEAVE_OUT = 'leave_out',
+}
+
+export type ImportMember = { external_user_id: string } & (
+  | { action: ImportAction.LINK; person_id: string }
+  | { action: ImportAction.CREATE; name: string }
+  | { action: ImportAction.LEAVE_OUT }
+);
+
+/** POST /split-groups/import */
+export interface ImportSplitGroupRequest {
+  split_provider_id: string;
+  external_group_id: string;
+  name: string;
+  /** Everyone in the provider group except you. */
+  members: ImportMember[];
 }
 
 /** PUT /split-groups/:id/config */

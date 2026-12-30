@@ -1,5 +1,6 @@
 /**
- * Person writes. A new or deleted person has no transactions, a renamed one
+ * Person writes. A link also decides how a split group compares with its provider group.
+ * A new or deleted person has no transactions, a renamed one
  * shows up in split names, and settling adds a transaction.
  */
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
@@ -65,7 +66,7 @@ export function useLinkSplit(person: Person) {
       setPersonSplitConfig(person.id, v),
     onSuccess: (config) => {
       qc.setQueryData(keys.people.splitConfig(person.id), config);
-      void qc.invalidateQueries({ queryKey: keys.people.all });
+      refresh(qc, [keys.splitGroups.all]);
       toast.success('Split provider linked', { description: person.name });
     },
   });
@@ -77,7 +78,7 @@ export function useUnlinkSplit(person: Person) {
     mutationFn: () => deletePersonSplitConfig(person.id),
     onSuccess: () => {
       qc.setQueryData(keys.people.splitConfig(person.id), null);
-      void qc.invalidateQueries({ queryKey: keys.people.all });
+      refresh(qc, [keys.splitGroups.all]);
       toast.success('Split provider unlinked', { description: person.name });
     },
   });

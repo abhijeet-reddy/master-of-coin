@@ -9,7 +9,7 @@
   display: grid;
   grid-template-columns: 1fr auto;
   align-items: center;
-  gap: var(--s-3);
+  gap: var(--s-1) var(--s-3);
   padding: var(--s-3) var(--s-4);
   border-bottom: 1px solid var(--line);
 }
@@ -70,6 +70,49 @@
   scroll-margin-block: 40px;
 }
 
+.subhead {
+  margin: 0 0 var(--s-1);
+  font-size: var(--t-small);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.importRows {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.importRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--s-1) var(--s-3);
+  padding: var(--s-2) 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.importNote {
+  grid-column: 1 / -1;
+}
+
+/* What differs from the linked provider group, one line each, under the whole row. */
+.drift {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  overflow-wrap: anywhere;
+  padding: 0;
+  list-style: none;
+  font-size: var(--t-small);
+  color: var(--ink-2);
+}
+
 .hint {
   font-size: var(--t-small);
   color: var(--ink-2);
@@ -77,6 +120,7 @@
 }
 
 .notice {
+  scroll-margin-block: var(--s-4);
   display: flex;
   align-items: flex-start;
   gap: var(--s-2);
@@ -102,6 +146,13 @@
   margin-top: 2px;
 }
 
+.uncompared {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-3);
+}
+
 .panels {
   display: flex;
   flex-direction: column;
@@ -119,6 +170,12 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: var(--s-3);
+}
+
+@media (max-width: 440px) {
+  .importRow {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 760px) {

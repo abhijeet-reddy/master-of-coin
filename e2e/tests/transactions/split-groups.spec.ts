@@ -183,7 +183,8 @@ async function fillBasics(page: Page, d: ReturnType<Page["getByRole"]>, title: s
 
 async function pickGroup(page: Page, d: ReturnType<Page["getByRole"]>, name: string) {
   await d.getByLabel("Split group").click();
-  await page.getByRole("option", { name, exact: true }).click();
+  // The option's accessible name ends with its hint: "<group> 1 way", "<group> 4 ways" (#167).
+  await page.getByRole("option", { name: new RegExp(`^${name} \\d+ ways?$`) }).click();
 }
 
 /** Every "Owes" input, in row order. */

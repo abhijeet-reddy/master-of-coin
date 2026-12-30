@@ -61,6 +61,7 @@ mod default_account;
 mod drift;
 mod external_writes;
 mod import_group;
+mod import_splits;
 mod pull;
 mod push_currency;
 mod repayments;

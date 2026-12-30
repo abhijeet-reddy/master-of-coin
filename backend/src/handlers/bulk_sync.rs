@@ -234,6 +234,10 @@ pub async fn retry_bulk_sync(
     let retry_request = BulkSyncRequest {
         items: failed_items,
         confirmed_writes: state.external_writes.tokens_for_job(),
+        keep_mismatches: original_job
+            .input
+            .and_then(|input| input.get("keep_mismatches")?.as_bool())
+            .unwrap_or(false),
     };
 
     let input = serde_json::to_value(&retry_request).map_err(|e| {

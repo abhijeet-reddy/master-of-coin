@@ -41,9 +41,15 @@ pub async fn start_import(
     Json(body): Json<BankImportRequest>,
 ) -> Result<(StatusCode, Json<StartBankImportResponse>), ApiError> {
     let user_id = auth_context.user_id();
-    bank_import_service::start(&state.db, user_id, sync_job_id, body)
-        .await
-        .map(accepted)
+    bank_import_service::start(
+        &state.db,
+        user_id,
+        sync_job_id,
+        body,
+        state.external_writes.tokens_for_job(),
+    )
+    .await
+    .map(accepted)
 }
 
 /// Queue a new import with the rows a finished one did not get through.
@@ -54,5 +60,11 @@ pub async fn retry_import(
     Extension(auth_context): Extension<AuthContext>,
     Path(job_id): Path<Uuid>,
 ) -> Result<(StatusCode, Json<StartBankImportResponse>), ApiError> {
-    bank_import_service::retry(&state.db, auth_context.user_id(), job_id).map(accepted)
+    bank_import_service::retry(
+        &state.db,
+        auth_context.user_id(),
+        job_id,
+        state.external_writes.tokens_for_job(),
+    )
+    .map(accepted)
 }

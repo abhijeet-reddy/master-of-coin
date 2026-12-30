@@ -13,15 +13,15 @@ use master_of_coin_backend::services::external_writes::guard::GuardedProvider;
 use serde_json::Value;
 use std::path::Path;
 
-const DATE: &str = "2026-12-01T12:00:00Z";
+pub(super) const DATE: &str = "2026-12-01T12:00:00Z";
 
-struct Api {
+pub(super) struct Api {
     server: TestServer,
     token: String,
 }
 
 impl Api {
-    async fn new(fx: &GroupFixture) -> Self {
+    pub(super) async fn new(fx: &GroupFixture) -> Self {
         Self::with_service(fx, fx.service.clone()).await
     }
 
@@ -32,7 +32,7 @@ impl Api {
         }
     }
 
-    async fn send(&self, call: &Call, external_writes: Option<&str>) -> TestResponse {
+    pub(super) async fn send(&self, call: &Call, external_writes: Option<&str>) -> TestResponse {
         let bearer = HeaderValue::from_str(&format!("Bearer {}", self.token)).unwrap();
         let mut request = self
             .server
@@ -51,7 +51,7 @@ impl Api {
     }
 
     /// The list for `call`, and the header that confirms it.
-    async fn ask(&self, call: &Call) -> (Vec<Value>, String) {
+    pub(super) async fn ask(&self, call: &Call) -> (Vec<Value>, String) {
         let response = self.send(call, Some("ask")).await;
         assert_status(&response, 428);
         let body: Value = extract_json(response);
@@ -62,13 +62,13 @@ impl Api {
     }
 }
 
-struct Call {
+pub(super) struct Call {
     method: Method,
     path: String,
     body: Option<Value>,
 }
 
-fn call(method: Method, path: impl Into<String>, body: Value) -> Call {
+pub(super) fn call(method: Method, path: impl Into<String>, body: Value) -> Call {
     Call {
         method,
         path: path.into(),
@@ -77,7 +77,7 @@ fn call(method: Method, path: impl Into<String>, body: Value) -> Call {
 }
 
 /// How many writes the stub received, by kind.
-fn sent(stub: &StubSplitProvider) -> [usize; 4] {
+pub(super) fn sent(stub: &StubSplitProvider) -> [usize; 4] {
     [
         stub.created_count(),
         stub.updated_expense_ids().len(),
@@ -86,7 +86,7 @@ fn sent(stub: &StubSplitProvider) -> [usize; 4] {
     ]
 }
 
-fn splits(fx: &GroupFixture, shares: &[&str]) -> Value {
+pub(super) fn splits(fx: &GroupFixture, shares: &[&str]) -> Value {
     fx.person_ids
         .iter()
         .zip(shares)
@@ -139,7 +139,7 @@ fn stored_amount(fx: &GroupFixture, transaction_id: Uuid) -> BigDecimal {
 }
 
 /// In id order, because tests compare two reads and Postgres promises no order by itself.
-fn titles(fx: &GroupFixture) -> Vec<String> {
+pub(super) fn titles(fx: &GroupFixture) -> Vec<String> {
     transactions::table
         .filter(transactions::user_id.eq(fx.user_id))
         .order(transactions::id)
@@ -148,7 +148,7 @@ fn titles(fx: &GroupFixture) -> Vec<String> {
         .unwrap()
 }
 
-fn last_job_input(fx: &GroupFixture) -> Option<Value> {
+pub(super) fn last_job_input(fx: &GroupFixture) -> Option<Value> {
     background_jobs::table
         .filter(background_jobs::user_id.eq(fx.user_id))
         .order(background_jobs::created_at.desc())
@@ -160,7 +160,7 @@ fn last_job_input(fx: &GroupFixture) -> Option<Value> {
 }
 
 /// Two mapped people, no split group.
-fn fixture() -> GroupFixture {
+pub(super) fn fixture() -> GroupFixture {
     setup_group_fixture(GroupFixtureOptions {
         member_count: 2,
         ..Default::default()

@@ -66,6 +66,9 @@ export interface BulkCreateRequest {
     notes?: string;
     /** Makes the row one side of a transfer; same fields as convert-to-transfer. */
     transfer?: ConvertToTransferRequest;
+    /** Shares are magnitudes; the server signs them. Same rules as on POST /transactions. */
+    splits?: Array<{ person_id: string; amount: number }>;
+    split_group_id?: string;
   }>;
 }
 
@@ -77,5 +80,7 @@ export interface BulkCreateResponse {
     transfers: number;
     failed: number;
     transactions: unknown[]; // TransactionResponse[]
+    /** The job that sends the imported splits to the split providers. */
+    split_sync_job_id?: string;
   };
 }

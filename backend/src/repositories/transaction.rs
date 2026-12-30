@@ -1138,3 +1138,32 @@ pub fn create_transaction_conn(
         .values(&new_transaction)
         .get_result::<Transaction>(conn)?)
 }
+
+/// Which of `transaction_ids` are split with at least one person who is linked to a split
+/// provider, in the given order. There is nothing to sync for the others.
+pub async fn split_with_linked_people(
+    pool: &DbPool,
+    transaction_ids: Vec<Uuid>,
+) -> Result<Vec<Uuid>, ApiError> {
+    use crate::schema::{person_split_configs, transaction_splits};
+    if transaction_ids.is_empty() {
+        return Ok(transaction_ids);
+    }
+    super::in_transaction(pool, "find splits to sync", move |conn| {
+        let linked: std::collections::HashSet<Uuid> = transaction_splits::table
+            .inner_join(
+                person_split_configs::table
+                    .on(person_split_configs::person_id.eq(transaction_splits::person_id)),
+            )
+            .filter(transaction_splits::transaction_id.eq_any(&transaction_ids))
+            .select(transaction_splits::transaction_id)
+            .load::<Uuid>(conn)?
+            .into_iter()
+            .collect();
+        Ok(transaction_ids
+            .into_iter()
+            .filter(|id| linked.contains(id))
+            .collect())
+    })
+    .await
+}

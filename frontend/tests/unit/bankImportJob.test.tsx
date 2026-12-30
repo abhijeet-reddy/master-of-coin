@@ -208,7 +208,11 @@ it('says where a stopped import got to and imports the rest', async () => {
   };
   fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
   await screen.findByText('2 transactions imported.', {}, LONG);
-  expect(post).toHaveBeenLastCalledWith('/bank-providers/imports/job-1/retry');
+  expect(post).toHaveBeenLastCalledWith(
+    '/bank-providers/imports/job-1/retry',
+    undefined,
+    expect.anything()
+  );
   await waitFor(() => expect(told.success).toHaveBeenCalledTimes(1));
 });
 

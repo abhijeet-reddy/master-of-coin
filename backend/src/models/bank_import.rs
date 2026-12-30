@@ -5,7 +5,10 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{BankLinkRequest, CreateTransactionRequest, transfer::ConvertToTransferRequest};
+use super::{
+    BankLinkRequest, CreateTransactionRequest, transaction::TransactionSplitInput,
+    transfer::ConvertToTransferRequest,
+};
 use crate::types::JobStatus;
 
 /// Body of `POST /bank-providers/sync/:job_id/imports`: the reviewed rows of a bank sync.
@@ -36,9 +39,19 @@ pub struct BankImportRow {
     /// The other side, when the row is one side of a transfer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transfer: Option<ConvertToTransferRequest>,
+    /// The people it is split with, under the same rules as on `POST /transactions` (#367).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub splits: Option<Vec<TransactionSplitInput>>,
+    /// The saved group the split was made from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_group_id: Option<Uuid>,
 }
 
 impl BankImportRow {
+    pub fn is_split(&self) -> bool {
+        self.splits.as_ref().is_some_and(|s| !s.is_empty())
+    }
+
     pub fn to_request(&self, account_id: Uuid) -> CreateTransactionRequest {
         CreateTransactionRequest {
             account_id,
@@ -47,9 +60,9 @@ impl BankImportRow {
             amount: self.amount.clone(),
             date: self.date,
             notes: self.notes.clone(),
-            splits: None,
+            splits: self.splits.clone(),
             skip_split_sync: false,
-            split_group_id: None,
+            split_group_id: self.split_group_id,
         }
     }
 }
@@ -63,6 +76,10 @@ pub struct BankImportInput {
     pub sync_job_id: Uuid,
     pub transactions: Vec<BankImportRow>,
     pub links: Vec<BankLinkRequest>,
+    /// The external writes the user confirmed when starting the job (#114). The worker
+    /// sends nothing else. Absent for API callers, who are not asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_writes: Option<Vec<String>>,
 }
 
 /// What a `BANK_IMPORT` job stores in `background_jobs.result`, while it runs too.
@@ -114,6 +131,9 @@ pub struct BankImportItem {
     pub transaction_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The row was imported, but its split did not reach the split provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_error: Option<String>,
 }
 
 /// Response of the routes that queue an import (202 Accepted).

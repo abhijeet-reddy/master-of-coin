@@ -4,6 +4,10 @@
 //! and saves what it did after each one. Every batch goes through
 //! `repositories::bank_sync::import_linked`, which skips rows that are already imported,
 //! so running a row twice (a retry, a double submit) never creates it twice.
+//!
+//! A row's splits are saved with it, then sent to their split provider the way saving a
+//! transaction does (#367). A job started from the web app sends only what the user
+//! confirmed (#114).
 
 use std::collections::HashSet;
 
@@ -11,18 +15,22 @@ use uuid::Uuid;
 
 use crate::DbPool;
 use crate::errors::{ApiError, ApiResult};
+use crate::models::BankLinkRequest;
 use crate::models::background_job::{BackgroundJob, NewBackgroundJob};
 use crate::models::bank_import::{
     BankImportInput, BankImportItem, BankImportReport, BankImportRequest, BankImportRow,
     BankImportStatus, BankImportSummary,
 };
 use crate::models::bank_sync::BankSyncReport;
-use crate::models::{BankLinkRequest, Transaction};
 use crate::repositories;
 use crate::repositories::background_job::BackgroundJobRepository;
 use crate::repositories::bank_sync::{
     ImportOutcomes, LinkExistingRow, LinkRefusal, LinkedImportOutcome, LinkedImportRow, RowFailure,
 };
+use crate::repositories::transfer::CreatedRow;
+use crate::services::bulk_sync_service::MISMATCH_KEPT;
+use crate::services::external_writes::{ConfirmedWrites, guard::GuardedProvider};
+use crate::services::split_sync_service::SplitSyncService;
 use crate::services::transaction_service;
 use crate::types::{JobStatus, JobType};
 use crate::utils::decimal::money_string;
@@ -31,6 +39,8 @@ use crate::utils::decimal::money_string;
 const BATCH: usize = 50;
 
 const ROW_FAULT: &str = "This row could not be saved because of a server error.";
+const SYNC_FAULT: &str =
+    "The split could not be sent because of a server error. Open the transaction to try again.";
 const JOB_FAULT: &str =
     "The import stopped because of a server error. Retry to import the rows that are left.";
 
@@ -38,12 +48,14 @@ const JOB_FAULT: &str =
 
 /// Check the reviewed rows of a finished bank sync and queue their import.
 ///
-/// Mistakes the user can fix are refused here, before a job exists.
+/// Mistakes the user can fix are refused here, before a job exists. `confirmed_writes`
+/// are the external writes the user confirmed, when they were asked.
 pub async fn start(
     pool: &DbPool,
     user_id: Uuid,
     sync_job_id: Uuid,
     request: BankImportRequest,
+    confirmed_writes: Option<Vec<String>>,
 ) -> ApiResult<(BackgroundJob, usize)> {
     if request.transactions.is_empty() && request.links.is_empty() {
         return Err(ApiError::Validation(
@@ -99,12 +111,18 @@ pub async fn start(
             sync_job_id,
             transactions: request.transactions,
             links: request.links,
+            confirmed_writes,
         },
     )
 }
 
 /// Queue a new job with the rows a finished import did not get through.
-pub fn retry(pool: &DbPool, user_id: Uuid, job_id: Uuid) -> ApiResult<(BackgroundJob, usize)> {
+pub fn retry(
+    pool: &DbPool,
+    user_id: Uuid,
+    job_id: Uuid,
+    confirmed_writes: Option<Vec<String>>,
+) -> ApiResult<(BackgroundJob, usize)> {
     let job = own_job(pool, user_id, job_id, JobType::BankImport)?;
     if !job.status.is_terminal() {
         return Err(ApiError::BadRequest(
@@ -135,6 +153,7 @@ pub fn retry(pool: &DbPool, user_id: Uuid, job_id: Uuid) -> ApiResult<(Backgroun
             "Every row of this import went through. There is nothing to retry.".to_string(),
         ));
     }
+    input.confirmed_writes = confirmed_writes;
     queue(pool, user_id, Some(job_id), input)
 }
 
@@ -199,16 +218,27 @@ fn parse_input(input: Option<serde_json::Value>) -> Result<BankImportInput, serd
 /// before it stopped stays, and stays listed in the job's result.
 pub async fn run_job(
     pool: &DbPool,
+    split_sync: Option<&SplitSyncService>,
     job_id: Uuid,
     user_id: Uuid,
     input: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
-    let input = parse_input(input).map_err(|e| {
+    let mut input = parse_input(input).map_err(|e| {
         tracing::error!("Unreadable input of bank import {}: {}", job_id, e);
         "This import could not be read. Open the bank sync and review it again.".to_string()
     })?;
 
-    let report = import(pool, user_id, input, |report| {
+    let guarded = input
+        .confirmed_writes
+        .take()
+        .map(ConfirmedWrites::new)
+        .zip(split_sync)
+        .map(|(confirmed, service)| {
+            service.with_wrapped_providers(|p| GuardedProvider::wrap(p, confirmed.clone()))
+        });
+    let split_sync = guarded.as_ref().or(split_sync);
+
+    let report = import(pool, split_sync, user_id, input, |report| {
         // Progress is only for looking at, so failing to save it must not stop the import.
         let saved = to_json(report)
             .and_then(|json| BackgroundJobRepository::update_progress(pool, job_id, json));
@@ -232,11 +262,12 @@ fn to_json(report: &BankImportReport) -> ApiResult<serde_json::Value> {
     })
 }
 
-/// Import everything in `input`, calling `on_progress` before the first batch and after
-/// each one. A row that can't be saved is reported and the others go on; `Err` means the
-/// import could not continue at all.
+/// Import everything in `input`, calling `on_progress` before the first batch, after each
+/// one and after each split that was sent. A row that can't be saved is reported and the
+/// others go on; `Err` means the import could not continue at all.
 pub async fn import(
     pool: &DbPool,
+    split_sync: Option<&SplitSyncService>,
     user_id: Uuid,
     input: BankImportInput,
     on_progress: impl Fn(&BankImportReport),
@@ -249,6 +280,8 @@ pub async fn import(
         items: Vec::new(),
     };
     on_progress(&report);
+    // One provider-groups listing for the whole import.
+    let split_sync = split_sync.map(SplitSyncService::for_sync_run);
 
     for links in input.links.chunks(BATCH) {
         for item in import_links(pool, user_id, input.bank_provider_id, links).await? {
@@ -258,8 +291,27 @@ pub async fn import(
     }
     for rows in input.transactions.chunks(BATCH) {
         let items = import_rows(pool, user_id, &input, rows).await?;
-        for (item, row) in items.into_iter().zip(rows) {
+        let to_sync = match &split_sync {
+            Some(_) => {
+                let split = items
+                    .iter()
+                    .zip(rows)
+                    .filter(|(_, row)| row.is_split())
+                    .filter_map(|(item, _)| item.transaction_id)
+                    .collect();
+                repositories::transaction::split_with_linked_people(pool, split).await?
+            }
+            None => Vec::new(),
+        };
+        for (mut item, row) in items.into_iter().zip(rows) {
+            let sent = item.transaction_id.filter(|id| to_sync.contains(id));
+            if let (Some(service), Some(id)) = (&split_sync, sent) {
+                item.sync_error = sync_split(service, id).await.err();
+            }
             report.add(item, row.transfer.is_some());
+            if sent.is_some() {
+                on_progress(&report);
+            }
         }
         on_progress(&report);
     }
@@ -274,6 +326,26 @@ pub async fn import(
         s.failed
     );
     Ok(report)
+}
+
+/// Send one imported split to its provider, as saving a transaction does. The import
+/// stands whatever happens here: `Err` is the reason to show, and the sync record keeps it.
+async fn sync_split(service: &SplitSyncService, transaction_id: Uuid) -> Result<(), String> {
+    match service.sync_transaction(transaction_id).await {
+        Ok(result) if result["status"] == "mismatch" => Err(MISMATCH_KEPT.to_string()),
+        Ok(_) => Ok(()),
+        Err(e) => {
+            tracing::warn!(
+                "Split of imported transaction {} not synced: {}",
+                transaction_id,
+                e
+            );
+            Err(match e {
+                ApiError::External(reason) => reason,
+                other => other.reason_or(SYNC_FAULT),
+            })
+        }
+    }
 }
 
 impl BankImportReport {
@@ -359,6 +431,7 @@ async fn import_links(
                 amount,
                 date,
                 error,
+                sync_error: None,
             }
         })
         .collect())
@@ -426,12 +499,13 @@ fn row_item(row: &BankImportRow, status: BankImportStatus) -> BankImportItem {
         date: Some(row.date),
         transaction_id: None,
         error: None,
+        sync_error: None,
     }
 }
 
-fn created(row: &BankImportRow, transaction: Transaction) -> BankImportItem {
+fn created(row: &BankImportRow, created: CreatedRow) -> BankImportItem {
     BankImportItem {
-        transaction_id: Some(transaction.id),
+        transaction_id: Some(created.transaction.id),
         ..row_item(row, BankImportStatus::Created)
     }
 }
@@ -439,6 +513,15 @@ fn created(row: &BankImportRow, transaction: Transaction) -> BankImportItem {
 fn failed(row: &BankImportRow, error: &ApiError) -> BankImportItem {
     let reason = match error {
         // Gone before the check, or between the check and the write.
+        ApiError::Database(
+            diesel::result::Error::NotFound
+            | diesel::result::Error::DatabaseError(
+                diesel::result::DatabaseErrorKind::ForeignKeyViolation,
+                _,
+            ),
+        ) if row.is_split() => {
+            "Its category, or someone it is split with, no longer exists.".to_string()
+        }
         ApiError::Database(
             diesel::result::Error::NotFound
             | diesel::result::Error::DatabaseError(

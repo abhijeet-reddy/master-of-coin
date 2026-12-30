@@ -9,8 +9,8 @@ use crate::{
     DbPool,
     errors::ApiError,
     models::bank_sync::BankSyncRecord,
-    models::transaction::{NewTransaction, Transaction},
-    repositories::transfer::{OtherLeg, join_transfer_conn, lock_transactions_conn},
+    models::transaction::Transaction,
+    repositories::transfer::{CreatedRow, ImportRow, join_transfer_conn, lock_transactions_conn},
     schema::{bank_providers, bank_sync_records, bank_sync_superseded_links, transactions},
 };
 
@@ -156,16 +156,15 @@ pub struct ImportOutcomes {
 /// One bank transaction to import: its external ID and the local transaction to create.
 pub struct LinkedImportRow {
     pub external_id: String,
-    pub transaction: NewTransaction,
-    /// Also make the new transaction one side of a transfer (#184).
-    pub transfer: Option<OtherLeg>,
+    pub row: ImportRow,
 }
 
 /// What happened to one [`LinkedImportRow`].
 #[derive(Debug)]
 pub enum LinkedImportOutcome {
-    /// The transaction, its sync record and its transfer (if any) were created together.
-    Created(Transaction),
+    /// The transaction, its sync record and its transfer or splits (if any) were created
+    /// together.
+    Created(CreatedRow),
     /// The external ID is already linked to a live transaction; nothing was created.
     AlreadyImported,
     /// Writing the row failed and its savepoint was rolled back (nothing kept).
@@ -187,8 +186,8 @@ pub enum RowFailure {
 /// (`SELECT ... FOR UPDATE`), so concurrent imports for the same connection run
 /// one at a time. Already-linked external IDs are loaded live (never from a saved
 /// job result) and skipped. Each transaction is created together with its sync
-/// record, and its transfer when it is one, inside a savepoint, so a failed write
-/// never leaves an unlinked transaction or half a transfer behind.
+/// record, and its transfer or splits when it has them, inside a savepoint, so a failed
+/// write never leaves an unlinked transaction or half a transfer behind.
 ///
 /// `links` attach bank transactions to transactions that already exist (#183).
 /// They write only the sync record, never the transaction. Every rule is checked
@@ -227,7 +226,7 @@ pub async fn import_linked(
                 .map(|l| l.transaction_id)
                 .chain(
                     rows.iter()
-                        .filter_map(|r| r.transfer.as_ref()?.existing_id()),
+                        .filter_map(|r| r.row.transfer.as_ref()?.existing_id()),
                 )
                 .collect();
             lock_transactions_conn(conn, user_id, &existing)?;
@@ -426,28 +425,38 @@ fn point_record(
     Ok(true)
 }
 
-/// Create one transaction, its sync record and its transfer inside a savepoint.
+/// Create one transaction, its sync record and its transfer or splits inside a savepoint.
 ///
 /// When the bank transaction is already linked to a live transaction (see
 /// [`point_record`]) the new transaction is rolled back and this is `Ok(None)`.
 fn insert_linked(
     conn: &mut PgConnection,
     bank_provider_id: Uuid,
-    row: LinkedImportRow,
-) -> Result<Option<Transaction>, ApiError> {
+    LinkedImportRow { external_id, row }: LinkedImportRow,
+) -> Result<Option<CreatedRow>, ApiError> {
     let result = conn.transaction::<_, RowRollback, _>(|conn| {
+        row.splits
+            .check(conn)
+            .map_err(|e| RowRollback::Failed(e.about(&row.transaction.title)))?;
         let created = diesel::insert_into(transactions::table)
             .values(&row.transaction)
             .get_result::<Transaction>(conn)?;
 
-        if !point_record(conn, bank_provider_id, &row.external_id, created.id)? {
+        if !point_record(conn, bank_provider_id, &external_id, created.id)? {
             return Err(RowRollback::AlreadyLinked);
         }
         if let Some(other) = row.transfer {
             join_transfer_conn(conn, &created, other)
                 .map_err(|e| RowRollback::Failed(e.about(&created.title)))?;
         }
-        Ok(created)
+        let splits = row
+            .splits
+            .write(conn, &created)
+            .map_err(RowRollback::Failed)?;
+        Ok(CreatedRow {
+            transaction: created,
+            splits,
+        })
     });
 
     match result {

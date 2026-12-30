@@ -5,11 +5,16 @@ use crate::{
     models::{
         CreateTransactionRequest, DeleteTransactionQuery, TransactionFilter, TransactionResponse,
         UpdateTransactionRequest,
+        background_job::NewBackgroundJob,
+        bulk_sync::{BulkSyncRequest, SyncAction, SyncItem},
         transaction::{BulkDeleteTransactionsRequest, BulkDeleteTransactionsResponse},
+        transaction_split::TransactionSplitResponse,
     },
+    repositories::{self, background_job::BackgroundJobRepository},
     services::{
         debt_transaction_service, split_sync_service::SplitSyncService, transaction_service,
     },
+    types::{JobStatus, JobType},
 };
 use axum::{
     Json,
@@ -255,6 +260,9 @@ pub async fn restore(
 ///
 /// Validates all transactions upfront, verifies ownership in batch,
 /// then inserts all rows in a single atomic SQL statement.
+///
+/// Splits of the new transactions are sent to their providers by a bulk sync job (#367):
+/// each one takes a few provider calls, too long to wait for with a whole statement.
 pub async fn bulk_create(
     State(state): State<AppState>,
     Extension(auth_context): Extension<AuthContext>,
@@ -280,6 +288,17 @@ pub async fn bulk_create(
     )
     .await?;
 
+    let split_ids = created_transactions
+        .transactions
+        .iter()
+        .filter(|t| {
+            let to_sync = |s: &TransactionSplitResponse| !s.sync_skipped;
+            t.splits.as_ref().is_some_and(|s| s.iter().any(to_sync))
+        })
+        .map(|t| t.id)
+        .collect();
+    let split_sync_job_id = queue_split_sync(&state, user_id, split_ids).await;
+
     let count = created_transactions.transactions.len();
     let errors = created_transactions.skipped_errors();
 
@@ -293,8 +312,58 @@ pub async fn bulk_create(
             errors,
             linked: created_transactions.linked,
             link_errors: created_transactions.link_errors,
+            split_sync_job_id,
         },
     }))
+}
+
+/// Queue the sync of imported splits. The transactions are saved by now, so a failure
+/// here is only logged: an error would invite the caller to import them again.
+async fn queue_split_sync(
+    state: &AppState,
+    user_id: Uuid,
+    transaction_ids: Vec<Uuid>,
+) -> Option<Uuid> {
+    state.split_sync.as_ref()?;
+    let queued = async {
+        let ids =
+            repositories::transaction::split_with_linked_people(&state.db, transaction_ids).await?;
+        if ids.is_empty() {
+            return Ok(None);
+        }
+        let request = BulkSyncRequest {
+            items: ids
+                .into_iter()
+                .map(|id| SyncItem {
+                    action: SyncAction::Push,
+                    transaction_id: Some(id),
+                    external_expense_id: None,
+                    provider_type: None,
+                })
+                .collect(),
+            confirmed_writes: state.external_writes.tokens_for_job(),
+            keep_mismatches: true,
+        };
+        let input = serde_json::to_value(&request).map_err(|e| {
+            tracing::error!("Failed to serialize bulk sync input: {}", e);
+            ApiError::Internal
+        })?;
+        let job = BackgroundJobRepository::create_job(
+            &state.db,
+            NewBackgroundJob {
+                user_id,
+                job_type: JobType::BulkSync,
+                status: JobStatus::Pending,
+                previous_job_id: None,
+                input: Some(input),
+            },
+        )?;
+        Ok::<_, ApiError>(Some(job.id))
+    };
+    queued.await.unwrap_or_else(|e| {
+        tracing::error!("Imported splits were not queued for sync: {}", e);
+        None
+    })
 }
 
 // --- Split Sync Helper Functions ---

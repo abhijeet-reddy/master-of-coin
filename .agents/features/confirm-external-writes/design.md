@@ -49,7 +49,7 @@ A token is a hash of everything the provider call sends. The recorder and the gu
 
 ### Jobs
 
-A job runs later, so the rehearsal looks for jobs the request queued. A bulk sync is run through the recorder item by item (20 s at most; the rest is listed as a number). Its tokens are saved in the job's `input.confirmed_writes`, and the worker applies the same guard.
+A job runs later, so the rehearsal looks for jobs the request queued. A bulk sync is run through the recorder item by item (20 s at most; the rest is listed as a number). Its tokens are saved in the job's `input.confirmed_writes`, and the worker applies the same guard. The split rows of a bank import are handled the same way (#367).
 
 ### When something was missed
 

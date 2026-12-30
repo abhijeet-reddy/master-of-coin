@@ -82,7 +82,7 @@ impl Bank {
     async fn work(&self, job_id: Uuid) -> Value {
         let pool = get_test_db_pool();
         let job = BackgroundJobRepository::update_running(&pool, job_id).unwrap();
-        match bank_import_service::run_job(&pool, job.id, job.user_id, job.input).await {
+        match bank_import_service::run_job(&pool, None, job.id, job.user_id, job.input).await {
             Ok(result) => BackgroundJobRepository::update_completed(&pool, job_id, result),
             Err(error) => BackgroundJobRepository::update_failed(&pool, job_id, &error),
         }
@@ -277,7 +277,7 @@ async fn test_import_that_stops_halfway_keeps_its_progress_and_retries_the_rest(
     let input: BankImportInput = serde_json::from_value(job.input.unwrap()).unwrap();
     let seen = RefCell::new(Vec::new());
     // The connection goes away after the first batch.
-    let stopped = bank_import_service::import(&pool, b.user_id, input, |report| {
+    let stopped = bank_import_service::import(&pool, None, b.user_id, input, |report| {
         seen.borrow_mut().push(report.summary.processed);
         let saved = serde_json::to_value(report).unwrap();
         BackgroundJobRepository::update_progress(&pool, job_id, saved).unwrap();
@@ -324,7 +324,7 @@ async fn test_import_saves_progress_while_it_runs() {
     // run_job alone, without the worker marking the job completed.
     let pool = get_test_db_pool();
     let job = BackgroundJobRepository::update_running(&pool, job_id).unwrap();
-    bank_import_service::run_job(&pool, job_id, b.user_id, job.input)
+    bank_import_service::run_job(&pool, None, job_id, b.user_id, job.input)
         .await
         .unwrap();
     let saved = BackgroundJobRepository::find_by_id(&pool, job_id)

@@ -19,6 +19,9 @@ use crate::schema::transaction_splits;
 use crate::services::split_sync_service::SplitSyncService;
 use crate::types::SplitProviderType;
 
+/// Why a split was not sent when an expense like it is already there (#367).
+pub const MISMATCH_KEPT: &str = "An expense with this total is already on the split provider, with different shares. Open the transaction to choose which one is right.";
+
 /// Execute a bulk sync job.
 ///
 /// Iterates through each item, dispatches to the appropriate
@@ -41,6 +44,18 @@ pub async fn execute_bulk_sync(
     pool: &DbPool,
     user_id: Uuid,
     items: Vec<SyncItem>,
+) -> BulkSyncReport {
+    run_bulk_sync(sync_service, pool, user_id, items, false).await
+}
+
+/// [`execute_bulk_sync`], where `keep_mismatches` is
+/// [`BulkSyncRequest::keep_mismatches`](crate::models::bulk_sync::BulkSyncRequest).
+pub async fn run_bulk_sync(
+    sync_service: &SplitSyncService,
+    pool: &DbPool,
+    user_id: Uuid,
+    items: Vec<SyncItem>,
+    keep_mismatches: bool,
 ) -> BulkSyncReport {
     // One provider-groups cache for the whole job, so N grouped pushes make one
     // `get_groups` call per provider rather than N (#113).
@@ -77,6 +92,7 @@ pub async fn execute_bulk_sync(
                     user_id,
                     transaction_id,
                     item.provider_type,
+                    keep_mismatches,
                 )
                 .await
             }
@@ -150,6 +166,7 @@ async fn execute_push(
     user_id: Uuid,
     transaction_id: Uuid,
     provider_type: Option<SplitProviderType>,
+    keep_mismatches: bool,
 ) -> Result<SyncItemResult, String> {
     // The sync service works on ids alone, so the owner is checked here (#231).
     repositories::transaction::ensure_owned(pool, transaction_id, user_id)
@@ -170,6 +187,9 @@ async fn execute_push(
         .and_then(|v| v.as_str())
         .unwrap_or("unknown");
 
+    if status == "mismatch" && keep_mismatches {
+        return Err(MISMATCH_KEPT.to_string());
+    }
     if status == "mismatch" {
         // Extract external_expense_id from the mismatch response and force-push. A
         // transaction split across providers reports every provider's result under

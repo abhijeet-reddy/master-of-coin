@@ -4,7 +4,7 @@ import { apiClient } from './client';
 import type { BulkSyncRequest, StartSyncJobResponse, BulkSyncJobResponse } from './types';
 
 /** The server previews every item before it asks for a confirmation (#114). */
-const PREVIEW_TIMEOUT = 45_000;
+export const PREVIEW_TIMEOUT = 45_000;
 
 /**
  * Start a new bulk sync job

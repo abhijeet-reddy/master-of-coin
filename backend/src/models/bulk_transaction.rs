@@ -21,7 +21,8 @@ pub struct BulkCreateRequest {
 pub struct BulkCreateRow {
     #[serde(flatten)]
     pub transaction: CreateTransactionRequest,
-    /// The other side, with the same fields and rules as convert-to-transfer.
+    /// The other side, with the same fields and rules as convert-to-transfer. A row
+    /// can't have both this and `splits`.
     #[serde(default)]
     pub transfer: Option<ConvertToTransferRequest>,
 }
@@ -86,6 +87,9 @@ pub struct BulkCreateData {
     /// Links that were refused; nothing was changed for these
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub link_errors: Vec<BankLinkError>,
+    /// The background job that sends the imported splits to the split providers (#367)
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub split_sync_job_id: Option<Uuid>,
 }
 
 /// Why one requested bank link was refused

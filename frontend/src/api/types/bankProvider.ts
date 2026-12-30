@@ -112,6 +112,9 @@ export interface BankImportRequest {
     notes?: string;
     /** Makes the row one side of a transfer; same fields as convert-to-transfer. */
     transfer?: ConvertToTransferRequest;
+    /** Shares are magnitudes; the server signs them. Same rules as on POST /transactions. */
+    splits?: Array<{ person_id: string; amount: number }>;
+    split_group_id?: string;
   }>;
   /** Bank rows to attach to transactions that already exist; nothing is created for these. */
   links: Array<{ external_transaction_id: string; transaction_id: string }>;
@@ -136,6 +139,8 @@ export interface BankImportItem {
   /** The transaction created or linked. */
   transaction_id?: string;
   error?: string;
+  /** The row was imported, but its split did not reach the split provider. */
+  sync_error?: string;
 }
 
 export interface BankImportSummary {

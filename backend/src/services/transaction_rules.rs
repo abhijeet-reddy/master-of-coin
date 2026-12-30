@@ -33,6 +33,9 @@
 //! - **The provider push**: create pushes unless `skip_split_sync`; update always calls
 //!   `sync_on_update`, which skips a `sync_skipped` transaction itself (#91/#92).
 //!
+//! Imports (#367) create transactions too, many at a time. They and
+//! `create_transaction` share [`SplitPlan`], so the "Create" column is one piece of code.
+//!
 //! ⛔ Any change to either write path re-checks this table. A rule that applies to both
 //! belongs in this module, not in a second copy.
 
@@ -45,7 +48,10 @@ use uuid::Uuid;
 use crate::{
     DbPool,
     errors::ApiError,
-    models::{Person, TransactionSplit, transaction::TransactionSplitInput},
+    models::{
+        NewTransactionSplit, Person, Transaction, TransactionSplit,
+        transaction::TransactionSplitInput,
+    },
     repositories,
 };
 
@@ -328,4 +334,87 @@ pub fn check_split_rows(
     }
 
     Ok(())
+}
+
+/// The split rows of ONE new transaction. Everything that creates a transaction with
+/// splits builds this, runs [`Self::check`] before its first write and then
+/// [`Self::write`], in one database transaction.
+///
+/// The default has no splits.
+#[derive(Debug, Clone, Default)]
+pub struct SplitPlan {
+    user_id: Uuid,
+    shares: Option<Vec<SplitShare>>,
+    membership: Option<MembershipCheck>,
+    sync_skipped: bool,
+}
+
+impl SplitPlan {
+    /// Applies the rules that need no database. `group_members` are those of the
+    /// transaction's group, from [`resolve_group_members`].
+    pub fn new(
+        user_id: Uuid,
+        inputs: Option<Vec<TransactionSplitInput>>,
+        amount: &BigDecimal,
+        group_members: Option<&[Uuid]>,
+        sync_skipped: bool,
+    ) -> Result<Self, ApiError> {
+        let shares = split_shares(inputs)?;
+        if let Some(shares) = &shares {
+            let amounts: Vec<BigDecimal> = shares.iter().map(|(_, share)| share.clone()).collect();
+            check_split_sum(&amounts, amount)?;
+        }
+        let membership = match (group_members, &shares) {
+            (Some(members), Some(shares)) => Some(MembershipCheck::for_create(members, shares)),
+            _ => None,
+        };
+        Ok(Self {
+            user_id,
+            shares,
+            membership,
+            sync_skipped,
+        })
+    }
+
+    /// Nobody to split with.
+    pub fn is_empty(&self) -> bool {
+        self.shares.as_ref().is_none_or(Vec::is_empty)
+    }
+
+    /// The rules that read the database.
+    pub fn check(&self, conn: &mut PgConnection) -> Result<(), ApiError> {
+        check_split_rows(
+            conn,
+            self.user_id,
+            self.shares.as_deref(),
+            self.membership.as_ref(),
+        )
+    }
+
+    /// Writes the rows of `transaction`. `None` when no splits were sent at all.
+    pub fn write(
+        self,
+        conn: &mut PgConnection,
+        transaction: &Transaction,
+    ) -> Result<Option<Vec<TransactionSplit>>, ApiError> {
+        let sync_skipped = self.sync_skipped;
+        self.shares
+            .map(|shares| {
+                shares
+                    .into_iter()
+                    .map(|(person_id, share)| {
+                        repositories::transaction::create_split_conn(
+                            conn,
+                            NewTransactionSplit {
+                                transaction_id: transaction.id,
+                                person_id,
+                                amount: signed_share(&transaction.amount, &share),
+                                sync_skipped,
+                            },
+                        )
+                    })
+                    .collect()
+            })
+            .transpose()
+    }
 }

@@ -25,6 +25,14 @@ import {
   type RowEdits,
   type RowTransfers,
 } from '../lib/importModel';
+import {
+  equalDraft,
+  followAmount,
+  splitTotals,
+  type RowSplits,
+  type SplitDraft,
+  type SplitWith,
+} from '../lib/importSplits';
 import { emptyCounterpart, type CounterpartDraft } from '../forms/transferForm';
 import { invalidateAfterWrite } from './useTxMutations';
 
@@ -65,6 +73,7 @@ interface State {
   selected: ReadonlySet<string>;
   choices: RowChoices;
   transfers: RowTransfers;
+  splits: RowSplits;
   /** The bank sync the rows came from. */
   syncJobId?: string;
   /** The job importing them, once it is queued. */
@@ -82,6 +91,9 @@ type Action =
   | { type: 'choose'; id: string; choice: RowChoice }
   | { type: 'markTransfer'; id: string; on: boolean; categoryId?: string }
   | { type: 'counterpart'; id: string; patch: Partial<CounterpartDraft> }
+  | { type: 'markSplit'; id: string; on: boolean }
+  | { type: 'split'; id: string; patch: Partial<SplitDraft> }
+  | { type: 'splitSelected'; with: SplitWith }
   | { type: 'queued'; jobId: string }
   | { type: 'done'; result: BulkCreateResponse['data'] }
   | { type: 'back' }
@@ -95,6 +107,7 @@ const initial = (accountId = ''): State => ({
   selected: new Set(),
   choices: {},
   transfers: {},
+  splits: {},
   importJobId: null,
   result: null,
 });
@@ -110,6 +123,37 @@ const categoryOf = (s: State, id: string) =>
     ? s.edits[id].category_id
     : s.rows.find((r) => r.temp_id === id)?.category_id;
 
+/** The row's amount as the user sees it. */
+const amountOf = (s: State, id: string) =>
+  s.edits[id]?.amount ?? s.rows.find((r) => r.temp_id === id)?.amount ?? '';
+
+const without = <T>(map: Readonly<Record<string, T>>, id: string): Record<string, T> => {
+  const next = { ...map };
+  delete next[id];
+  return next;
+};
+
+/** A row is a transfer or a split, never both: marking it as one drops the other. */
+function markSplit(s: State, id: string, on: boolean): State {
+  if (!on) return { ...s, splits: without(s.splits, id) };
+  // One person to pick, with the share they get if nobody else is added.
+  const draft = equalDraft(amountOf(s, id), { groupId: '', personIds: [''] });
+  return { ...markTransfer(s, id, false), splits: { ...s.splits, [id]: draft } };
+}
+
+/** The same people on every ticked row, each row divided by itself. Transfers stay as they are. */
+function splitSelected(s: State, who: SplitWith): State {
+  const splits = { ...s.splits };
+  for (const id of s.selected) if (!s.transfers[id]) splits[id] = equalDraft(amountOf(s, id), who);
+  return { ...s, splits };
+}
+
+/** Shares that were divided equally follow the row's amount. */
+const followEdit = (s: State, id: string, amount: string | undefined): RowSplits =>
+  amount !== undefined && s.splits[id]
+    ? { ...s.splits, [id]: followAmount(s.splits[id], amount) }
+    : s.splits;
+
 function markTransfer(s: State, id: string, on: boolean, categoryId?: string): State {
   const current = categoryOf(s, id);
   if (on) {
@@ -118,6 +162,7 @@ function markTransfer(s: State, id: string, on: boolean, categoryId?: string): S
     return {
       ...s,
       transfers: { ...s.transfers, [id]: { ...emptyCounterpart, filledCategory: fill } },
+      splits: without(s.splits, id),
       edits: fill ? patchRow(s, id, { category_id: fill }) : s.edits,
     };
   }
@@ -154,6 +199,7 @@ function reducer(s: State, a: Action): State {
           'amount' in a.patch || 'date' in a.patch
             ? patchCounterpart(s, a.id, { candidateId: null, nothingToLink: false })
             : s.transfers,
+        splits: followEdit(s, a.id, a.patch.amount),
       };
     case 'editSelected':
       return { ...s, edits: editSelected(s.edits, s.selected, a.patch) };
@@ -175,6 +221,14 @@ function reducer(s: State, a: Action): State {
       return markTransfer(s, a.id, a.on, a.categoryId);
     case 'counterpart':
       return { ...s, transfers: patchCounterpart(s, a.id, a.patch) };
+    case 'markSplit':
+      return markSplit(s, a.id, a.on);
+    case 'split':
+      return s.splits[a.id]
+        ? { ...s, splits: { ...s.splits, [a.id]: { ...s.splits[a.id], ...a.patch } } }
+        : s;
+    case 'splitSelected':
+      return splitSelected(s, a.with);
     case 'queued':
       return { ...s, step: ImportStep.Importing, importJobId: a.jobId };
     case 'done':
@@ -211,14 +265,17 @@ export function useImport(defaultAccountId = '', preload?: ImportPreload) {
 
   const commit = useMutation({
     mutationFn: async () => {
-      const { accountId, rows, edits, selected, choices, transfers, syncJobId } = state;
+      const { accountId, rows, edits, selected, choices, transfers, splits, syncJobId } = state;
       if (syncJobId) {
-        const request = buildBankImport(rows, edits, selected, choices, transfers);
+        const request = buildBankImport(rows, edits, selected, choices, {
+          transfers,
+          splits,
+        });
         queued(await startBankImport(syncJobId, request));
         return;
       }
       const res = await bulkCreateTransactions(
-        buildBulkRequest(accountId, rows, edits, selected, transfers)
+        buildBulkRequest(accountId, rows, edits, selected, { transfers, splits })
       );
       if (!res.success || !res.data) throw new Error('The import did not complete.');
       dispatch({ type: 'done', result: res.data });
@@ -246,6 +303,15 @@ export function useImport(defaultAccountId = '', preload?: ImportPreload) {
     [state.selected, state.transfers]
   );
 
+  const splits = useMemo(
+    () => splitTotals(view, state.selected, state.splits),
+    [view, state.selected, state.splits]
+  );
+
+  const setSplit = useCallback(
+    (id: string, patch: Partial<SplitDraft>) => dispatch({ type: 'split', id, patch }),
+    []
+  );
   const setCounterpart = useCallback(
     (id: string, patch: Partial<CounterpartDraft>) => dispatch({ type: 'counterpart', id, patch }),
     []
@@ -269,6 +335,7 @@ export function useImport(defaultAccountId = '', preload?: ImportPreload) {
     rows: view,
     summary,
     transfers,
+    splits,
     parse,
     commit,
     retry,
@@ -283,6 +350,9 @@ export function useImport(defaultAccountId = '', preload?: ImportPreload) {
     markTransfer: (id: string, on: boolean, categoryId?: string) =>
       dispatch({ type: 'markTransfer', id, on, categoryId }),
     setCounterpart,
+    markSplit: (id: string, on: boolean) => dispatch({ type: 'markSplit', id, on }),
+    setSplit,
+    splitSelected: (who: SplitWith) => dispatch({ type: 'splitSelected', with: who }),
     back: () => {
       parse.reset();
       dispatch({ type: 'back' });

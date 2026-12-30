@@ -1,5 +1,6 @@
 /** Bank provider API service */
 
+import { PREVIEW_TIMEOUT } from './bulkSync';
 import { apiClient } from './client';
 import type {
   BankProvider,
@@ -95,7 +96,8 @@ export async function startBankImport(
 ): Promise<StartBankImportResponse> {
   const response = await apiClient.post<StartBankImportResponse>(
     `/bank-providers/sync/${syncJobId}/imports`,
-    request
+    request,
+    { timeout: PREVIEW_TIMEOUT }
   );
   return response.data;
 }
@@ -107,7 +109,9 @@ export async function startBankImport(
  */
 export async function retryBankImport(jobId: string): Promise<StartBankImportResponse> {
   const response = await apiClient.post<StartBankImportResponse>(
-    `/bank-providers/imports/${jobId}/retry`
+    `/bank-providers/imports/${jobId}/retry`,
+    undefined,
+    { timeout: PREVIEW_TIMEOUT }
   );
   return response.data;
 }

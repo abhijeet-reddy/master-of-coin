@@ -85,7 +85,7 @@ pub enum TransactionType {
     Transfer,
 }
 
-#[derive(Debug, Clone, Deserialize, Validate)]
+#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 pub struct TransactionSplitInput {
     pub person_id: Uuid,
     /// Amount must be positive and non-zero

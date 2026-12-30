@@ -22,14 +22,15 @@ use super::{
 use crate::errors::{ApiError, ApiResult};
 use crate::models::SplitProvider as SplitProviderModel;
 use crate::models::background_job::BackgroundJob;
+use crate::models::bank_import::{BankImportInput, BankImportRow};
 use crate::models::bulk_sync::BulkSyncRequest;
 use crate::schema::{
     accounts, background_jobs, bank_providers, people, person_split_configs, split_providers,
     split_sync_records, transaction_splits, transactions,
 };
-use crate::services::bulk_sync_service;
 use crate::services::split_provider::{ExternalExpenseDetail, expense_url};
 use crate::services::split_sync_service::SplitSyncService;
+use crate::services::{bank_import_service, bulk_sync_service};
 use crate::types::{JobType, SplitProviderType};
 use crate::{AppState, DbPool};
 
@@ -38,7 +39,8 @@ const MAX_REHEARSALS: usize = 4;
 static REHEARSALS: LazyLock<Arc<Semaphore>> =
     LazyLock::new(|| Arc::new(Semaphore::new(MAX_REHEARSALS)));
 
-/// Time a bulk sync may take to rehearse. The items left over are listed as a number.
+/// Time a bulk sync, or the splits of an import, may take to rehearse. The items left over
+/// are listed as a number.
 const BULK_SYNC_BUDGET: Duration = Duration::from_secs(20);
 
 /// Everything runs on ONE connection, so a function that asks the pool for a second one
@@ -214,8 +216,13 @@ impl Rehearsal {
             match job.job_type {
                 // Only reads and compares.
                 JobType::DriftDetection => {}
-                // Writes transactions here and nothing at the bank.
-                JobType::BankImport => {}
+                // Writes nothing at the bank, but its splits go to their providers.
+                JobType::BankImport => {
+                    if let Some(service) = self.state.split_sync.as_ref() {
+                        self.rehearse_bank_import(service, user_id, job.input, extra)
+                            .await;
+                    }
+                }
                 JobType::BulkSync => {
                     if let Some(service) = self.state.split_sync.as_ref() {
                         self.rehearse_bulk_sync(service, user_id, job.input, extra)
@@ -249,23 +256,57 @@ impl Rehearsal {
         let started = Instant::now();
         let mut items = request.items.into_iter();
         for item in items.by_ref() {
-            bulk_sync_service::execute_bulk_sync(service, &self.state.db, user_id, vec![item])
-                .await;
+            bulk_sync_service::run_bulk_sync(
+                service,
+                &self.state.db,
+                user_id,
+                vec![item],
+                request.keep_mismatches,
+            )
+            .await;
             if started.elapsed() > BULK_SYNC_BUDGET {
                 break;
             }
         }
-        match items.len() {
-            0 => {}
-            left => extra.push(unpreviewed(
-                format!(
-                    "Sync {} more transaction{}",
-                    left,
-                    if left == 1 { "" } else { "s" }
-                ),
-                "There were too many to preview, so what these change is not listed.",
-            )),
+        extra.extend(too_many(items.len()));
+    }
+
+    /// Import the rows that have splits, which sends those splits.
+    async fn rehearse_bank_import(
+        &self,
+        service: &SplitSyncService,
+        user_id: Uuid,
+        input: Option<serde_json::Value>,
+        extra: &mut Vec<ExternalWrite>,
+    ) {
+        // Input the worker cannot read either: the job fails and writes nothing.
+        let Some(Ok(mut input)) = input.map(serde_json::from_value::<BankImportInput>) else {
+            return;
+        };
+        let rows = std::mem::take(&mut input.transactions);
+        input.links.clear();
+        let started = Instant::now();
+        let mut rows = rows.into_iter().filter(BankImportRow::is_split);
+        let mut stopped = 0;
+        for row in rows.by_ref() {
+            let one = BankImportInput {
+                transactions: vec![row],
+                ..input.clone()
+            };
+            let imported =
+                bank_import_service::import(&self.state.db, Some(service), user_id, one, |_| {})
+                    .await;
+            if let Err(e) = imported {
+                // The rows left are listed as a number.
+                tracing::warn!("Rehearsal of a bank import stopped: {}", e);
+                stopped = 1;
+                break;
+            }
+            if started.elapsed() > BULK_SYNC_BUDGET {
+                break;
+            }
         }
+        extra.extend(too_many(rows.count() + stopped));
     }
 
     fn describe_bank_sync(&self, input: serde_json::Value) -> ApiResult<ExternalWrite> {
@@ -435,6 +476,20 @@ impl Rehearsal {
             note: note.map(str::to_string),
         }
     }
+}
+
+/// Stands for the transactions a rehearsal had no time for.
+fn too_many(left: usize) -> Option<ExternalWrite> {
+    (left > 0).then(|| {
+        unpreviewed(
+            format!(
+                "Sync {} more transaction{}",
+                left,
+                if left == 1 { "" } else { "s" }
+            ),
+            "There were too many to preview, so what these change is not listed.",
+        )
+    })
 }
 
 fn unpreviewed(summary: String, note: &str) -> ExternalWrite {

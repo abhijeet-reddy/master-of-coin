@@ -78,7 +78,7 @@ function AccountLedgerView({ account, canAdd }: AccountLedgerProps) {
       <section className={cx(styles.monthbar, 'moc-sweep')} aria-label="Month">
         <MonthNav f={f} />
         <div className={styles.monthStats}>
-          <StatGroup label={`This account, ${cur}, transfers included`}>
+          <StatGroup label={`This account, ${cur}, transfers included`} fit>
             <Stat label="Money in" value={fig(flows?.in)} />
             <Stat label="Money out" value={fig(flows?.out)} />
             <Stat

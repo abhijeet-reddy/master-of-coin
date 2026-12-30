@@ -5,7 +5,6 @@ import {
   CellAlign,
   EmptyState,
   Money,
-  MoneySize,
   Panel,
   PanelState,
   Skeleton,
@@ -14,6 +13,7 @@ import {
   Table,
   Td,
   Th,
+  TotalFigure,
   Tr,
 } from '@/ui';
 import type { MonthlyTotals, SpendingTrendDay } from '@/api/types/analytics';
@@ -90,21 +90,18 @@ function MonthlyBody({ series }: { series: MonthlyTotals[] }) {
   const label = (m: string) => fmt.date(monthDate(m), DateStyle.MonthYear);
   return (
     <>
-      <StatGroup label="Period totals">
+      <StatGroup label="Period totals" fit>
         <Stat
           label="Income"
-          value={<Money amount={t.income} sign={SignDisplay.Always} size={MoneySize.Medium} />}
+          value={<TotalFigure amount={t.income} sign={SignDisplay.Always} />}
           foot={`${fmt.money(t.avgIncome)} a month`}
         />
         <Stat
           label="Spend"
-          value={<Money amount={-t.spend} sign={SignDisplay.Always} size={MoneySize.Medium} />}
+          value={<TotalFigure amount={-t.spend} sign={SignDisplay.Always} />}
           foot={`${fmt.money(t.avgSpend)} a month`}
         />
-        <Stat
-          label="Net"
-          value={<Money amount={t.net} sign={signFor(t.net)} size={MoneySize.Medium} />}
-        />
+        <Stat label="Net" value={<TotalFigure amount={t.net} sign={signFor(t.net)} />} />
         <Stat
           label="Savings rate"
           value={
@@ -196,21 +193,19 @@ function DailyBody({ days, dayCount }: { days: SpendingTrendDay[]; dayCount: num
   }
   return (
     <>
-      <StatGroup label="Daily spend">
+      <StatGroup label="Daily spend" fit>
         <Stat
           label="Total spend"
-          value={<Money amount={s.total} sign={SignDisplay.Never} size={MoneySize.Medium} />}
+          value={<TotalFigure amount={s.total} sign={SignDisplay.Never} />}
         />
         <Stat
           label="Per day"
-          value={<Money amount={s.perDay} sign={SignDisplay.Never} size={MoneySize.Medium} />}
+          value={<TotalFigure amount={s.perDay} sign={SignDisplay.Never} />}
           foot={`${s.activeDays} of ${dayCount} days with spend`}
         />
         <Stat
           label="Biggest day"
-          value={
-            <Money amount={s.peak?.amount ?? 0} sign={SignDisplay.Never} size={MoneySize.Medium} />
-          }
+          value={<TotalFigure amount={s.peak?.amount ?? 0} sign={SignDisplay.Never} />}
           foot={s.peak ? fmt.date(s.peak.date) : undefined}
         />
       </StatGroup>

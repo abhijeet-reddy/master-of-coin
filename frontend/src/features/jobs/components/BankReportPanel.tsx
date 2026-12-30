@@ -55,10 +55,14 @@ export function BankReportPanel({ jobId, report }: { jobId: string; report: Bank
         ) : null
       }
     >
-      <StatGroup label="Bank sync summary">
+      <StatGroup label="Bank sync summary" fit>
         <Stat
           label="Account"
-          value={<Link to={`/accounts/${report.account_id}`}>{report.account_name}</Link>}
+          value={
+            <Link to={`/accounts/${report.account_id}`} className={styles.accountName}>
+              {report.account_name}
+            </Link>
+          }
           foot={report.provider_type}
         />
         <Stat label="Fetched" value={s.total_fetched} />

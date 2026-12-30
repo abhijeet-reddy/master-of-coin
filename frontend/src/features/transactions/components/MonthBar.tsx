@@ -46,7 +46,7 @@ export function MonthBar({ f }: { f: TransactionFiltersApi }) {
     <section className={cx(styles.monthbar, 'moc-sweep')} aria-label="Month">
       <MonthNav f={f} />
       <div className={styles.monthStats}>
-        <StatGroup label={`${label.long} totals, all accounts, transfers excluded`}>
+        <StatGroup label={`${label.long} totals, all accounts, transfers excluded`} fit>
           <Stat
             label={
               <>

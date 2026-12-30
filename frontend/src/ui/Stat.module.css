@@ -44,6 +44,10 @@
   flex: 1 1 0;
   min-width: max-content;
 }
+/* Only the label and the figure size a cell; the line below them wraps inside it. */
+.fit .foot {
+  contain: inline-size;
+}
 @media (max-width: 760px) {
   .group {
     grid-auto-flow: row;

@@ -119,7 +119,7 @@ function Overview({ list }: { list: PersonWithBalance[] }) {
         ) : null
       }
     >
-      <StatGroup label="Debt overview">
+      <StatGroup label="Debt overview" fit>
         <Stat label="Owed to you" value={<Money amount={t.owedToMe} currency={cur} />} />
         <Stat label="You owe" value={<Money amount={t.iOwe} currency={cur} />} />
         <Stat

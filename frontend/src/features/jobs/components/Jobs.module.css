@@ -37,6 +37,14 @@
   min-width: 200px;
 }
 
+/* A name of any length is shortened to its cell; only the figures widen theirs. */
+.accountName {
+  display: block;
+  contain: inline-size;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* ---------- history list ---------- */
 .list {
   margin: 0;

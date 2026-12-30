@@ -31,7 +31,7 @@ use crate::{
 pub async fn start_bulk_sync(
     State(state): State<AppState>,
     Extension(auth_context): Extension<AuthContext>,
-    Json(body): Json<BulkSyncRequest>,
+    Json(mut body): Json<BulkSyncRequest>,
 ) -> Result<(StatusCode, Json<StartSyncJobResponse>), ApiError> {
     let user_id = auth_context.user_id();
 
@@ -69,6 +69,7 @@ pub async fn start_bulk_sync(
 
     let total_items = body.items.len();
 
+    body.confirmed_writes = state.external_writes.tokens_for_job();
     let input = serde_json::to_value(&body).map_err(|e| {
         tracing::error!("Failed to serialize bulk sync input: {}", e);
         ApiError::Internal
@@ -232,6 +233,7 @@ pub async fn retry_bulk_sync(
 
     let retry_request = BulkSyncRequest {
         items: failed_items,
+        confirmed_writes: state.external_writes.tokens_for_job(),
     };
 
     let input = serde_json::to_value(&retry_request).map_err(|e| {

@@ -466,7 +466,7 @@ impl SplitProvider for SplitProProvider {
         credentials: &Value,
         request: CreateExternalExpense,
     ) -> Result<ExternalExpenseResult, SplitProviderError> {
-        Self::refuse_several_payers(&request.users)?;
+        self.check_supported(&request)?;
 
         let base_url = Self::get_base_url(credentials)?;
         let session_token = Self::get_session_token(credentials)?;
@@ -681,6 +681,14 @@ impl SplitProvider for SplitProProvider {
             .await?;
 
         Ok(())
+    }
+
+    fn check_supported(&self, request: &CreateExternalExpense) -> Result<(), SplitProviderError> {
+        Self::refuse_several_payers(&request.users)
+    }
+
+    fn can_undelete(&self) -> bool {
+        false
     }
 
     /// SplitPro's expense router has `deleteExpense` and no undelete procedure, so a

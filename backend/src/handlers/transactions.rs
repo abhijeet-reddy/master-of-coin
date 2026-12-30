@@ -7,7 +7,9 @@ use crate::{
         UpdateTransactionRequest,
         transaction::{BulkDeleteTransactionsRequest, BulkDeleteTransactionsResponse},
     },
-    services::{split_sync_service::SplitSyncService, transaction_service},
+    services::{
+        debt_transaction_service, split_sync_service::SplitSyncService, transaction_service,
+    },
 };
 use axum::{
     Json,
@@ -144,10 +146,14 @@ pub async fn update(
     State(state): State<AppState>,
     Extension(auth_context): Extension<AuthContext>,
     Path(id): Path<Uuid>,
-    Json(request): Json<UpdateTransactionRequest>,
+    Json(mut request): Json<UpdateTransactionRequest>,
 ) -> Result<Json<TransactionResponse>, ApiError> {
     let user_id = auth_context.user_id();
     tracing::info!("Updating transaction {} for user {}", id, user_id);
+
+    if let Some(details) = request.expense_details.take() {
+        debt_transaction_service::update_expense_details(&state.db, user_id, id, details).await?;
+    }
 
     let transaction =
         transaction_service::update_transaction(&state.db, id, user_id, request).await?;

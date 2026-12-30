@@ -79,22 +79,25 @@ pub async fn connect_provider(
         "environment": environment,
     });
 
-    // Test credentials by making a real API call
-    let provider = Trading212Provider::new(state.provider_clients.trading212.clone());
-    provider
-        .get_portfolio_value(&credentials_plain)
-        .await
-        .map_err(|e| {
-            tracing::warn!(
-                "Credential validation failed for account {}: {}",
-                request.account_id,
-                e
-            );
-            ApiError::Validation(format!(
-                "Failed to validate credentials with Trading 212: {}",
-                e
-            ))
-        })?;
+    // Test credentials by making a real API call. A rehearsal (#114) leaves it to the real
+    // run: it only reads, and the broker allows few calls.
+    if state.external_writes.rehearsal().is_none() {
+        let provider = Trading212Provider::new(state.provider_clients.trading212.clone());
+        provider
+            .get_portfolio_value(&credentials_plain)
+            .await
+            .map_err(|e| {
+                tracing::warn!(
+                    "Credential validation failed for account {}: {}",
+                    request.account_id,
+                    e
+                );
+                ApiError::Validation(format!(
+                    "Failed to validate credentials with Trading 212: {}",
+                    e
+                ))
+            })?;
+    }
 
     tracing::info!(
         "Credentials validated successfully for account {}",

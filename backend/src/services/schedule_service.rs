@@ -122,8 +122,21 @@ pub async fn should_skip_run(pool: &DbPool, schedule: &Schedule) -> Result<bool,
 
 /// Queue a job for the schedule now, without moving its `next_run_at`.
 /// Works for paused schedules too. The caller has checked who owns the schedule.
-pub fn run_now(pool: &DbPool, schedule: &Schedule) -> Result<BackgroundJob, ApiError> {
-    let job = BackgroundJobRepository::create_job(pool, new_job_for(schedule, Utc::now()))?;
+///
+/// `confirmed_writes` are the external writes the user confirmed (#114). Only a bulk sync
+/// writes any.
+pub fn run_now(
+    pool: &DbPool,
+    schedule: &Schedule,
+    confirmed_writes: Option<Vec<String>>,
+) -> Result<BackgroundJob, ApiError> {
+    let mut new_job = new_job_for(schedule, Utc::now());
+    if let (JobType::BulkSync, Some(tokens), Some(input)) =
+        (schedule.job_type, confirmed_writes, new_job.input.as_mut())
+    {
+        input["confirmed_writes"] = serde_json::json!(tokens);
+    }
+    let job = BackgroundJobRepository::create_job(pool, new_job)?;
     tracing::info!(
         "Queued job {} ({:?}) from schedule {} on demand",
         job.id,

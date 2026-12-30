@@ -17,7 +17,9 @@ use http::Method;
 use crate::{
     AppState,
     auth::policy::Policy,
-    middleware::{auth::require_auth, policy::enforce_policy},
+    middleware::{
+        auth::require_auth, external_writes::confirm_external_writes, policy::enforce_policy,
+    },
 };
 
 /// One registered route: what it answers to and who may call it.
@@ -124,13 +126,20 @@ impl RouteTable {
         &self.entries
     }
 
-    /// Build the router: authentication around the protected routes, then the prefix.
+    /// Build the router: the confirmation of external writes around the protected routes,
+    /// authentication around both, then the prefix.
     pub fn into_router(self, state: AppState) -> Router {
         let routes = if self.entries.iter().any(|e| e.policy != Policy::Public) {
-            let protected = self.protected.layer(middleware::from_fn_with_state(
-                state.db.clone(),
-                require_auth,
-            ));
+            let protected = self
+                .protected
+                .layer(middleware::from_fn_with_state(
+                    state.clone(),
+                    confirm_external_writes,
+                ))
+                .layer(middleware::from_fn_with_state(
+                    state.db.clone(),
+                    require_auth,
+                ));
             self.public.merge(protected)
         } else {
             self.public

@@ -95,6 +95,19 @@ pub trait SplitProvider: Send + Sync {
     /// Provider type identifier
     fn provider_type(&self) -> SplitProviderType;
 
+    /// Refuse an expense this provider can't hold, before anything is sent.
+    ///
+    /// Creates and updates apply it themselves. It is separate so that a rehearsal, which
+    /// sends nothing, refuses the same expenses.
+    fn check_supported(&self, _request: &CreateExternalExpense) -> Result<(), SplitProviderError> {
+        Ok(())
+    }
+
+    /// Whether [`Self::undelete_expense`] can work at all on this provider.
+    fn can_undelete(&self) -> bool {
+        true
+    }
+
     /// Create an expense on the external platform
     ///
     /// # Arguments
@@ -212,6 +225,17 @@ pub trait SplitProvider: Send + Sync {
         credentials: &Value,
         external_expense_id: &str,
     ) -> Result<Option<ExternalExpenseDetail>, SplitProviderError>;
+
+    /// Get an expense that was deleted, as it was, to show what an undelete brings back.
+    ///
+    /// `None` when it is not deleted, or when the provider does not say.
+    async fn get_deleted_expense(
+        &self,
+        _credentials: &Value,
+        _external_expense_id: &str,
+    ) -> Result<Option<ExternalExpenseDetail>, SplitProviderError> {
+        Ok(None)
+    }
 
     /// List the groups that exist on the external platform, with their members.
     ///

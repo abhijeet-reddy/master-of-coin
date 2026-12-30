@@ -1,6 +1,13 @@
 use crate::{
-    AppState, auth::context::AuthContext, errors::ApiError, models::NewSplitProvider, repositories,
-    services::split_provider::SplitProProvider, types::SplitProviderType, utils,
+    AppState,
+    auth::context::AuthContext,
+    errors::ApiError,
+    models::NewSplitProvider,
+    repositories,
+    services::external_writes::{ExternalWrite, WriteAction},
+    services::split_provider::SplitProProvider,
+    types::SplitProviderType,
+    utils,
 };
 use axum::{
     Json,
@@ -53,6 +60,26 @@ pub async fn connect_splitpro(
             "SPLITPRO_DATABASE_URL not configured. Add it to your .env file.".to_string(),
         )
     })?;
+
+    // Creating the session writes to SplitPro's own database, so a rehearsal stops here.
+    if let Some(log) = state.external_writes.rehearsal() {
+        log.record(ExternalWrite {
+            action: WriteAction::Connect,
+            summary: format!("Sign in to SplitPro as {}", request.email),
+            transaction_id: None,
+            expense_url: None,
+            currency: None,
+            changes: Vec::new(),
+            people: Vec::new(),
+            note: Some("It keeps Master of Coin signed in. No expense changes.".to_string()),
+        });
+        return Ok(Json(ConnectSplitProResponse {
+            id: String::new(),
+            provider_type: SplitProviderType::SplitPro,
+            is_active: false,
+            message: "Not connected yet".to_string(),
+        }));
+    }
 
     // Connect to SplitPro's database directly
     tracing::info!(

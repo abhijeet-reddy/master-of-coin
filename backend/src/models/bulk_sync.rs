@@ -10,6 +10,10 @@ use crate::types::{JobStatus, SplitProviderType};
 pub struct BulkSyncRequest {
     #[validate(length(min = 1, message = "items array must not be empty"))]
     pub items: Vec<SyncItem>,
+    /// The external writes the user confirmed when starting the job (#114). The server
+    /// sets it; the worker sends nothing else. Absent for API callers, who are not asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_writes: Option<Vec<String>>,
 }
 
 /// A single sync operation in the bulk request

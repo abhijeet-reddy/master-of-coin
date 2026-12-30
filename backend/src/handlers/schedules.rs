@@ -258,7 +258,8 @@ pub async fn run_schedule(
         .ok_or_else(|| ApiError::NotFound("Schedule not found".to_string()))?;
     job_type_start_policy(schedule.job_type).check(&auth_context)?;
 
-    let job = schedule_service::run_now(&state.db, &schedule)?;
+    let job =
+        schedule_service::run_now(&state.db, &schedule, state.external_writes.tokens_for_job())?;
     Ok((
         StatusCode::ACCEPTED,
         Json(RunScheduleResponse { job_id: job.id }),

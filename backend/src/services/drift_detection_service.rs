@@ -7,6 +7,7 @@
 //! This module uses free functions (not a struct) — the worker calls these directly
 //! with `pool` and `providers` parameters.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -114,7 +115,8 @@ pub async fn detect_drift(
 /// INNER JOIN `person_split_configs` LEFT JOIN `split_sync_records`, with the account's
 /// currency and type, and what is stored about a "paid by others" expense
 ///
-/// Results are grouped by transaction_id for the classification step.
+/// Results are grouped by transaction_id for the classification step, newest first like the
+/// ledger, so two checks over the same data list their items in the same order.
 #[allow(clippy::type_complexity)]
 fn fetch_local_split_transactions(
     pool: &DbPool,
@@ -185,11 +187,15 @@ fn fetch_local_split_transactions(
             )
                 .nullable(),
         ))
-        .order(transactions::date.desc())
+        .order((
+            transactions::date.desc(),
+            transactions::id.desc(),
+            transaction_splits::id,
+        ))
         .load(&mut conn)?;
 
-    // Group by transaction_id
-    let mut groups: HashMap<Uuid, LocalTransactionGroup> = HashMap::new();
+    // Group by transaction_id. The order of the query keeps the rows of one together.
+    let mut groups: Vec<LocalTransactionGroup> = Vec::new();
     // Track which split_ids we've already added (to avoid duplicates from LEFT JOIN)
     let mut seen_splits: HashSet<(Uuid, Uuid)> = HashSet::new();
 
@@ -219,20 +225,7 @@ fn fetch_local_split_transactions(
         }
         seen_splits.insert(key);
 
-        let group = groups
-            .entry(txn_id)
-            .or_insert_with(|| LocalTransactionGroup {
-                transaction_id: txn_id,
-                transaction_title: txn_title,
-                transaction_amount: txn_amount,
-                transaction_date: txn_date,
-                currency,
-                debt: (account_type == AccountType::Debt)
-                    .then(|| DebtDetails::from_stored(debt_metadata)),
-                splits: Vec::new(),
-            });
-
-        group.splits.push(LocalSplitRow {
+        let split = LocalSplitRow {
             _split_id: split_id,
             person_name,
             split_amount,
@@ -240,10 +233,24 @@ fn fetch_local_split_transactions(
             _provider_id: provider_id,
             external_expense_id,
             _sync_status: sync_status,
-        });
+        };
+
+        match groups.last_mut() {
+            Some(group) if group.transaction_id == txn_id => group.splits.push(split),
+            _ => groups.push(LocalTransactionGroup {
+                transaction_id: txn_id,
+                transaction_title: txn_title,
+                transaction_amount: txn_amount,
+                transaction_date: txn_date,
+                currency,
+                debt: (account_type == AccountType::Debt)
+                    .then(|| DebtDetails::from_stored(debt_metadata)),
+                splits: vec![split],
+            }),
+        }
     }
 
-    Ok(groups.into_values().collect())
+    Ok(groups)
 }
 
 /// Fetch all external expenses from each active provider for the user.
@@ -481,6 +488,8 @@ fn build_external_user_mapping(pool: &DbPool, user_id: Uuid) -> ApiResult<HashMa
 ///
 /// For each external expense NOT matched by any sync record → **missing on local**
 ///
+/// Local items keep the order of `local_txns`; missing_on_local is sorted newest first.
+///
 /// For missing_on_local items: checks each user's external_user_id against the mapping
 /// to populate `unmapped_users`.
 ///
@@ -652,6 +661,7 @@ pub fn classify(
             ignored: false,
         });
     }
+    missing_on_local.sort_by_cached_key(newest_first);
 
     let drifted_count = drifted_items.len() as i64;
     let missing_ext_count = missing_on_external.len() as i64;
@@ -677,6 +687,19 @@ pub fn classify(
         missing_on_external,
         missing_on_local,
     }
+}
+
+/// Sorts expenses by date, newest first, then by provider and id. A date that cannot be read
+/// goes last.
+fn newest_first(item: &MissingOnLocal) -> (Reverse<Option<DateTime<Utc>>>, String, String) {
+    let date = DateTime::parse_from_rfc3339(&item.date)
+        .ok()
+        .map(|date| date.with_timezone(&Utc));
+    (
+        Reverse(date),
+        item.provider_type.to_string(),
+        item.external_expense_id.clone(),
+    )
 }
 
 /// A local transaction as an expense, for the rule the sync uses too.

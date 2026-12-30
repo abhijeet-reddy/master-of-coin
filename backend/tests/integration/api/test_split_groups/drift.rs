@@ -267,3 +267,87 @@ async fn test_a_sync_does_not_link_the_same_amount_in_another_currency() {
     assert_ne!(fx.linked_expense_id(second).as_deref(), Some("dollars"));
     assert_eq!(fx.stub.created()[1].currency_code, "EUR");
 }
+
+/// Eight transactions, added out of date order, and their ids as a report should list them:
+/// newest first, and by id for the two of the same second.
+fn add_out_of_order(fx: &GroupFixture) -> Vec<Uuid> {
+    let mut added: Vec<(&str, Uuid)> = ["14", "03", "21", "09", "28", "03", "17", "06"]
+        .into_iter()
+        .enumerate()
+        .map(|(n, day)| {
+            // Each has its own amount, or a sync links it to an earlier expense.
+            let amount = format!("-{}.00", 100 + 2 * n);
+            let date = format!("2026-12-{day}T12:00:00Z");
+            let people = &fx.person_ids[..1];
+            let id = fx.add_transaction_with_group("Dinner", &amount, &date, None, people);
+            (day, id)
+        })
+        .collect();
+    added.sort_by(|a, b| b.cmp(a));
+    added.into_iter().map(|(_, id)| id).collect()
+}
+
+#[tokio::test]
+async fn test_drifted_items_are_listed_newest_first() {
+    let fx = fixture(SplitProviderType::Splitwise);
+    let expected = add_out_of_order(&fx);
+    for id in &expected {
+        fx.service.sync_transaction(*id).await.unwrap();
+    }
+    for mut expense in fx.stub.expenses() {
+        fx.stub.take_expense(&expense.external_expense_id);
+        expense.currency_code = "USD".to_string();
+        fx.stub.seed_expense(expense);
+    }
+
+    let report = check(&fx).await;
+
+    let listed: Vec<Uuid> = report.drifted.iter().map(|i| i.transaction_id).collect();
+    assert_eq!(listed, expected);
+}
+
+#[tokio::test]
+async fn test_items_missing_on_the_provider_are_listed_newest_first() {
+    let fx = fixture(SplitProviderType::Splitwise);
+    let expected = add_out_of_order(&fx);
+
+    let report = check(&fx).await;
+
+    let missing = &report.missing_on_external;
+    let listed: Vec<Uuid> = missing.iter().map(|i| i.transaction_id).collect();
+    assert_eq!(listed, expected);
+}
+
+#[tokio::test]
+async fn test_items_missing_locally_are_listed_newest_first() {
+    let fx = fixture(SplitProviderType::Splitwise);
+    let id = add_split(&fx, "-100.00", "50.00");
+    fx.service.sync_transaction(id).await.unwrap();
+    let synced = fx.stub.expenses().remove(0);
+    for (id, date) in [
+        ("b", "2026-12-14T12:00:00Z"),
+        ("unreadable", "someday"),
+        ("a", "2026-12-14T12:00:00Z"),
+        // An hour before the two above, although its text sorts after them.
+        ("offset", "2026-12-14T13:00:00+02:00"),
+        ("newest", "2026-12-28T12:00:00.000Z"),
+        ("oldest", "2026-12-03T12:00:00Z"),
+    ] {
+        let mut expense = synced.clone();
+        expense.external_expense_id = id.to_string();
+        expense.date = date.to_string();
+        fx.stub.seed_expense(expense);
+    }
+
+    let report = check(&fx).await;
+
+    let missing = &report.missing_on_local;
+    let listed: Vec<&str> = missing
+        .iter()
+        .map(|i| i.external_expense_id.as_str())
+        .collect();
+    assert_eq!(
+        listed,
+        ["newest", "a", "b", "offset", "oldest", "unreadable"]
+    );
+}

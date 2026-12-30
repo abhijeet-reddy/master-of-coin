@@ -233,6 +233,15 @@ pub struct UpdateTransactionRequest {
     /// `if let Some(..)`, which makes a JSON `null` a no-op.
     #[serde(default, deserialize_with = "deserialize_optional_uuid_field")]
     pub split_group_id: Option<Option<Uuid>>,
+
+    /// New expense details of a "paid by others" transaction, applied before the rest.
+    ///
+    /// `PUT /debt-transactions/:id/metadata` saves the same thing without pushing it, so
+    /// an edit of both needed two requests, and declining the second one's external writes
+    /// (#114) left the first saved.
+    #[serde(default)]
+    pub expense_details:
+        Option<crate::models::debt_transaction_metadata::UpdateExpenseDetailsRequest>,
 }
 
 /// Deserialize a double-`Option` UUID: absent stays `None`, `null` becomes

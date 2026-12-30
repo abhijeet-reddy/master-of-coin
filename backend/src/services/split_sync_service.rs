@@ -84,6 +84,38 @@ impl SplitSyncService {
         }
     }
 
+    /// This service with every provider replaced by what `wrap` makes of it. It shares the
+    /// database and the locks.
+    pub fn with_wrapped_providers(
+        &self,
+        wrap: impl Fn(Arc<dyn SplitProvider>) -> Arc<dyn SplitProvider>,
+    ) -> Self {
+        let providers = self
+            .providers
+            .iter()
+            .map(|(provider_type, provider)| (*provider_type, wrap(provider.clone())))
+            .collect();
+        Self {
+            pool: self.pool.clone(),
+            providers: Arc::new(providers),
+            groups_cache: None,
+            locks: self.locks.clone(),
+        }
+    }
+
+    /// Like [`Self::with_wrapped_providers`], on a rehearsal's own database connection.
+    pub fn for_rehearsal(
+        &self,
+        pool: DbPool,
+        wrap: impl Fn(Arc<dyn SplitProvider>) -> Arc<dyn SplitProvider>,
+    ) -> Self {
+        Self {
+            pool,
+            locks: SplitSyncLocks::none(),
+            ..self.with_wrapped_providers(wrap)
+        }
+    }
+
     /// Run `work` while no other sync of this transaction runs, in this process or in
     /// the worker (#198).
     ///
@@ -1661,6 +1693,7 @@ impl SplitSyncService {
         let account = accounts::table
             .find(transaction.account_id)
             .first::<Account>(&mut conn)?;
+        drop(conn);
 
         let (users, expense_cost) = self
             .expense_users_and_cost(transaction, &account, &splits, &payer_external_id)
@@ -1927,6 +1960,7 @@ impl SplitSyncService {
         let account = accounts::table
             .find(transaction.account_id)
             .first::<Account>(&mut conn)?;
+        drop(conn);
 
         // Build expense users — swap payer for DEBT account transactions
         let is_debt = account.account_type == crate::types::AccountType::Debt;
@@ -3428,6 +3462,7 @@ impl SplitSyncService {
                     let account = accounts::table
                         .find(transaction.account_id)
                         .first::<Account>(&mut conn)?;
+                    drop(conn);
 
                     if account.account_type == crate::types::AccountType::Debt {
                         self.update_debt_metadata_from_expense(transaction_id, ext)
@@ -4194,6 +4229,8 @@ impl SplitSyncService {
             .find(provider_id)
             .first::<SplitProviderModel>(&mut conn)?;
 
+        drop(conn);
+
         let provider = self
             .providers
             .get(&provider_model.provider_type)
@@ -4750,7 +4787,7 @@ fn expense_users_from_participants(
 
 /// Extract the external user ID from provider credentials.
 /// Supports both Splitwise (`splitwise_user_id`) and SplitPro (`splitpro_user_id`).
-fn extract_external_user_id(credentials: &serde_json::Value) -> Option<String> {
+pub(crate) fn extract_external_user_id(credentials: &serde_json::Value) -> Option<String> {
     // Try splitwise_user_id first, then splitpro_user_id
     credentials
         .get("splitwise_user_id")

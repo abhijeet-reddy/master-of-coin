@@ -43,6 +43,7 @@ pub fn create_cors_layer() -> CorsLayer {
             CONTENT_TYPE,
             ACCEPT,
             HeaderName::from_static("idempotency-key"),
+            super::external_writes::EXTERNAL_WRITES_HEADER,
         ])
         // The v2 client reads list totals from this header (finding 6ecd241a).
         .expose_headers([HeaderName::from_static("x-total-count")])

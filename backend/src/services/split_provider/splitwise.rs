@@ -102,6 +102,133 @@ impl SplitwiseProvider {
     }
 }
 
+impl SplitwiseProvider {
+    /// Get one expense. Splitwise also answers for deleted ones, so `deleted` says which
+    /// kind is wanted; the other kind is `None`.
+    async fn fetch_expense(
+        &self,
+        credentials: &Value,
+        external_expense_id: &str,
+        deleted: bool,
+    ) -> Result<Option<ExternalExpenseDetail>, SplitProviderError> {
+        let access_token = Self::get_access_token(credentials)?;
+
+        let response = self
+            .http_client
+            .get(format!(
+                "{}/get_expense/{}",
+                self.base_url, external_expense_id
+            ))
+            .bearer_auth(&access_token)
+            .send()
+            .await
+            .map_err(|e| SplitProviderError::NetworkError(e.to_string()))?;
+
+        let status = response.status();
+
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+
+        let body = response
+            .text()
+            .await
+            .unwrap_or_else(|_| "Failed to read response body".to_string());
+
+        if !status.is_success() {
+            return Err(Self::map_status_error(status, &body));
+        }
+
+        // Splitwise returns { "expense": { ... } } for single expense
+        let json: Value = serde_json::from_str(&body)
+            .map_err(|e| SplitProviderError::InvalidResponse(e.to_string()))?;
+
+        let expense_val = json.get("expense").ok_or_else(|| {
+            SplitProviderError::InvalidResponse("Missing 'expense' field".to_string())
+        })?;
+
+        let is_deleted = expense_val
+            .get("deleted_at")
+            .and_then(|v| v.as_str())
+            .is_some();
+        if is_deleted != deleted {
+            return Ok(None);
+        }
+
+        let id = expense_val.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+        let description = expense_val
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let cost = expense_val
+            .get("cost")
+            .and_then(|v| v.as_str())
+            .unwrap_or("0.00")
+            .to_string();
+        let currency_code = expense_val
+            .get("currency_code")
+            .and_then(|v| v.as_str())
+            .unwrap_or("USD")
+            .to_string();
+        let date = expense_val
+            .get("date")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        // Parse users array
+        let users = expense_val
+            .get("users")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|u| {
+                        let user_obj = u.get("user")?;
+                        Some(ExternalExpenseUser {
+                            external_user_id: user_obj
+                                .get("id")
+                                .and_then(|v| v.as_i64())
+                                .map(|id| id.to_string())
+                                .unwrap_or_default(),
+                            first_name: user_obj
+                                .get("first_name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            last_name: user_obj
+                                .get("last_name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            paid_share: u
+                                .get("paid_share")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("0.00")
+                                .to_string(),
+                            owed_share: u
+                                .get("owed_share")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("0.00")
+                                .to_string(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        Ok(Some(ExternalExpenseDetail {
+            external_expense_id: id.to_string(),
+            description,
+            cost,
+            currency_code,
+            date,
+            users,
+            provider_type: SplitProviderType::Splitwise,
+        }))
+    }
+}
+
 #[async_trait]
 impl SplitProvider for SplitwiseProvider {
     fn provider_type(&self) -> SplitProviderType {
@@ -461,122 +588,17 @@ impl SplitProvider for SplitwiseProvider {
         credentials: &Value,
         external_expense_id: &str,
     ) -> Result<Option<ExternalExpenseDetail>, SplitProviderError> {
-        let access_token = Self::get_access_token(credentials)?;
-
-        let response = self
-            .http_client
-            .get(format!(
-                "{}/get_expense/{}",
-                self.base_url, external_expense_id
-            ))
-            .bearer_auth(&access_token)
-            .send()
+        self.fetch_expense(credentials, external_expense_id, false)
             .await
-            .map_err(|e| SplitProviderError::NetworkError(e.to_string()))?;
+    }
 
-        let status = response.status();
-
-        if status == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-
-        let body = response
-            .text()
+    async fn get_deleted_expense(
+        &self,
+        credentials: &Value,
+        external_expense_id: &str,
+    ) -> Result<Option<ExternalExpenseDetail>, SplitProviderError> {
+        self.fetch_expense(credentials, external_expense_id, true)
             .await
-            .unwrap_or_else(|_| "Failed to read response body".to_string());
-
-        if !status.is_success() {
-            return Err(Self::map_status_error(status, &body));
-        }
-
-        // Splitwise returns { "expense": { ... } } for single expense
-        let json: Value = serde_json::from_str(&body)
-            .map_err(|e| SplitProviderError::InvalidResponse(e.to_string()))?;
-
-        let expense_val = json.get("expense").ok_or_else(|| {
-            SplitProviderError::InvalidResponse("Missing 'expense' field".to_string())
-        })?;
-
-        // Check if deleted
-        if expense_val
-            .get("deleted_at")
-            .and_then(|v| v.as_str())
-            .is_some()
-        {
-            return Ok(None);
-        }
-
-        let id = expense_val.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
-        let description = expense_val
-            .get("description")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let cost = expense_val
-            .get("cost")
-            .and_then(|v| v.as_str())
-            .unwrap_or("0.00")
-            .to_string();
-        let currency_code = expense_val
-            .get("currency_code")
-            .and_then(|v| v.as_str())
-            .unwrap_or("USD")
-            .to_string();
-        let date = expense_val
-            .get("date")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-
-        // Parse users array
-        let users = expense_val
-            .get("users")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|u| {
-                        let user_obj = u.get("user")?;
-                        Some(ExternalExpenseUser {
-                            external_user_id: user_obj
-                                .get("id")
-                                .and_then(|v| v.as_i64())
-                                .map(|id| id.to_string())
-                                .unwrap_or_default(),
-                            first_name: user_obj
-                                .get("first_name")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .to_string(),
-                            last_name: user_obj
-                                .get("last_name")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .to_string(),
-                            paid_share: u
-                                .get("paid_share")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("0.00")
-                                .to_string(),
-                            owed_share: u
-                                .get("owed_share")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("0.00")
-                                .to_string(),
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        Ok(Some(ExternalExpenseDetail {
-            external_expense_id: id.to_string(),
-            description,
-            cost,
-            currency_code,
-            date,
-            users,
-            provider_type: SplitProviderType::Splitwise,
-        }))
     }
 
     async fn get_groups(

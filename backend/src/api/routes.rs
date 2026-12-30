@@ -77,9 +77,15 @@ pub fn create_router(state: AppState) -> Router {
 pub fn create_router_with_static_dir(state: AppState, static_dir: impl Into<PathBuf>) -> Router {
     // API routes and the health check take precedence; everything else goes to the frontend.
     Router::new()
-        .merge(api_routes().into_router(state.clone()))
+        .merge(api_router(state.clone()))
         .merge(root_routes().into_router(state))
         .fallback_service(frontend_service(static_dir.into()))
+}
+
+/// The API alone. A confirmed request is run through it a second time, with a state that
+/// decides what it may write elsewhere (`middleware::external_writes`).
+pub(crate) fn api_router(state: AppState) -> Router {
+    api_routes().into_router(state)
 }
 
 /// Every route the application registers, with its declared policy.

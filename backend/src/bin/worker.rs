@@ -34,6 +34,8 @@ use master_of_coin_backend::repositories::schedule::ScheduleRepository;
 use master_of_coin_backend::services::bank_provider::{
     self as bank_provider_registry, BankProvider,
 };
+use master_of_coin_backend::services::external_writes::ConfirmedWrites;
+use master_of_coin_backend::services::external_writes::guard::GuardedProvider;
 use master_of_coin_backend::services::http_clients::ProviderClients;
 use master_of_coin_backend::services::investment_provider::{
     InvestmentProvider, Trading212Provider,
@@ -655,6 +657,14 @@ async fn execute_bulk_sync_job(
         user_id,
         request.items.len()
     );
+
+    // A job started from the web app sends only what the user confirmed (#114).
+    let guarded = request.confirmed_writes.map(|tokens| {
+        let confirmed = ConfirmedWrites::new(tokens);
+        sync_service
+            .with_wrapped_providers(|provider| GuardedProvider::wrap(provider, confirmed.clone()))
+    });
+    let sync_service = guarded.as_ref().unwrap_or(sync_service);
 
     // Call the bulk sync service — always returns a report (never errors)
     let report =

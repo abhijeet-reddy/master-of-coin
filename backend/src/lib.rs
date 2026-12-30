@@ -64,6 +64,7 @@ use std::sync::Arc;
 
 use services::bank_provider::{BankProviders, all_bank_providers};
 use services::exchange_rate_service::{ExchangeRateProvider, LiveExchangeRateProvider};
+use services::external_writes::ExternalWriteMode;
 use services::http_clients::{ProviderClients, build_client};
 use services::split_provider::all_providers;
 use services::split_sync_service::SplitSyncService;
@@ -86,6 +87,8 @@ pub struct AppState {
     pub provider_clients: ProviderClients,
     /// Configured bank providers
     pub bank_providers: Arc<BankProviders>,
+    /// How this request may write outside Master of Coin (#114)
+    pub external_writes: ExternalWriteMode,
 }
 
 impl AppState {
@@ -120,6 +123,7 @@ impl AppState {
             exchange_rate_provider,
             provider_clients,
             bank_providers,
+            external_writes: ExternalWriteMode::default(),
         }
     }
 }

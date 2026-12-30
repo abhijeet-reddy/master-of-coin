@@ -344,6 +344,23 @@ impl SplitProvider for StubSplitProvider {
         Ok(())
     }
 
+    fn can_undelete(&self) -> bool {
+        self.provider_type != SplitProviderType::SplitPro
+    }
+
+    async fn get_deleted_expense(
+        &self,
+        _credentials: &Value,
+        external_expense_id: &str,
+    ) -> Result<Option<ExternalExpenseDetail>, SplitProviderError> {
+        Ok(self
+            .lock()
+            .trashed
+            .iter()
+            .find(|e| e.external_expense_id == external_expense_id)
+            .cloned())
+    }
+
     /// Splitwise-shaped stubs undelete (same id comes back); SplitPro-shaped stubs
     /// answer `NotSupported`, like the real `SplitProProvider`.
     async fn undelete_expense(
@@ -351,7 +368,7 @@ impl SplitProvider for StubSplitProvider {
         _credentials: &Value,
         external_expense_id: &str,
     ) -> Result<(), SplitProviderError> {
-        if self.provider_type == SplitProviderType::SplitPro {
+        if !self.can_undelete() {
             return Err(SplitProviderError::NotSupported(
                 "stub SplitPro has no undelete".to_string(),
             ));

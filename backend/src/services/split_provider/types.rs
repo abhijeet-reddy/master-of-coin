@@ -166,6 +166,14 @@ pub enum SplitProviderError {
     /// outage.
     #[error("Not supported by this provider: {0}")]
     NotSupported(String),
+
+    /// The user confirmed a list of external writes and this was not on it (#114).
+    /// Nothing was sent.
+    #[error(
+        "Not sent: this was not on the list you confirmed, because something changed in \
+         between. Sync it again to see what it changes now"
+    )]
+    NotConfirmed,
 }
 
 impl SplitProviderError {

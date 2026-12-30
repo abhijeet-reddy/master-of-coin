@@ -38,7 +38,8 @@ struct Answer {
 /// Hands out the per-transaction locks. Clones share the same limit on running syncs.
 #[derive(Clone)]
 pub struct SplitSyncLocks {
-    pool: DbPool,
+    /// `None` hands out locks that lock nothing.
+    pool: Option<DbPool>,
     /// Every held lock keeps a pooled connection, and the sync under it needs more. If
     /// locks could take the whole pool, no sync could finish and release one.
     running: Arc<Semaphore>,
@@ -48,8 +49,19 @@ impl SplitSyncLocks {
     pub fn new(pool: DbPool) -> Self {
         let limit = (pool.max_size() / CONNECTIONS_PER_SYNC).max(1);
         Self {
-            pool,
+            pool: Some(pool),
             running: Arc::new(Semaphore::new(limit as usize)),
+        }
+    }
+
+    /// Locks for a rehearsal (#114), which sends nothing and so has nothing to protect.
+    ///
+    /// It must not wait for the real ones: it already holds row locks that the sync it
+    /// would wait for may need, and neither could go on.
+    pub fn none() -> Self {
+        Self {
+            pool: None,
+            running: Arc::new(Semaphore::new(1)),
         }
     }
 
@@ -84,7 +96,14 @@ impl SplitSyncLocks {
             tracing::error!("Split sync limiter closed: {}", e);
             ApiError::Internal
         })?;
-        let mut conn = db::get_connection(&self.pool).map_err(|e| {
+        let Some(pool) = &self.pool else {
+            return Ok(Some(SplitSyncLock {
+                transaction_id,
+                conn: None,
+                _permit: permit,
+            }));
+        };
+        let mut conn = db::get_connection(pool).map_err(|e| {
             tracing::error!("Failed to get DB connection: {}", e);
             ApiError::Internal
         })?;
@@ -97,7 +116,7 @@ impl SplitSyncLocks {
         // Built only when the lock was taken: dropping the guard releases the lock.
         Ok(answer.ok.then(|| SplitSyncLock {
             transaction_id,
-            conn,
+            conn: Some(conn),
             _permit: permit,
         }))
     }
@@ -108,17 +127,20 @@ pub struct SplitSyncLock {
     transaction_id: Uuid,
     /// The session that owns the lock. It must stay out of the pool while the lock is
     /// held: advisory locks are re-entrant within one session.
-    conn: DbConnection,
+    conn: Option<DbConnection>,
     _permit: OwnedSemaphorePermit,
 }
 
 impl Drop for SplitSyncLock {
     fn drop(&mut self) {
+        let Some(conn) = self.conn.as_mut() else {
+            return;
+        };
         let released = diesel::sql_query(
             "SELECT pg_advisory_unlock(hashtextextended('split_sync:' || $1::text, 198)) AS ok",
         )
         .bind::<SqlUuid, _>(self.transaction_id)
-        .get_result::<Answer>(&mut self.conn);
+        .get_result::<Answer>(conn);
         match released {
             Ok(Answer { ok: true }) => {}
             // A broken connection has already lost its session, and the lock with it.

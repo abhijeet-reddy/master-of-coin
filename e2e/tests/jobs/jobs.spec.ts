@@ -109,6 +109,55 @@ test.describe("Jobs", () => {
     await expect(page.getByText("Unknown job type")).toHaveCount(0);
   });
 
+  test("rows fit the list at every width, with a whole name and summary", async ({
+    authenticatedPage: page,
+  }) => {
+    // Stubbed: e2e has no bank to import from.
+    const job = {
+      id: "55555555-5555-4555-8555-555555555555",
+      job_type: "BANK_IMPORT",
+      status: "COMPLETED",
+      created_at: "2026-12-20T12:34:56Z",
+      started_at: "2026-12-20T12:34:56Z",
+      completed_at: "2026-12-20T12:47:30Z",
+      summary: { created: 118 },
+    };
+    await page.route(/\/api\/v1\/jobs\?/, (r) => r.fulfill({ json: [job] }));
+    await openJobs(page);
+    const list = page.getByRole("list", { name: "Job history" });
+    const row = list.getByRole("listitem", { name: /^Bank Import/ });
+
+    // 761 to 820px with the sidebar open is where the id ran under the date (#305).
+    for (const width of [320, 390, 760, 761, 768, 820, 900, 1012, 1024, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      // Rows slide in, so measure until they have settled.
+      await expect(async () => {
+        const listBox = (await list.boundingBox())!;
+        const id = (await row.getByText("#55555555").boundingBox())!;
+        const when = (await row.getByTitle(/2026/).boundingBox())!;
+        const apart =
+          id.x + id.width <= when.x ||
+          when.x + when.width <= id.x ||
+          id.y + id.height <= when.y ||
+          when.y + when.height <= id.y;
+        expect(apart, `id clear of the date at ${width}px`).toBe(true);
+
+        for (const text of ["Bank Import", "118 imported"]) {
+          const cell = row.getByText(text, { exact: true });
+          const box = (await cell.boundingBox())!;
+          expect(
+            await cell.evaluate((el) => el.scrollWidth - el.clientWidth),
+            `${text} cut at ${width}px`,
+          ).toBeLessThanOrEqual(0);
+          expect(
+            box.x + box.width,
+            `${text} inside the list at ${width}px`,
+          ).toBeLessThanOrEqual(listBox.x + listBox.width);
+        }
+      }).toPass({ timeout: 5000 });
+    }
+  });
+
   test("shows not found for an unknown job", async ({
     authenticatedPage: page,
   }) => {

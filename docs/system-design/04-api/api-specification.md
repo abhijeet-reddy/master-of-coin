@@ -241,6 +241,8 @@ Response: 200 OK
 }
 ```
 
+A field left out is left alone. To remove a value, send `"notes": ""`, `"category_id": null` or `"split_group_id": null`.
+
 #### Delete Transaction
 ```http
 DELETE /transactions/:id

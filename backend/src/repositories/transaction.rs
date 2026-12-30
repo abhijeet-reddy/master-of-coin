@@ -570,11 +570,11 @@ pub async fn update_transaction(
                     ApiError::from(e)
                 })?;
         }
-        // The split group label. Unlike every field above, this is a double-Option:
+        // The split group label. Unlike most fields above, this is a double-Option:
         // the outer `Some` means "the caller said something", and the inner value is
-        // what they said, so `Some(None)` CLEARS the column. The other fields here
-        // cannot be cleared at all for exactly this reason: a JSON `null` collapses
-        // into `None` and becomes a no-op.
+        // what they said, so `Some(None)` CLEARS the column. `category_id` works the
+        // same way; the other fields cannot be set to NULL, because a JSON `null`
+        // collapses into `None` and becomes a no-op.
         if let Some(split_group_id) = updates.split_group_id {
             diesel::update(transactions::table.find(transaction_id))
                 .set(transactions::split_group_id.eq(split_group_id))
@@ -980,6 +980,7 @@ pub fn update_transaction_conn(
             .set(transactions::account_id.eq(account_id))
             .execute(conn)?;
     }
+    // Double-Option, like `split_group_id` below: Some(None) removes the category.
     if let Some(category_id) = updates.category_id {
         diesel::update(transactions::table.find(transaction_id))
             .set(transactions::category_id.eq(category_id))

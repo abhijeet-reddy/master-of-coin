@@ -316,6 +316,13 @@ export function planSubmit(v: TxFormValues, editing?: Transaction): TxSubmitPlan
     category_id: opt(v.category_id),
     notes: opt(v.notes),
   };
+  // On an edit the server reads a missing field as "leave it alone", so an emptied one is
+  // sent as empty (#324). Notes only when there were some: MOC pushes empty notes to the
+  // split provider too, which would wipe what a friend wrote on an expense that has none here.
+  const cleared = {
+    ...(core.category_id ? {} : { category_id: null }),
+    ...(!core.notes && editing?.notes ? { notes: '' } : {}),
+  };
   if (v.payer === 'other') {
     if (editing) {
       const metadata = hasParticipants(v, true)
@@ -332,7 +339,7 @@ export function planSubmit(v: TxFormValues, editing?: Transaction): TxSubmitPlan
       return {
         kind: 'update',
         id: editing.id,
-        body: { ...core, account_id: editing.account_id },
+        body: { ...core, ...cleared, account_id: editing.account_id },
         metadata,
       };
     }
@@ -379,6 +386,7 @@ export function planSubmit(v: TxFormValues, editing?: Transaction): TxSubmitPlan
   const splitGroupId = keepGroup || (isEdit ? null : undefined);
   const body: CreateTransactionRequest = {
     ...core,
+    ...(isEdit ? cleared : {}),
     account_id: v.account_id,
     ...(splits ? { splits } : {}),
     ...(splitGroupId === undefined ? {} : { split_group_id: splitGroupId }),

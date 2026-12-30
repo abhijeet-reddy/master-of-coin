@@ -61,7 +61,8 @@ pub struct CreateTransaction {
 #[derive(Debug, Deserialize)]
 pub struct UpdateTransaction {
     pub account_id: Option<Uuid>,
-    pub category_id: Option<Uuid>,
+    /// `None` = leave it alone, `Some(None)` = remove it, `Some(Some(id))` = set it.
+    pub category_id: Option<Option<Uuid>>,
     pub title: Option<String>,
     pub amount: Option<BigDecimal>,
     pub date: Option<DateTime<Utc>>,
@@ -69,11 +70,11 @@ pub struct UpdateTransaction {
     /// `None` = leave the column alone, `Some(None)` = set it to NULL,
     /// `Some(Some(id))` = set it.
     ///
-    /// Every other field here is a plain `Option` and therefore CANNOT be cleared:
-    /// the repository applies each one under `if let Some(..)`, so a JSON `null`
-    /// is indistinguishable from an omitted field and becomes a no-op. Clearing a
-    /// group has to be expressible, so this field is the first double-`Option` on
-    /// the transaction update path.
+    /// Apart from `category_id`, every other field here is a plain `Option` and
+    /// therefore CANNOT be set to NULL: the repository applies each one under
+    /// `if let Some(..)`, so a JSON `null` is indistinguishable from an omitted field
+    /// and becomes a no-op. (Notes are emptied with `""`, which also empties them on
+    /// the split provider.)
     pub split_group_id: Option<Option<Uuid>>,
 }
 
@@ -194,7 +195,10 @@ fn validate_transaction_request(
 #[derive(Debug, Deserialize, Validate)]
 pub struct UpdateTransactionRequest {
     pub account_id: Option<Uuid>,
-    pub category_id: Option<Uuid>,
+
+    /// Absent leaves the category alone, `null` removes it, a value sets it (#324).
+    #[serde(default, deserialize_with = "deserialize_optional_uuid_field")]
+    pub category_id: Option<Option<Uuid>>,
 
     #[validate(length(
         min = 1,
@@ -214,6 +218,9 @@ pub struct UpdateTransactionRequest {
 
     pub date: Option<DateTime<Utc>>,
 
+    /// Absent (or `null`) leaves the notes alone, `""` empties them. The empty string is
+    /// stored, not NULL: a push reads the stored notes, and it only empties the notes on
+    /// the split provider when there is a value to send (#324).
     #[validate(length(max = 1000, message = "Notes must not exceed 1000 characters"))]
     pub notes: Option<String>,
 

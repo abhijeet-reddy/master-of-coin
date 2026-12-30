@@ -104,6 +104,45 @@ describe('planSubmit', () => {
     const plan = planSubmit({ ...v, split_enabled: false }, existing);
     expect(plan).toMatchObject({ kind: 'update', id: 't1', body: { splits: [] } });
   });
+  describe('emptied notes and category (#324)', () => {
+    const noted: Transaction = { ...existing, notes: 'Table by the window', category_id: 'cat' };
+    const edit = (tx: Transaction, p: Partial<TxFormValues>) =>
+      planSubmit(
+        { ...txFormDefaults({ mode: TxFormMode.Edit, tx, baseCurrency: 'EUR' }, now), ...p },
+        tx
+      ).body;
+
+    it.each(['', '  \n'])('an edit sends emptied notes %j as an empty string', (notes) => {
+      expect(edit(noted, { notes })).toMatchObject({ notes: '', category_id: 'cat' });
+    });
+    it('an edit sends a removed category as null', () => {
+      expect(edit(noted, { category_id: '' })).toMatchObject({
+        notes: 'Table by the window',
+        category_id: null,
+      });
+    });
+    it('an edit of a paid-by-others transaction sends both too', () => {
+      const debt = {
+        ...noted,
+        splits: [],
+        debt_metadata: { payer_person_id: 'p1', expense_participants: [] },
+      } as unknown as Transaction;
+      expect(edit(debt, { notes: '', category_id: '' })).toMatchObject({
+        notes: '',
+        category_id: null,
+        account_id: 'acc',
+      });
+    });
+    it('an edit says nothing about notes that were never there', () => {
+      // An empty string would be pushed to the provider, over what a friend wrote there.
+      expect(edit(existing, { title: 'Late dinner' }).notes).toBeUndefined();
+    });
+    it('a new transaction leaves both out', () => {
+      const body = JSON.parse(JSON.stringify(planSubmit(base()).body));
+      expect(body).not.toHaveProperty('notes');
+      expect(body).not.toHaveProperty('category_id');
+    });
+  });
   it('someone else paying creates a debt transaction in their currency', () => {
     const plan = planSubmit(
       base({ payer: 'other', payer_person_id: 'p1', payer_currency: 'GBP', account_id: '' })

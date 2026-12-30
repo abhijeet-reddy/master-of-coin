@@ -62,6 +62,14 @@
   gap: var(--s-2);
 }
 
+/* A row's error goes under its picker, and scrolls into view with it. */
+.memberRow > p {
+  grid-column: 1 / -1;
+}
+.memberRow > button {
+  scroll-margin-block: 40px;
+}
+
 .hint {
   font-size: var(--t-small);
   color: var(--ink-2);

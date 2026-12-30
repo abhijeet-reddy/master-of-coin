@@ -84,29 +84,37 @@ export function SplitGroupFormDialog({ open, onOpenChange, group }: Props) {
         </div>
 
         <div className={styles.memberList}>
-          {fields.map((field, i) => (
-            <div key={field.id} className={styles.memberRow}>
-              <Controller
-                control={control}
-                name={`person_ids.${i}`}
-                render={({ field: inner }) => (
-                  <Combobox
-                    value={inner.value || null}
-                    onChange={(v) => inner.onChange(v ?? '')}
-                    options={options}
-                    placeholder="Pick a person"
-                    searchPlaceholder="Search people"
-                    aria-label={`Member ${i + 1}`}
-                  />
-                )}
-              />
-              <IconButton
-                label={`Remove member ${i + 1}`}
-                icon={<Trash2 />}
-                onClick={() => remove(i)}
-              />
-            </div>
-          ))}
+          {fields.map((field, i) => {
+            const error = errors.person_ids?.[i]?.message;
+            const errorId = `${formId}-${field.id}-error`;
+            return (
+              <div key={field.id} className={styles.memberRow}>
+                <Controller
+                  control={control}
+                  name={`person_ids.${i}`}
+                  render={({ field: inner }) => (
+                    <Combobox
+                      ref={inner.ref}
+                      value={inner.value || null}
+                      onChange={(v) => inner.onChange(v ?? '')}
+                      options={options}
+                      placeholder="Pick a person"
+                      searchPlaceholder="Search people"
+                      aria-label={`Member ${i + 1}`}
+                      aria-invalid={!!error}
+                      aria-describedby={error ? errorId : undefined}
+                    />
+                  )}
+                />
+                <IconButton
+                  label={`Remove member ${i + 1}`}
+                  icon={<Trash2 />}
+                  onClick={() => remove(i)}
+                />
+                {error ? <Notice id={errorId}>{error}</Notice> : null}
+              </div>
+            );
+          })}
         </div>
 
         <Button

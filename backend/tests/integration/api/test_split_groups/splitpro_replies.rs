@@ -95,7 +95,7 @@ async fn test_a_failed_splitpro_reply_is_cut_at_a_character_in_the_log() {
     let (log, _guard) = CapturedLog::start(Level::WARN);
 
     let error = SplitProProvider::new(reqwest::Client::new())
-        .get_expenses(&credentials(&base_url), Some("2"), None, None, None)
+        .get_expenses(&credentials(&base_url), Some("2"), None, None, None, None)
         .await
         .expect_err("SplitPro answered 500");
 

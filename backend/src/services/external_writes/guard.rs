@@ -10,7 +10,7 @@ use super::{
     UNPREVIEWED, create_group_token, create_token, delete_token, undelete_token, update_token,
 };
 use crate::services::split_provider::{
-    CreateExternalExpense, CreateExternalGroup, CurrencyAmount, ExternalExpenseDetail,
+    CreateExternalExpense, CreateExternalGroup, CurrencyAmount, ExpensePage, ExternalExpenseDetail,
     ExternalExpenseResult, ExternalGroup, SharedExpense, SplitProvider, SplitProviderError,
     UpdateExternalExpense,
 };
@@ -166,9 +166,17 @@ impl SplitProvider for GuardedProvider {
         dated_after: Option<&str>,
         dated_before: Option<&str>,
         limit: Option<u32>,
-    ) -> Result<Vec<ExternalExpenseDetail>, SplitProviderError> {
+        offset: Option<u32>,
+    ) -> Result<ExpensePage, SplitProviderError> {
         self.inner
-            .get_expenses(credentials, friend_id, dated_after, dated_before, limit)
+            .get_expenses(
+                credentials,
+                friend_id,
+                dated_after,
+                dated_before,
+                limit,
+                offset,
+            )
             .await
     }
 

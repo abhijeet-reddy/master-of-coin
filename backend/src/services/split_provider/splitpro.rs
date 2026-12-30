@@ -10,7 +10,7 @@ use crate::types::SplitProviderType;
 
 use super::superjson;
 use super::{
-    CreateExternalExpense, CreateExternalGroup, CurrencyAmount, ExternalExpenseDetail,
+    CreateExternalExpense, CreateExternalGroup, CurrencyAmount, ExpensePage, ExternalExpenseDetail,
     ExternalExpenseResult, ExternalExpenseUser, ExternalGroup, SharedExpense, SplitProvider,
     SplitProviderError, UpdateExternalExpense,
 };
@@ -806,7 +806,8 @@ impl SplitProvider for SplitProProvider {
         dated_after: Option<&str>,
         dated_before: Option<&str>,
         limit: Option<u32>,
-    ) -> Result<Vec<ExternalExpenseDetail>, SplitProviderError> {
+        offset: Option<u32>,
+    ) -> Result<ExpensePage, SplitProviderError> {
         let base_url = Self::get_base_url(credentials)?;
         let session_token = Self::get_session_token(credentials)?;
 
@@ -828,7 +829,7 @@ impl SplitProvider for SplitProProvider {
 
         if friend_ids.is_empty() {
             tracing::info!("SplitPro: no friends found, returning empty expense list");
-            return Ok(Vec::new());
+            return Ok(ExpensePage::default());
         }
 
         let mut all_expenses: Vec<ExternalExpenseDetail> = Vec::new();
@@ -868,12 +869,8 @@ impl SplitProvider for SplitProProvider {
             all_expenses.retain(|e| e.date.as_str() <= before);
         }
 
-        // Apply limit
-        if let Some(lim) = limit {
-            all_expenses.truncate(lim as usize);
-        }
-
-        Ok(all_expenses)
+        // SplitPro always sends everything, so the page is cut here
+        Ok(ExpensePage::cut_from(all_expenses, limit, offset))
     }
 
     async fn get_expense_by_id(

@@ -11,9 +11,9 @@ use crate::types::SplitProviderType;
 
 use super::balances::{PersonShare, Repayment, owed_between, parse_amount};
 use super::{
-    CreateExternalExpense, CreateExternalGroup, CurrencyAmount, ExpenseUser, ExternalExpenseDetail,
-    ExternalExpenseResult, ExternalExpenseUser, ExternalGroup, ExternalGroupMember, SharedExpense,
-    SplitProvider, SplitProviderError, UpdateExternalExpense,
+    CreateExternalExpense, CreateExternalGroup, CurrencyAmount, ExpensePage, ExpenseUser,
+    ExternalExpenseDetail, ExternalExpenseResult, ExternalExpenseUser, ExternalGroup,
+    ExternalGroupMember, SharedExpense, SplitProvider, SplitProviderError, UpdateExternalExpense,
 };
 
 /// Added to the notes (`details`) of every expense MOC creates on Splitwise (#321).
@@ -585,7 +585,8 @@ impl SplitProvider for SplitwiseProvider {
         dated_after: Option<&str>,
         dated_before: Option<&str>,
         limit: Option<u32>,
-    ) -> Result<Vec<ExternalExpenseDetail>, SplitProviderError> {
+        offset: Option<u32>,
+    ) -> Result<ExpensePage, SplitProviderError> {
         let access_token = Self::get_access_token(credentials)?;
 
         let mut params: Vec<(&str, String)> = Vec::new();
@@ -601,6 +602,10 @@ impl SplitProvider for SplitwiseProvider {
         }
         let lim = limit.unwrap_or(50);
         params.push(("limit", lim.to_string()));
+        let offset = offset.unwrap_or(0);
+        if offset > 0 {
+            params.push(("offset", offset.to_string()));
+        }
 
         let response = self
             .http_client
@@ -626,7 +631,12 @@ impl SplitProvider for SplitwiseProvider {
 
         let expenses = json_response.expenses.unwrap_or_default();
 
-        let result: Vec<ExternalExpenseDetail> = expenses
+        // Deleted expenses take up places in the list, and Splitwise may cap the page below
+        // what was asked for. So count what it listed, and only an empty page is the end.
+        let listed_ids: Vec<String> = expenses.iter().map(|exp| exp.id.to_string()).collect();
+        let next_offset = (!listed_ids.is_empty()).then(|| offset + listed_ids.len() as u32);
+
+        let expenses: Vec<ExternalExpenseDetail> = expenses
             .into_iter()
             .filter(|exp| exp.deleted_at.is_none())
             .map(|exp| {
@@ -655,7 +665,11 @@ impl SplitProvider for SplitwiseProvider {
             })
             .collect();
 
-        Ok(result)
+        Ok(ExpensePage {
+            expenses,
+            listed_ids,
+            next_offset,
+        })
     }
 
     async fn get_expense_by_id(

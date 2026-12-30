@@ -13,9 +13,9 @@ use super::{
     undelete_token, update_token,
 };
 use crate::services::split_provider::{
-    CreateExternalExpense, CreateExternalGroup, CurrencyAmount, ExpenseUser, ExternalExpenseDetail,
-    ExternalExpenseResult, ExternalExpenseUser, ExternalGroup, SharedExpense, SplitProvider,
-    SplitProviderError, UpdateExternalExpense,
+    CreateExternalExpense, CreateExternalGroup, CurrencyAmount, ExpensePage, ExpenseUser,
+    ExternalExpenseDetail, ExternalExpenseResult, ExternalExpenseUser, ExternalGroup,
+    SharedExpense, SplitProvider, SplitProviderError, UpdateExternalExpense,
 };
 use crate::services::split_sync_service::extract_external_user_id;
 use crate::types::SplitProviderType;
@@ -372,13 +372,22 @@ impl SplitProvider for RecordingProvider {
         dated_after: Option<&str>,
         dated_before: Option<&str>,
         limit: Option<u32>,
-    ) -> Result<Vec<ExternalExpenseDetail>, SplitProviderError> {
-        let found = self
+        offset: Option<u32>,
+    ) -> Result<ExpensePage, SplitProviderError> {
+        let mut page = self
             .inner
-            .get_expenses(credentials, friend_id, dated_after, dated_before, limit)
+            .get_expenses(
+                credentials,
+                friend_id,
+                dated_after,
+                dated_before,
+                limit,
+                offset,
+            )
             .await?;
         let log = self.log.lock();
-        Ok(found
+        page.expenses = page
+            .expenses
             .into_iter()
             .filter_map(
                 |expense| match log.expenses.get(&self.key(&expense.external_expense_id)) {
@@ -386,7 +395,8 @@ impl SplitProvider for RecordingProvider {
                     None => Some(expense),
                 },
             )
-            .collect())
+            .collect();
+        Ok(page)
     }
 
     async fn get_expense_by_id(

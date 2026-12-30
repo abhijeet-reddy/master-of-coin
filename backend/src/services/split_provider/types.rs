@@ -26,6 +26,43 @@ pub struct ExternalExpenseDetail {
     pub provider_type: SplitProviderType,
 }
 
+/// One page of a provider's expense list
+#[derive(Debug, Clone, Default)]
+pub struct ExpensePage {
+    /// The expenses that can be used; deleted ones are left out
+    pub expenses: Vec<ExternalExpenseDetail>,
+    /// The ids of everything the provider listed on this page, deleted ones included
+    pub listed_ids: Vec<String>,
+    /// The offset to ask for next, `None` at the end of the list
+    pub next_offset: Option<u32>,
+}
+
+impl ExpensePage {
+    /// Cut a page out of the full list, for a provider that can only send all of it.
+    pub fn cut_from(
+        all: Vec<ExternalExpenseDetail>,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> Self {
+        let start = offset.unwrap_or(0);
+        let end = limit.map_or(u32::MAX, |limit| start.saturating_add(limit));
+        let next_offset = ((end as usize) < all.len()).then_some(end);
+        let expenses: Vec<_> = all
+            .into_iter()
+            .skip(start as usize)
+            .take((end - start) as usize)
+            .collect();
+        Self {
+            listed_ids: expenses
+                .iter()
+                .map(|expense| expense.external_expense_id.clone())
+                .collect(),
+            expenses,
+            next_offset,
+        }
+    }
+}
+
 /// User in an external expense (with names for display)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExternalExpenseUser {

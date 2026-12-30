@@ -97,9 +97,10 @@ async fn test_splitwise_groups_and_expenses_keep_people_without_a_last_name() {
     assert_eq!(groups[0].members[0].display_name(), "Hodor");
 
     let listed = splitwise
-        .get_expenses(&credentials, None, None, None, None)
+        .get_expenses(&credentials, None, None, None, None, None)
         .await
-        .unwrap();
+        .unwrap()
+        .expenses;
     let single = splitwise.get_expense_by_id(&credentials, "7").await;
     for expense in [&listed[0], &single.unwrap().unwrap()] {
         assert_eq!(expense.users.len(), 1);

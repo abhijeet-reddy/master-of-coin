@@ -549,9 +549,11 @@ impl SplitSyncService {
                 Some(&dated_after),
                 Some(&dated_before),
                 Some(50),
+                None,
             )
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+            .expenses;
 
         let mut candidates = CreateCandidates::default();
         for expense in expenses {
@@ -2678,14 +2680,15 @@ impl SplitSyncService {
                     Some(&dated_after),
                     Some(&dated_before),
                     Some(50),
+                    None,
                 )
                 .await
             {
-                Ok(expenses) => {
+                Ok(page) => {
                     // Filter by matching total amount (numeric) in the same currency, and
                     // exclude expenses already claimed by another transaction
                     let tx_abs_amount = transaction.amount.abs();
-                    for expense in expenses {
+                    for expense in page.expenses {
                         let cost_matches = expense
                             .cost
                             .parse::<BigDecimal>()
@@ -4428,15 +4431,16 @@ impl SplitSyncService {
                 Some(&dated_after),
                 Some(&dated_before),
                 Some(50),
+                None,
             )
             .await
         {
-            Ok(expenses) => {
+            Ok(page) => {
                 // For debt transactions, we don't filter by total cost matching
                 // because the Splitwise expense cost may be larger (e.g., EUR 100 total
                 // where the user's share is EUR 40). Instead, we'll compare in
                 // compare_debt_splits() which checks the user's owed_share.
-                for expense in expenses {
+                for expense in page.expenses {
                     if !claimed_by_others.contains(&expense.external_expense_id) {
                         all_matches.push(expense);
                     }

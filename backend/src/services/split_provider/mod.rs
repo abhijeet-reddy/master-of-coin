@@ -10,7 +10,7 @@ pub use splitpro::SplitProProvider;
 pub use splitwise::SplitwiseProvider;
 pub use stub::StubSplitProvider;
 pub use types::{
-    CreateExternalExpense, CreateExternalGroup, ExpenseUser, ExternalExpenseDetail,
+    CreateExternalExpense, CreateExternalGroup, ExpensePage, ExpenseUser, ExternalExpenseDetail,
     ExternalExpenseResult, ExternalExpenseUser, ExternalGroup, ExternalGroupMember,
     SplitProviderError, UpdateExternalExpense,
 };
@@ -199,10 +199,11 @@ pub trait SplitProvider: Send + Sync {
     /// * `dated_after` - Only return expenses dated after this date (ISO format)
     /// * `dated_before` - Only return expenses dated before this date (ISO format)
     /// * `limit` - Maximum number of expenses to return
+    /// * `offset` - How many expenses to skip; to read on, pass `next_offset` of the page before
     ///
     /// # Returns
     ///
-    /// List of external expenses with user details
+    /// One page of external expenses with user details
     async fn get_expenses(
         &self,
         credentials: &Value,
@@ -210,7 +211,8 @@ pub trait SplitProvider: Send + Sync {
         dated_after: Option<&str>,
         dated_before: Option<&str>,
         limit: Option<u32>,
-    ) -> Result<Vec<ExternalExpenseDetail>, SplitProviderError>;
+        offset: Option<u32>,
+    ) -> Result<ExpensePage, SplitProviderError>;
 
     /// Get a single expense by its external ID
     ///

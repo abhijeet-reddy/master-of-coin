@@ -1,13 +1,20 @@
 .panel {
   padding: 0;
   overflow: hidden;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   max-height: min(360px, var(--radix-popover-content-available-height, 360px));
+}
+/* cmdk's root holds the search box and the list. It has to shrink with the panel, or the list never scrolls. */
+.command {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 .search {
   display: flex;
   align-items: center;
+  flex: none;
   gap: 8px;
   padding: 0 10px;
   border-bottom: 1px solid var(--line);
@@ -32,7 +39,9 @@
   color: var(--ink-3);
 }
 .list {
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 4px 0;
 }
 /* MultiCombobox: how many are picked, and a check box per row. */

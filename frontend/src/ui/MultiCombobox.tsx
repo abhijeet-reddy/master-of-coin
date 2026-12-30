@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import { Command } from 'cmdk';
 import { Check, ChevronDown, Search } from 'lucide-react';
-import { cx } from './cx';
 import { useFieldControl } from './fieldContext';
+import { PickerPanel } from './PickerPanel';
 import type { SelectOption } from './types';
 import controls from './controls.module.css';
 import styles from './Combobox.module.css';
@@ -33,6 +33,7 @@ export function MultiCombobox<V extends string>({
   ...rest
 }: MultiComboboxProps<V>) {
   const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
   const a11y = useFieldControl({});
   const labels = options.filter((o) => value.includes(o.value)).map((o) => o.label);
 
@@ -43,6 +44,7 @@ export function MultiCombobox<V extends string>({
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger
         {...a11y}
+        ref={trigger}
         role="combobox"
         aria-expanded={open}
         aria-label={rest['aria-label']}
@@ -60,44 +62,36 @@ export function MultiCombobox<V extends string>({
         ) : null}
         <ChevronDown aria-hidden className={controls.chevron} />
       </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Content
-          className={cx(controls.popover, styles.panel)}
-          align="start"
-          sideOffset={4}
-        >
-          <Command loop>
-            <div className={styles.search}>
-              <Search aria-hidden />
-              <Command.Input
-                className={styles.searchInput}
-                placeholder={searchPlaceholder}
-                aria-label={searchPlaceholder}
-              />
-            </div>
-            <Command.List className={styles.list} aria-multiselectable>
-              <Command.Empty className={styles.empty}>{emptyText}</Command.Empty>
-              <Row
-                id="__all"
-                label={allLabel}
-                checked={value.length === 0}
-                onSelect={() => onChange([])}
-              />
-              {options.map((o) => (
-                <Row
-                  key={o.value}
-                  id={o.value}
-                  label={o.label}
-                  hint={o.hint}
-                  disabled={o.disabled}
-                  checked={value.includes(o.value)}
-                  onSelect={() => toggle(o.value)}
-                />
-              ))}
-            </Command.List>
-          </Command>
-        </Popover.Content>
-      </Popover.Portal>
+      <PickerPanel trigger={trigger} open={open}>
+        <div className={styles.search}>
+          <Search aria-hidden />
+          <Command.Input
+            className={styles.searchInput}
+            placeholder={searchPlaceholder}
+            aria-label={searchPlaceholder}
+          />
+        </div>
+        <Command.List className={styles.list} aria-multiselectable>
+          <Command.Empty className={styles.empty}>{emptyText}</Command.Empty>
+          <Row
+            id="__all"
+            label={allLabel}
+            checked={value.length === 0}
+            onSelect={() => onChange([])}
+          />
+          {options.map((o) => (
+            <Row
+              key={o.value}
+              id={o.value}
+              label={o.label}
+              hint={o.hint}
+              disabled={o.disabled}
+              checked={value.includes(o.value)}
+              onSelect={() => toggle(o.value)}
+            />
+          ))}
+        </Command.List>
+      </PickerPanel>
     </Popover.Root>
   );
 }

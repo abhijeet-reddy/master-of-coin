@@ -1,9 +1,10 @@
-import { useState, type Ref } from 'react';
+import { useImperativeHandle, useRef, useState, type Ref } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import { Command } from 'cmdk';
 import { Check, ChevronDown, Search } from 'lucide-react';
 import { cx } from './cx';
 import { useFieldControl } from './fieldContext';
+import { PickerPanel } from './PickerPanel';
 import type { SelectOption } from './types';
 import controls from './controls.module.css';
 import styles from './Combobox.module.css';
@@ -40,6 +41,8 @@ export function Combobox<V extends string>({
   ...rest
 }: ComboboxProps<V>) {
   const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useImperativeHandle(ref, () => trigger.current!, []);
   const a11y = useFieldControl(rest);
   const selected = options.find((o) => o.value === value);
 
@@ -52,7 +55,7 @@ export function Combobox<V extends string>({
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger
         {...a11y}
-        ref={ref}
+        ref={trigger}
         role="combobox"
         aria-expanded={open}
         aria-label={rest['aria-label']}
@@ -65,49 +68,37 @@ export function Combobox<V extends string>({
         </span>
         <ChevronDown aria-hidden className={controls.chevron} />
       </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Content
-          className={cx(controls.popover, styles.panel)}
-          align="start"
-          sideOffset={4}
-        >
-          <Command loop>
-            <div className={styles.search}>
-              <Search aria-hidden />
-              <Command.Input
-                className={styles.searchInput}
-                placeholder={searchPlaceholder}
-                aria-label={searchPlaceholder}
-              />
-            </div>
-            <Command.List className={styles.list}>
-              <Command.Empty className={styles.empty}>{emptyText}</Command.Empty>
-              {clearable ? (
-                <Command.Item
-                  className={controls.option}
-                  value="__none"
-                  onSelect={() => pick(null)}
-                >
-                  None
-                </Command.Item>
-              ) : null}
-              {options.map((o) => (
-                <Command.Item
-                  key={o.value}
-                  value={`${o.label} ${o.value}`}
-                  disabled={o.disabled}
-                  className={controls.option}
-                  onSelect={() => pick(o.value)}
-                >
-                  <span>{o.label}</span>
-                  {o.hint ? <span className={controls.optionHint}>{o.hint}</span> : null}
-                  {o.value === value ? <Check aria-hidden className={controls.check} /> : null}
-                </Command.Item>
-              ))}
-            </Command.List>
-          </Command>
-        </Popover.Content>
-      </Popover.Portal>
+      <PickerPanel trigger={trigger} open={open}>
+        <div className={styles.search}>
+          <Search aria-hidden />
+          <Command.Input
+            className={styles.searchInput}
+            placeholder={searchPlaceholder}
+            aria-label={searchPlaceholder}
+          />
+        </div>
+        <Command.List className={styles.list}>
+          <Command.Empty className={styles.empty}>{emptyText}</Command.Empty>
+          {clearable ? (
+            <Command.Item className={controls.option} value="__none" onSelect={() => pick(null)}>
+              None
+            </Command.Item>
+          ) : null}
+          {options.map((o) => (
+            <Command.Item
+              key={o.value}
+              value={`${o.label} ${o.value}`}
+              disabled={o.disabled}
+              className={controls.option}
+              onSelect={() => pick(o.value)}
+            >
+              <span>{o.label}</span>
+              {o.hint ? <span className={controls.optionHint}>{o.hint}</span> : null}
+              {o.value === value ? <Check aria-hidden className={controls.check} /> : null}
+            </Command.Item>
+          ))}
+        </Command.List>
+      </PickerPanel>
     </Popover.Root>
   );
 }

@@ -138,9 +138,11 @@ fn stored_amount(fx: &GroupFixture, transaction_id: Uuid) -> BigDecimal {
         .unwrap()
 }
 
+/// In id order, because tests compare two reads and Postgres promises no order by itself.
 fn titles(fx: &GroupFixture) -> Vec<String> {
     transactions::table
         .filter(transactions::user_id.eq(fx.user_id))
+        .order(transactions::id)
         .select(transactions::title)
         .load(&mut fx.pool.get().unwrap())
         .unwrap()

@@ -71,7 +71,7 @@ function ScopedLedgerView({ scope, monthLabel }: Omit<ScopedProps, 'origin'>) {
       <section className={cx(styles.monthbar, 'moc-sweep')} aria-label={monthLabel}>
         <MonthNav f={f} />
         <div className={styles.monthStats}>
-          <StatGroup label={`${scope.summaryLabel ?? 'These transactions'}, in ${ctx.base}`}>
+          <StatGroup label={`${scope.summaryLabel ?? 'These transactions'}, in ${ctx.base}`} fit>
             <Stat label="Money in" value={fig(flows?.in)} />
             <Stat label="Money out" value={fig(flows?.out)} />
             <Stat label="Net" value={fig(flows?.net)} foot={foot} />

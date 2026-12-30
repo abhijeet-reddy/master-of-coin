@@ -39,6 +39,7 @@ import {
   Skeleton,
   Stat,
   StatGroup,
+  TotalFigure,
   Tone,
 } from '@/ui';
 import { useAccountDialogs } from '../hooks/accountDialogs';
@@ -536,24 +537,19 @@ function DriftBody({
 }) {
   return (
     <div className={styles.stack}>
-      <StatGroup label="Drift">
+      <StatGroup label="Drift" fit>
         <Stat
           label={ledgerLabel}
-          value={<Money amount={drift.ledger} currency={currency} size={MoneySize.Medium} />}
+          value={<TotalFigure amount={drift.ledger} currency={currency} />}
         />
         <Stat
           label={externalLabel}
-          value={<Money amount={drift.external} currency={currency} size={MoneySize.Medium} />}
+          value={<TotalFigure amount={drift.external} currency={currency} />}
         />
         <Stat
           label="Difference"
           value={
-            <Money
-              amount={drift.difference}
-              currency={currency}
-              sign={SignDisplay.Always}
-              size={MoneySize.Medium}
-            />
+            <TotalFigure amount={drift.difference} currency={currency} sign={SignDisplay.Always} />
           }
         />
       </StatGroup>

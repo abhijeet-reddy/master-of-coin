@@ -6,11 +6,11 @@ import {
   ControlSize,
   EmptyState,
   Money,
-  MoneySize,
   Panel,
   Skeleton,
   Stat,
   StatGroup,
+  TotalFigure,
   buttonClass,
 } from '@/ui';
 import { debtTotals, type DebtTotals } from '@/lib/debtCurrency';
@@ -62,15 +62,15 @@ export function DebtsPanel() {
 function Totals({ totals }: { totals: DebtTotals }) {
   const foot = totals.missing.length ? `Excludes ${totals.missing.join(', ')}: no rate` : undefined;
   return (
-    <StatGroup label="Debt totals">
+    <StatGroup label="Debt totals" fit>
       <Stat
         label="Owed to you"
-        value={<Money amount={totals.owedToMe} sign={SignDisplay.Always} size={MoneySize.Medium} />}
+        value={<TotalFigure amount={totals.owedToMe} sign={SignDisplay.Always} />}
         foot={foot}
       />
       <Stat
         label="You owe"
-        value={<Money amount={-totals.iOwe} sign={SignDisplay.Auto} size={MoneySize.Medium} />}
+        value={<TotalFigure amount={-totals.iOwe} sign={SignDisplay.Auto} />}
         foot={foot}
       />
     </StatGroup>

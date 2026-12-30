@@ -256,7 +256,7 @@ export function DebtHistoryPanel({
       >
         {(h) => (
           <div className={styles.stack}>
-            <StatGroup label="History summary">
+            <StatGroup label="History summary" fit>
               <Stat
                 label="Now"
                 value={<Money amount={net} currency={cur} sign={SignDisplay.Always} />}

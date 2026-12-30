@@ -180,7 +180,7 @@ function SpendPanel({ category }: { category: Category }) {
       >
         {(m) => (
           <div className={styles.stats}>
-            <StatGroup label="Spend summary">
+            <StatGroup label="Spend summary" fit>
               <Stat
                 label="This month"
                 value={<Money amount={m.stats.thisMonth} currency={cur} />}

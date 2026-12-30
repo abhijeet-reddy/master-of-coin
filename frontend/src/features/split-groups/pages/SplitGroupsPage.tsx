@@ -79,7 +79,7 @@ function SplitGroupsBody({ list }: { list: SplitGroup[] }) {
   );
 
   return (
-    <>
+    <div className={styles.panels}>
       <Field label="Search groups" plain>
         <Input
           type="search"
@@ -89,19 +89,20 @@ function SplitGroupsBody({ list }: { list: SplitGroup[] }) {
           onChange={(e) => setState({ q: e.target.value })}
         />
       </Field>
-      <Panel flush>
-        <ul className={`${styles.list} moc-stagger`}>
-          {shown.map((group) => (
-            <SplitGroupRow key={group.id} group={group} />
-          ))}
-        </ul>
-      </Panel>
-      {shown.length === 0 ? (
+      {shown.length > 0 ? (
+        <Panel flush>
+          <ul className={`${styles.list} moc-stagger`}>
+            {shown.map((group) => (
+              <SplitGroupRow key={group.id} group={group} />
+            ))}
+          </ul>
+        </Panel>
+      ) : (
         <Panel>
           <EmptyState title="No groups match" description="Try a different search." />
         </Panel>
-      ) : null}
-    </>
+      )}
+    </div>
   );
 }
 

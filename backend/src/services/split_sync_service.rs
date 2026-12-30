@@ -22,7 +22,7 @@ use crate::models::split_sync_record::{
 use crate::models::transaction::{NewTransaction, Transaction};
 use crate::models::transaction_split::{NewTransactionSplit, TransactionSplit};
 use crate::repositories;
-use crate::repositories::split_sync_record::SplitSyncRecordRepository;
+use crate::repositories::split_sync_record::{CreateOutcome, SplitSyncRecordRepository};
 use crate::schema::{
     accounts, person_split_configs, split_providers, transaction_splits, transactions,
 };
@@ -1727,58 +1727,78 @@ impl SplitSyncService {
         };
 
         // Call provider to create expense
+        let split_ids: Vec<Uuid> = splits.iter().map(|(split, _)| split.id).collect();
         match provider.create_expense(&credentials, request.clone()).await {
             Ok(result) => {
-                // Upsert sync records for all splits in this group
-                let split_ids: Vec<Uuid> = splits.iter().map(|(split, _)| split.id).collect();
-                for (split, _) in splits {
-                    self.upsert_sync_record(
-                        split.id,
-                        provider_id,
-                        Some(result.external_expense_id.clone()),
-                        SyncStatus::Synced,
-                        None,
-                        retry_count,
+                let expense_id = result.external_expense_id;
+                let released = SplitSyncRecordRepository::record_create(
+                    &self.pool,
+                    transaction.id,
+                    &split_ids,
+                    provider_id,
+                    CreateOutcome::Created {
+                        external_expense_id: expense_id.clone(),
+                        external_group_id: group_id.map(|id| id.to_string()),
+                    },
+                    retry_count,
+                )
+                .inspect_err(|e| {
+                    tracing::error!(
+                        "Expense {} was created for transaction {} but not recorded: {}",
+                        expense_id,
+                        transaction.id,
+                        e
                     );
+                })?;
+                match released {
+                    None => Ok(()),
+                    // An edit removed the splits while the create was running (#272).
+                    // Whatever it put in their place is pushed by its own sync, which is
+                    // waiting for the lock and also retries a delete that fails here.
+                    Some(record) => {
+                        self.release_expense(&record)
+                            .await
+                            .map_err(ApiError::External)?;
+                        Err(ApiError::Conflict(
+                            "The split was removed while it was being synced, so its expense \
+                             was deleted again."
+                                .to_string(),
+                        ))
+                    }
                 }
-                self.record_external_group(&split_ids, provider_id, group_id);
-
-                Ok(())
             }
             Err(e) => {
-                // Upsert failed sync records
-                for (split, _) in &splits {
-                    self.upsert_sync_record(
-                        split.id,
-                        provider_id,
-                        None,
-                        SyncStatus::Failed,
-                        Some(e.to_string()),
-                        retry_count,
-                    );
-                }
+                let error = ApiError::External(format!("Failed to create expense: {}", e));
                 // The expense may be there all the same. Remember that and what was sent, so
                 // deleting (#240) or editing (#261) the transaction looks for it.
-                if e.may_have_saved() {
-                    let split_ids: Vec<Uuid> = splits.iter().map(|(split, _)| split.id).collect();
-                    if let Err(e) = SplitSyncRecordRepository::set_create_unconfirmed(
-                        &self.pool,
-                        &split_ids,
-                        provider_id,
-                        serde_json::json!(request),
-                    ) {
+                let unconfirmed = e.may_have_saved().then(|| serde_json::json!(request));
+                match SplitSyncRecordRepository::record_create(
+                    &self.pool,
+                    transaction.id,
+                    &split_ids,
+                    provider_id,
+                    CreateOutcome::Failed {
+                        reason: e.to_string(),
+                        unconfirmed,
+                    },
+                    retry_count,
+                ) {
+                    Ok(None) => Err(error),
+                    Ok(Some(record)) => {
+                        self.release_expense(&record)
+                            .await
+                            .map_err(ApiError::External)?;
+                        Err(error)
+                    }
+                    Err(e) => {
                         tracing::error!(
-                            "Failed to mark the create for splits {:?} unconfirmed: {}",
+                            "Failed to record the failed create for splits {:?}: {}",
                             split_ids,
                             e
                         );
+                        Err(error)
                     }
                 }
-
-                Err(ApiError::External(format!(
-                    "Failed to create expense: {}",
-                    e
-                )))
             }
         }
     }

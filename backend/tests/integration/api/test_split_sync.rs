@@ -2936,6 +2936,22 @@ impl MatcherFixture {
         )
     }
 
+    /// Another person on the same provider, and their id there.
+    fn add_second_friend(&self) -> (Uuid, String) {
+        let mut conn = self.pool.get().expect("Failed to get DB connection");
+        let provider_id = split_providers::table
+            .filter(split_providers::user_id.eq(self.user_id))
+            .select(split_providers::id)
+            .first::<Uuid>(&mut conn)
+            .expect("The fixture has a provider");
+        let person = PersonFactory::new(self.user_id)
+            .name("Snehith")
+            .build(&mut conn);
+        let external_id = format!("snehith-{}", Uuid::new_v4());
+        create_person_split_config(&self.pool, person.id, provider_id, &external_id);
+        (person.id, external_id)
+    }
+
     fn make_account_debt(&self) {
         use master_of_coin_backend::schema::accounts;
         use master_of_coin_backend::types::AccountType;
@@ -3031,11 +3047,7 @@ async fn test_edit_after_a_lost_create_updates_the_expense() {
 async fn test_swapping_the_person_after_a_lost_create_leaves_one_expense() {
     let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
     let transaction = fx.lose_create().await;
-    let provider_id = fx.records(transaction)[0].split_provider_id;
-    let elsewhere = fx.add_transaction("Other", "-9.00", "3.00", "2026-10-03T12:00:00Z");
-    let (snehith, _) = fx.add_unmapped_split(elsewhere, "Snehith", "3.00");
-    let snehith_external_id = format!("snehith-{}", Uuid::new_v4());
-    create_person_split_config(&fx.pool, snehith, provider_id, &snehith_external_id);
+    let (snehith, snehith_external_id) = fx.add_second_friend();
 
     fx.edit(
         transaction,
@@ -3243,4 +3255,247 @@ async fn test_edit_after_a_lost_create_of_a_sync_skipped_transaction() {
     let (id, _, cost, _) = fx.only_expense();
     assert_eq!(id, "stub-expense-1");
     assert_eq!(cost.parse::<BigDecimal>().unwrap(), BigDecimal::from(40));
+}
+
+// ============================================================================
+// Removing a split while its first sync is creating the expense (#272)
+// ============================================================================
+//
+// The edit commits without waiting for the sync, so it finds no record to release, and the
+// sync then has no split left to record the new expense on.
+
+impl MatcherFixture {
+    /// Edit the transaction while its first sync is inside the create. Returns how the sync
+    /// and the edit's own sync ended.
+    async fn edit_during_first_sync(
+        &self,
+        transaction: Uuid,
+        changes: serde_json::Value,
+    ) -> [master_of_coin_backend::errors::ApiResult<serde_json::Value>; 2] {
+        self.stub.respond_after(SLOW_PROVIDER);
+        let service = self.service.clone();
+        let sync =
+            start_until_creating(
+                self,
+                async move { service.sync_transaction(transaction).await },
+            )
+            .await;
+        let edited = self.edit(transaction, changes).await;
+        [sync.await.unwrap(), edited]
+    }
+
+    fn add_dinner(&self) -> Uuid {
+        self.add_transaction("Dinner", "-58.40", "29.20", "2026-10-03T12:00:00Z")
+    }
+
+    /// The external ids of everybody on the only expense.
+    fn people_on_only_expense(&self) -> Vec<String> {
+        let mut expenses = self.stub.expenses();
+        assert_eq!(expenses.len(), 1, "{:?}", expenses);
+        let users = expenses.remove(0).users;
+        users.into_iter().map(|u| u.external_user_id).collect()
+    }
+}
+
+/// The reported case.
+#[tokio::test]
+async fn test_unsplit_during_the_first_sync_deletes_the_expense() {
+    for (provider_type, debt) in [
+        (SplitProviderType::Splitwise, false),
+        (SplitProviderType::SplitPro, false),
+        (SplitProviderType::Splitwise, true),
+    ] {
+        let fx = setup_matcher_fixture(provider_type);
+        if debt {
+            fx.make_account_debt();
+        }
+        let transaction = fx.add_dinner();
+        let [synced, edited] = fx
+            .edit_during_first_sync(transaction, json!({ "splits": [] }))
+            .await;
+
+        let error = synced.expect_err("The sync must not report an expense that is gone");
+        assert!(error.to_string().contains("removed"), "{error}");
+        assert_eq!(edited.expect("The edit succeeds")["status"], "no_splits");
+        assert_eq!(fx.stub.created_count(), 1);
+        assert_eq!(fx.stub.expense_ids(), Vec::<String>::new());
+        let record = fx.released_record(transaction);
+        assert_eq!(record.sync_status, "deleted");
+        assert_eq!(
+            record.external_expense_id.as_deref(),
+            Some("stub-expense-1")
+        );
+    }
+}
+
+/// The create saves the expense but gets no answer, so its id is not known either.
+#[tokio::test]
+async fn test_unsplit_during_a_lost_create_deletes_the_expense() {
+    let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+    let transaction = fx.add_dinner();
+    fx.stub.lose_create_responses(true);
+    let [synced, edited] = fx
+        .edit_during_first_sync(transaction, json!({ "splits": [] }))
+        .await;
+
+    synced.expect_err("The create failed");
+    edited.expect("The edit succeeds");
+    assert_eq!(fx.stub.created_count(), 1);
+    assert_eq!(fx.stub.expense_ids(), Vec::<String>::new());
+    assert_eq!(fx.released_record(transaction).sync_status, "deleted");
+}
+
+/// The create failed and saved nothing, so once that is checked nothing is owed.
+#[tokio::test]
+async fn test_unsplit_during_a_create_that_fails_owes_nothing() {
+    use master_of_coin_backend::schema::split_sync_records;
+
+    let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+    let transaction = fx.add_dinner();
+    fx.stub.fail_creates(Some("refused"));
+    let [synced, edited] = fx
+        .edit_during_first_sync(transaction, json!({ "splits": [] }))
+        .await;
+
+    synced.expect_err("The create failed");
+    edited.expect("The edit succeeds");
+    let live = split_sync_records::table
+        .filter(split_sync_records::released_transaction_id.eq(transaction))
+        .filter(split_sync_records::sync_status.ne("deleted"))
+        .count()
+        .get_result::<i64>(&mut fx.pool.get().unwrap())
+        .unwrap();
+    assert_eq!(live, 0);
+}
+
+/// The new person gets the expense, the old one does not keep theirs.
+#[tokio::test]
+async fn test_swapping_the_person_during_the_first_sync_leaves_one_expense() {
+    let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+    let (snehith, snehith_external_id) = fx.add_second_friend();
+    let transaction = fx.add_dinner();
+    let [synced, edited] = fx
+        .edit_during_first_sync(
+            transaction,
+            json!({ "splits": [{ "person_id": snehith, "amount": 29.20 }] }),
+        )
+        .await;
+
+    synced.expect_err("The split it synced is gone");
+    edited.expect("The edit's own sync succeeds");
+    let people = fx.people_on_only_expense();
+    assert!(people.contains(&snehith_external_id), "{people:?}");
+    assert!(!people.contains(&fx.friend_external_id), "{people:?}");
+    fx.assert_one_linked_expense(transaction);
+}
+
+/// Somebody stays on the split, so the expense stays too and is brought up to date.
+#[tokio::test]
+async fn test_removing_one_of_two_people_during_the_first_sync_updates_the_expense() {
+    let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+    let (snehith, snehith_external_id) = fx.add_second_friend();
+    let transaction = fx.add_dinner();
+    diesel::insert_into(transaction_splits::table)
+        .values(&NewTransactionSplit {
+            transaction_id: transaction,
+            person_id: snehith,
+            amount: BigDecimal::from(10),
+            sync_skipped: false,
+        })
+        .execute(&mut fx.pool.get().unwrap())
+        .unwrap();
+
+    let [synced, edited] = fx
+        .edit_during_first_sync(
+            transaction,
+            json!({ "splits": [{ "person_id": fx.person_id, "amount": 29.20 }] }),
+        )
+        .await;
+
+    assert_eq!(synced.expect("The sync succeeds")["status"], "created");
+    assert_eq!(edited.expect("The edit succeeds")["status"], "pushed");
+    assert_eq!(fx.stub.created_count(), 1);
+    let people = fx.people_on_only_expense();
+    assert!(people.contains(&fx.friend_external_id), "{people:?}");
+    assert!(!people.contains(&snehith_external_id), "{people:?}");
+    fx.assert_one_linked_expense(transaction);
+}
+
+/// The provider refuses the delete: that stays visible, and a retry finishes it.
+#[tokio::test]
+async fn test_unsplit_during_the_first_sync_with_a_failing_delete_is_retryable() {
+    let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+    let transaction = fx.add_dinner();
+    fx.stub.fail_deletes(Some("HTTP 503"));
+    let [synced, edited] = fx
+        .edit_during_first_sync(transaction, json!({ "splits": [] }))
+        .await;
+
+    synced.expect_err("The expense is still there");
+    edited.expect_err("The expense is still there");
+    assert_eq!(fx.stub.expense_ids(), ["stub-expense-1"]);
+    let record = fx.released_record(transaction);
+    assert_eq!(record.sync_status, "failed");
+    assert!(record.last_error.unwrap_or_default().contains("HTTP 503"));
+
+    fx.stub.fail_deletes(None);
+    fx.service
+        .retry_failed_sync(record.id)
+        .await
+        .expect("The retry deletes it");
+    assert_eq!(fx.stub.expense_ids(), Vec::<String>::new());
+    assert_eq!(fx.released_record(transaction).sync_status, "deleted");
+}
+
+/// The edit arrives while the sync is writing its record. It must wait for that record:
+/// deleting the split would take the record, and the only trace of the expense, with it.
+#[tokio::test]
+async fn test_unsplit_while_the_sync_records_its_expense_deletes_the_expense() {
+    use master_of_coin_backend::schema::{split_sync_records, transactions};
+
+    let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+    let transaction = fx.add_dinner();
+    fx.seed_unlinked_expense("being-recorded", "58.40", "29.20");
+
+    let mut writer = fx.pool.get().unwrap();
+    let edited = {
+        use diesel::connection::{AnsiTransactionManager, TransactionManager};
+        AnsiTransactionManager::begin_transaction(&mut *writer).unwrap();
+        transactions::table
+            .find(transaction)
+            .select(transactions::id)
+            .for_update()
+            .first::<Uuid>(&mut writer)
+            .unwrap();
+        let split = transaction_splits::table
+            .filter(transaction_splits::transaction_id.eq(transaction))
+            .select(transaction_splits::id)
+            .first::<Uuid>(&mut writer)
+            .unwrap();
+        let provider = split_providers::table
+            .filter(split_providers::user_id.eq(fx.user_id))
+            .select(split_providers::id)
+            .first::<Uuid>(&mut writer)
+            .unwrap();
+        diesel::insert_into(split_sync_records::table)
+            .values((
+                split_sync_records::transaction_split_id.eq(split),
+                split_sync_records::split_provider_id.eq(provider),
+                split_sync_records::external_expense_id.eq("being-recorded"),
+                split_sync_records::sync_status.eq("synced"),
+            ))
+            .execute(&mut writer)
+            .unwrap();
+
+        let commit = async {
+            tokio::time::sleep(SLOW_PROVIDER * 3).await;
+            AnsiTransactionManager::commit_transaction(&mut *writer).unwrap();
+        };
+        let (edited, ()) = tokio::join!(fx.edit(transaction, json!({ "splits": [] })), commit);
+        edited
+    };
+
+    edited.expect("The release succeeds");
+    assert_eq!(fx.stub.expense_ids(), Vec::<String>::new());
+    assert_eq!(fx.released_record(transaction).sync_status, "deleted");
 }

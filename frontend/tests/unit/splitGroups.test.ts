@@ -41,21 +41,23 @@ function group(overrides: Partial<SplitGroup> = {}): SplitGroup {
   };
 }
 
+const rows = (...ids: string[]) => ids.map((person_id) => ({ person_id }));
+
 describe('splitGroupForm', () => {
   it('requires a name', () => {
-    expect(splitGroupSchema.safeParse({ name: '', person_ids: [] }).success).toBe(false);
-    expect(splitGroupSchema.safeParse({ name: 'Trip', person_ids: [] }).success).toBe(true);
+    expect(splitGroupSchema.safeParse({ name: '', members: [] }).success).toBe(false);
+    expect(splitGroupSchema.safeParse({ name: 'Trip', members: [] }).success).toBe(true);
   });
 
   it('reads defaults from an existing group without listing the owner', () => {
     const d = splitGroupDefaults(group());
     expect(d.name).toBe('Thai Massaaaaa');
-    expect(d.person_ids).toEqual(['p1', 'p2']);
+    expect(d.members).toEqual(rows('p1', 'p2'));
   });
 
   it('omits an empty member list on create', () => {
-    expect(buildSplitGroupCreate({ name: ' Trip ', person_ids: [] })).toEqual({ name: 'Trip' });
-    expect(buildSplitGroupCreate({ name: 'Trip', person_ids: ['p1'] })).toEqual({
+    expect(buildSplitGroupCreate({ name: ' Trip ', members: [] })).toEqual({ name: 'Trip' });
+    expect(buildSplitGroupCreate({ name: 'Trip', members: rows('p1') })).toEqual({
       name: 'Trip',
       person_ids: ['p1'],
     });
@@ -64,18 +66,18 @@ describe('splitGroupForm', () => {
   it('only sends a changed name on update', () => {
     const before = group();
     expect(
-      buildSplitGroupUpdate({ name: 'Thai Massaaaaa', person_ids: ['p1', 'p2'] }, before)
+      buildSplitGroupUpdate({ name: 'Thai Massaaaaa', members: rows('p1', 'p2') }, before)
     ).toEqual({});
-    expect(buildSplitGroupUpdate({ name: 'Renamed', person_ids: ['p1', 'p2'] }, before)).toEqual({
+    expect(buildSplitGroupUpdate({ name: 'Renamed', members: rows('p1', 'p2') }, before)).toEqual({
       name: 'Renamed',
     });
   });
 
   it('detects membership changes regardless of order', () => {
     const before = group();
-    expect(membersChanged({ name: 'x', person_ids: ['p2', 'p1'] }, before)).toBe(false);
-    expect(membersChanged({ name: 'x', person_ids: ['p1'] }, before)).toBe(true);
-    expect(membersChanged({ name: 'x', person_ids: ['p1', 'p2', 'p3'] }, before)).toBe(true);
+    expect(membersChanged({ name: 'x', members: rows('p2', 'p1') }, before)).toBe(false);
+    expect(membersChanged({ name: 'x', members: rows('p1') }, before)).toBe(true);
+    expect(membersChanged({ name: 'x', members: rows('p1', 'p2', 'p3') }, before)).toBe(true);
   });
 });
 

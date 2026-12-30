@@ -13,6 +13,7 @@ import type { SetSplitGroupConfigRequest, SplitGroup } from '@/api/types';
 import {
   buildSplitGroupCreate,
   buildSplitGroupUpdate,
+  memberIds,
   membersChanged,
   type SplitGroupFormValues,
 } from '../forms/splitGroupForm';
@@ -40,7 +41,7 @@ export function useSaveSplitGroup(before: SplitGroup | undefined) {
         saved = await updateSplitGroup(before.id, update);
       }
       if (membersChanged(v, before)) {
-        saved = await setSplitGroupMembers(before.id, v.person_ids);
+        saved = await setSplitGroupMembers(before.id, memberIds(v));
       }
       return saved;
     },

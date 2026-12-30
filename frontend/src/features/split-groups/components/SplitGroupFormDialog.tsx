@@ -40,14 +40,8 @@ export function SplitGroupFormDialog({ open, onOpenChange, group }: Props) {
   const people = usePeople();
   const options = personOptions(people.data);
 
-  const { fields, append, remove } = useFieldArray({
-    control,
-    // `person_ids` is an array of plain strings, so useFieldArray needs the
-    // non-object form via a cast-free index access below.
-    name: 'person_ids' as never,
-  });
-  const personIds = watch('person_ids');
-  const ways = (personIds?.length ?? 0) + 1;
+  const { fields, append, remove } = useFieldArray({ control, name: 'members' });
+  const ways = watch('members').length + 1;
 
   return (
     <Dialog
@@ -85,13 +79,13 @@ export function SplitGroupFormDialog({ open, onOpenChange, group }: Props) {
 
         <div className={styles.memberList}>
           {fields.map((field, i) => {
-            const error = errors.person_ids?.[i]?.message;
+            const error = errors.members?.[i]?.person_id?.message;
             const errorId = `${formId}-${field.id}-error`;
             return (
               <div key={field.id} className={styles.memberRow}>
                 <Controller
                   control={control}
-                  name={`person_ids.${i}`}
+                  name={`members.${i}.person_id`}
                   render={({ field: inner }) => (
                     <Combobox
                       ref={inner.ref}
@@ -120,13 +114,14 @@ export function SplitGroupFormDialog({ open, onOpenChange, group }: Props) {
         <Button
           size={ControlSize.Sm}
           icon={<Plus />}
-          onClick={() => append('' as never)}
+          // Focus stays here, so a second press adds a second row.
+          onClick={() => append({ person_id: '' }, { shouldFocus: false })}
           disabled={people.data?.length === 0}
         >
           Add member
         </Button>
 
-        {errors.person_ids?.message ? <Notice>{errors.person_ids.message}</Notice> : null}
+        {errors.members?.message ? <Notice>{errors.members.message}</Notice> : null}
         {errors.root?.message ? <Notice>{errors.root.message}</Notice> : null}
       </form>
     </Dialog>

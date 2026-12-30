@@ -32,6 +32,8 @@
   align-items: flex-start;
   font: 500 var(--t-small) / 1.4 var(--mono);
   color: var(--crit);
+  /* Clears the dialog's edge when `revealError` scrolls to it. */
+  scroll-margin-block: 24px;
 }
 .error svg {
   flex: none;

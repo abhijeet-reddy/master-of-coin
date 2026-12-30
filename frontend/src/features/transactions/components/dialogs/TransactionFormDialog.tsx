@@ -239,7 +239,7 @@ function TransactionFields({ tx }: { tx?: Transaction }) {
         </Field>
       </div>
 
-      <Field label="Notes" error={errors.notes?.message}>
+      <Field label="Notes" error={errors.notes?.message} revealError>
         <Textarea rows={2} {...register('notes')} />
       </Field>
 

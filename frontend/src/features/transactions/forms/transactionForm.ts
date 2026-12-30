@@ -13,6 +13,7 @@ import type {
 import { toNumber } from '@/lib/format';
 import { fromApiDateTime, isFuture, nowParts, toApiDateTime } from '../lib/datetime';
 import { round2 } from '../lib/ledger';
+import { notesField } from './notesField';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^\d{2}:\d{2}$/;
@@ -85,7 +86,7 @@ export const txFormSchema = z
     category_id: z.string(),
     date: z.string().regex(DATE_RE, 'Date is required'),
     time: z.string().regex(TIME_RE, 'Time is required'),
-    notes: z.string().max(2000, 'Keep notes under 2000 characters'),
+    notes: notesField,
     split_enabled: z.boolean(),
     /**
      * The saved group this split came from, or '' for a free-form split.

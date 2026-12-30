@@ -48,13 +48,23 @@ impl ReportItem for DriftedItem {
         }
     }
     fn difference(&self) -> String {
-        format!(
+        let mut difference = format!(
             "here {} [{}] provider {} [{}]",
             money(&self.local_amount),
             local_shares(&self.local_splits),
             money(&self.external_cost),
             external_shares(&self.external_splits)
-        )
+        );
+        if let Some(total) = &self.local_total {
+            difference += &format!(" of {}", money(total));
+        }
+        // Named only when it is part of the difference, so other ignores keep their text.
+        if let (Some(here), Some(there)) = (&self.local_currency, &self.external_currency)
+            && here != there
+        {
+            difference += &format!(" {here} and {there}");
+        }
+        difference
     }
     fn title(&self) -> &str {
         &self.transaction_title
@@ -117,7 +127,13 @@ fn local_shares(splits: &[LocalSplitInfo]) -> String {
     sorted(
         splits
             .iter()
-            .map(|s| format!("{} owes {}", s.external_user_id, money(&s.owed_share)))
+            .map(|s| {
+                let owes = format!("{} owes {}", s.external_user_id, money(&s.owed_share));
+                match s.paid_share.as_deref().map(money) {
+                    Some(paid) if paid != "0.00" => format!("{owes} paid {paid}"),
+                    _ => owes,
+                }
+            })
             .collect(),
     )
 }

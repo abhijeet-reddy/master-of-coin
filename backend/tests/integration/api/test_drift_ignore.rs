@@ -65,8 +65,13 @@ impl Fixture {
                 "external_cost": "100.0",
                 "external_date": "2026-01-15T10:00:00Z",
                 "local_splits": [
-                    {"person_name": "Arya", "external_user_id": "2", "owed_share": "50.00"}
+                    {
+                        "person_name": "Arya", "external_user_id": "2",
+                        "owed_share": "50.00", "paid_share": "0.00"
+                    }
                 ],
+                "local_currency": "EUR",
+                "external_currency": "EUR",
                 "external_splits": [
                     share("1", "70.0", "100.0"),
                     share("2", "30.0", "0.0")
@@ -281,6 +286,12 @@ async fn test_an_ignored_item_comes_back_when_its_amounts_change() {
             json!("55.00"),
             [1, 0, 0, 2],
         ),
+        (
+            "/drifted/0/local_splits/0/paid_share",
+            json!("50.00"),
+            [1, 0, 0, 2],
+        ),
+        ("/drifted/0/external_currency", json!("USD"), [1, 0, 0, 2]),
         ("/drifted/0/external_cost", json!("120.0"), [1, 0, 0, 2]),
         (
             "/drifted/0/external_splits/1/owed_share",

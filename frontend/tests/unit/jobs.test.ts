@@ -9,6 +9,7 @@ import {
   hasSyncable,
   normalizeAmount,
   providerName,
+  splitsText,
 } from '@/features/jobs/lib/driftModel';
 import {
   durationMs,
@@ -195,9 +196,56 @@ describe('driftModel', () => {
   it('pairs splits by external user and appends provider-only people', () => {
     const diffs = buildSplitDiffs(drifted('t1', 'e1'));
     expect(diffs).toEqual([
-      { name: 'Ann', localOwed: '6.25', externalOwed: '6.00', isDifferent: true },
-      { name: 'Bo Li', externalOwed: '6.50', isDifferent: true },
+      { name: 'Ann', local: '6.25', external: '6.00', isDifferent: true },
+      { name: 'Bo Li', external: '6.50', isDifferent: true },
     ]);
+  });
+
+  it('says who paid when the report does', () => {
+    const split = (paid_share: string, owed_share: string) => ({
+      external_user_id: 'u1',
+      paid_share,
+      owed_share,
+    });
+    const diff = (here: [string, string], there: [string, string]) =>
+      buildSplitDiffs({
+        ...drifted('t1', 'e1'),
+        local_splits: [{ person_name: 'Ann', ...split(...here) }],
+        external_splits: [{ first_name: 'Ann', last_name: '', ...split(...there) }],
+      })[0];
+    expect(diff(['100.00', '0.00'], ['90.0', '0.0'])).toEqual({
+      name: 'Ann',
+      local: 'paid 100.00',
+      external: 'paid 90.00',
+      isDifferent: true,
+    });
+    // The same share, but the other person paid.
+    expect(diff(['0.00', '50.00'], ['100.0', '50.0'])).toMatchObject({
+      local: 'owes 50.00',
+      external: 'paid 100.00 and owes 50.00',
+      isDifferent: true,
+    });
+    expect(diff(['0.00', '50.00'], ['0', '50'])).toMatchObject({ isDifferent: false });
+    expect(diff(['0.00', '0.00'], ['0', '5'])).toMatchObject({ local: 'nothing' });
+  });
+
+  it('compares the whole expense, and names currencies that differ', () => {
+    const debt = { ...drifted('t1', 'e1'), local_amount: '-30.00', local_total: '120.00' };
+    expect(compareTotals({ ...debt, external_cost: '120.0' }).isDifferent).toBe(false);
+    const item = { ...drifted('t1', 'e1'), local_currency: 'EUR' };
+    expect(compareTotals({ ...item, external_currency: 'USD' })).toEqual({
+      isDifferent: true,
+      localTotal: '12.50 EUR',
+      externalTotal: '12.50 USD',
+    });
+    expect(compareTotals({ ...item, external_currency: 'EUR' }).localTotal).toBe('12.50');
+  });
+
+  it('says whether a missing transaction was split or paid by someone', () => {
+    const ann = { person_name: 'Ann', external_user_id: 'u1', owed_share: '5.00' };
+    expect(splitsText([ann])).toBe('Split with Ann');
+    expect(splitsText([{ ...ann, paid_share: '0.00' }])).toBe('Split with Ann');
+    expect(splitsText([{ ...ann, owed_share: '0.00', paid_share: '5.00' }])).toBe('Paid by Ann');
   });
 
   it('knows whether anything can be synced and names providers', () => {

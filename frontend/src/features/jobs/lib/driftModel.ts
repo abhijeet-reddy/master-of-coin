@@ -74,10 +74,10 @@ export const openReport = (r: DriftReport): DriftReport => ({
 
 export interface SplitDiff {
   name: string;
-  /** Undefined when the person only exists on the provider. */
-  localOwed?: string;
-  /** Undefined when the person only exists locally. */
-  externalOwed?: string;
+  /** What they paid and owe here. Undefined when they only exist on the provider. */
+  local?: string;
+  /** The same on the provider. Undefined when they only exist locally. */
+  external?: string;
   isDifferent: boolean;
 }
 
@@ -85,6 +85,19 @@ export interface SplitDiff {
 export function normalizeAmount(amount: string): string {
   const n = parseFloat(amount);
   return Number.isNaN(n) ? amount : Math.abs(n).toFixed(2);
+}
+
+/** "owes 50.00", "paid 100.00", or both for someone who paid and shares the cost. */
+export function shareText(share: { owed_share: string; paid_share?: string }): string {
+  const owed = normalizeAmount(share.owed_share);
+  // An older report does not say who paid.
+  if (share.paid_share === undefined) return owed;
+  const paid = normalizeAmount(share.paid_share);
+  const parts = [
+    ...(Number(paid) ? [`paid ${paid}`] : []),
+    ...(Number(owed) ? [`owes ${owed}`] : []),
+  ];
+  return parts.join(' and ') || 'nothing';
 }
 
 /** Pair local and provider splits by external user id; provider-only people come last. */
@@ -96,18 +109,16 @@ export function buildSplitDiffs(item: DriftedItem): SplitDiff[] {
   const diffs: SplitDiff[] = item.local_splits.map((local) => {
     seen.add(local.external_user_id);
     const ext = byUser.get(local.external_user_id);
-    return {
-      name: local.person_name,
-      localOwed: local.owed_share,
-      externalOwed: ext?.owed_share,
-      isDifferent: !ext || normalizeAmount(local.owed_share) !== normalizeAmount(ext.owed_share),
-    };
+    const here = shareText(local);
+    const there =
+      ext && shareText(local.paid_share === undefined ? { owed_share: ext.owed_share } : ext);
+    return { name: local.person_name, local: here, external: there, isDifferent: here !== there };
   });
   for (const ext of item.external_splits) {
     if (seen.has(ext.external_user_id)) continue;
     diffs.push({
       name: `${ext.first_name} ${ext.last_name}`.trim(),
-      externalOwed: ext.owed_share,
+      external: shareText(ext),
       isDifferent: true,
     });
   }
@@ -123,11 +134,26 @@ export interface TotalComparison {
   externalTotal: string;
 }
 
-/** Local stores expenses as negative, the provider as positive: compare absolute values. */
+/**
+ * Local stores expenses as negative, the provider as positive: compare absolute values.
+ * Currencies are only named when they differ.
+ */
 export function compareTotals(item: DriftedItem): TotalComparison {
-  const localTotal = normalizeAmount(item.local_amount);
-  const externalTotal = normalizeAmount(item.external_cost);
+  let localTotal = normalizeAmount(item.local_total ?? item.local_amount);
+  let externalTotal = normalizeAmount(item.external_cost);
+  const { local_currency: here, external_currency: there } = item;
+  if (here && there && here !== there) {
+    localTotal += ` ${here}`;
+    externalTotal += ` ${there}`;
+  }
   return { isDifferent: localTotal !== externalTotal, localTotal, externalTotal };
+}
+
+/** "Split with Ann, Bo", or "Paid by Ann" for money they paid the user or for the user. */
+export function splitsText(splits: MissingOnExternal['splits']): string {
+  const names = splits.map((s) => s.person_name).join(', ');
+  const theyPaid = splits.every((s) => Number(s.paid_share ?? 0) > 0);
+  return `${theyPaid ? 'Paid by' : 'Split with'} ${names}`;
 }
 
 export const hasSyncable = (r: DriftReport): boolean =>

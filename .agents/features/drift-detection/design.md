@@ -147,7 +147,7 @@ The existing [`SplitwiseProvider.get_expenses()`](backend/src/services/split_pro
 
 The matching logic uses a three-tier approach:
 
-1. **Already-linked pairs** (via `split_sync_records`): For each local transaction that has a sync record with an `external_expense_id`, look up that expense in the fetched external set. If found, compare splits -> **synced** or **drifted**. If the external expense was deleted/not found, classify as **missing on external**.
+1. **Already-linked pairs** (via `split_sync_records`): For each local transaction that has a sync record with an `external_expense_id`, look up that expense in the fetched external set. If found, compare currency, cost, and what each person paid and owes -> **synced** or **drifted** (the rule is in `split_comparison.rs`, shared with the sync). If the external expense was deleted/not found, classify as **missing on external**.
 
 2. **Unlinked local transactions**: Local transactions with splits that have configured providers but no sync record -> **missing on external**.
 
@@ -363,15 +363,18 @@ Authorization: Bearer <token>
         "transaction_title": "Dinner",
         "transaction_date": "2026-01-15T20:00:00Z",
         "local_amount": "-50.00",
+        "local_currency": "EUR",
         "external_expense_id": "12345",
         "external_description": "Dinner",
         "external_cost": "50.00",
+        "external_currency": "EUR",
         "external_date": "2026-01-15",
         "local_splits": [
           {
             "person_name": "Alice",
             "external_user_id": "67890",
-            "owed_share": "25.00"
+            "owed_share": "25.00",
+            "paid_share": "0.00"
           }
         ],
         "external_splits": [

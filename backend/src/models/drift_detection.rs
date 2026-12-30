@@ -6,7 +6,8 @@ use uuid::Uuid;
 use validator::Validate;
 
 use crate::schema::ignored_drift_items;
-use crate::types::{JobStatus, SplitProviderType};
+use crate::services::split_comparison::DebtDetails;
+use crate::types::{CurrencyCode, JobStatus, SplitProviderType};
 
 /// Request body for POST /api/v1/drift-detection
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
@@ -110,9 +111,18 @@ pub struct DriftedItem {
     pub transaction_title: String,
     pub transaction_date: DateTime<Utc>,
     pub local_amount: String,
+    /// The cost of the whole expense, when someone else paid it and `local_amount` is only
+    /// the user's share.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_total: Option<String>,
+    /// The account's currency. `None` in reports from before it was compared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_currency: Option<String>,
     pub external_expense_id: String,
     pub external_description: String,
     pub external_cost: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_currency: Option<String>,
     pub external_date: String,
     pub local_splits: Vec<LocalSplitInfo>,
     pub external_splits: Vec<ExternalSplitInfo>,
@@ -157,12 +167,16 @@ pub struct MissingOnLocal {
     pub ignored: bool,
 }
 
-/// Split info from the local side (person_name + owed_share)
+/// What a person paid and owes on this side, in the same terms as [`ExternalSplitInfo`]: in
+/// an expense they owe their share, in a repayment they paid it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LocalSplitInfo {
     pub person_name: String,
     pub external_user_id: String,
     pub owed_share: String,
+    /// `None` in reports from before the direction was compared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paid_share: Option<String>,
 }
 
 /// Split info from the external side (Splitwise user details)
@@ -193,6 +207,10 @@ pub struct LocalTransactionGroup {
     pub transaction_title: String,
     pub transaction_amount: BigDecimal,
     pub transaction_date: DateTime<Utc>,
+    /// The account's currency
+    pub currency: CurrencyCode,
+    /// Set for a transaction on a debt account ("paid by others")
+    pub debt: Option<DebtDetails>,
     pub splits: Vec<LocalSplitRow>,
 }
 

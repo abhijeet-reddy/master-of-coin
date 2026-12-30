@@ -11,12 +11,15 @@
 
 use bigdecimal::BigDecimal;
 use chrono::Utc;
+use master_of_coin_backend::models::debt_transaction_metadata::ExpenseParticipantInput;
+use master_of_coin_backend::models::drift_detection::DriftReport;
 use master_of_coin_backend::models::drift_detection::{LocalSplitRow, LocalTransactionGroup};
 use master_of_coin_backend::services::drift_detection_service::classify;
+use master_of_coin_backend::services::split_comparison::DebtDetails;
 use master_of_coin_backend::services::split_provider::{
     ExternalExpenseDetail, ExternalExpenseUser,
 };
-use master_of_coin_backend::types::SplitProviderType;
+use master_of_coin_backend::types::{CurrencyCode, SplitProviderType};
 use std::collections::HashMap;
 use std::str::FromStr;
 use uuid::Uuid;
@@ -39,6 +42,8 @@ fn make_local_txn(
         transaction_title: title.to_string(),
         transaction_amount: BigDecimal::from_str(amount).unwrap(),
         transaction_date: Utc::now(),
+        currency: CurrencyCode::Usd,
+        debt: None,
         splits: vec![LocalSplitRow {
             _split_id: Uuid::new_v4(),
             person_name: person_name.to_string(),
@@ -353,4 +358,168 @@ fn test_classify_count_invariants() {
         report.summary.total_external, expected_total_external
     );
     assert_eq!(report.summary.total_external, 4);
+}
+
+// ============================================================================
+// Who paid, and in which currency (#327)
+// ============================================================================
+
+/// `(user, paid, owes)`. The user is "999" and the friend "111".
+type Shares<'a> = &'a [(&'a str, &'a str, &'a str)];
+
+fn check(local: LocalTransactionGroup, cost: &str, currency: &str, users: Shares) -> DriftReport {
+    let users = users
+        .iter()
+        .map(|(id, paid, owed)| make_ext_user(id, "User", id, paid, owed))
+        .collect();
+    let mut expense = make_external_expense("ext_1", "Dinner", cost, users);
+    expense.currency_code = currency.to_string();
+    let mapping = HashMap::from([("111".to_string(), "Alice".to_string())]);
+    classify(&[local], &[expense], &mapping, &["999".to_string()])
+}
+
+fn is_synced(local: LocalTransactionGroup, cost: &str, users: Shares) -> bool {
+    let report = check(local, cost, "USD", users);
+    assert_eq!(report.summary.synced + report.summary.drifted, 1);
+    report.summary.synced == 1
+}
+
+fn split(amount: &str, share: &str) -> LocalTransactionGroup {
+    make_local_txn("Dinner", amount, "Alice", "111", share, Some("ext_1"))
+}
+
+/// Someone else paid; the user owes `share`.
+fn debt(share: &str, total: &str, participants: Option<Shares>) -> LocalTransactionGroup {
+    let mut local = split(share, share);
+    local.debt = Some(DebtDetails {
+        total_cost: BigDecimal::from_str(total).unwrap(),
+        participants: participants.map(|people| {
+            people
+                .iter()
+                .map(|(id, paid, owed)| ExpenseParticipantInput {
+                    name: format!("Person {id}"),
+                    external_user_id: (!id.is_empty()).then(|| id.to_string()),
+                    paid_share: paid.to_string(),
+                    owed_share: owed.to_string(),
+                })
+                .collect()
+        }),
+    });
+    local
+}
+
+#[test]
+fn test_classify_a_repayment_by_who_paid_it() {
+    let repaid = || split("100.00", "-100.00");
+    let as_sent = [("111", "100.0", "0.0"), ("999", "0.0", "100.0")];
+    assert!(is_synced(repaid(), "100.0", &as_sent));
+
+    let less = [("111", "90.00", "0.00"), ("999", "0.00", "90.00")];
+    assert!(!is_synced(repaid(), "90.00", &less));
+    // As if the user had paid the friend.
+    let reversed = [("111", "0.00", "100.00"), ("999", "100.00", "0.00")];
+    assert!(!is_synced(repaid(), "100.00", &reversed));
+}
+
+#[test]
+fn test_classify_an_expense_with_payer_and_debtor_swapped_as_drifted() {
+    let expense = || split("-100.00", "50.00");
+    let as_sent = [("999", "100.00", "50.00"), ("111", "0.00", "50.00")];
+    assert!(is_synced(expense(), "100.00", &as_sent));
+
+    let swapped = [("999", "0.00", "50.00"), ("111", "100.00", "50.00")];
+    assert!(!is_synced(expense(), "100.00", &swapped));
+    // The friend owes the same, but the whole expense grew.
+    let grown = [("999", "120.00", "70.00"), ("111", "0.00", "50.00")];
+    assert!(!is_synced(expense(), "120.00", &grown));
+}
+
+#[test]
+fn test_classify_a_debt_with_its_participants() {
+    let people = [
+        ("999", "0.00", "33.33"),
+        ("111", "100.00", "33.34"),
+        ("222", "0.00", "33.33"),
+    ];
+    let local = || debt("-33.33", "100.00", Some(&people));
+    assert!(is_synced(local(), "100.0", &people));
+
+    // The user's share changed.
+    let mine = [
+        ("999", "0.00", "40.00"),
+        ("111", "100.00", "26.67"),
+        ("222", "0.00", "33.33"),
+    ];
+    assert!(!is_synced(local(), "100.00", &mine));
+    // The friend did not pay after all.
+    let user_paid = [
+        ("999", "100.00", "33.33"),
+        ("111", "0.00", "33.34"),
+        ("222", "0.00", "33.33"),
+    ];
+    assert!(!is_synced(local(), "100.00", &user_paid));
+    // The amount was edited here and the stored participants were not.
+    let edited = debt("-40.00", "100.00", Some(&people));
+    assert!(!is_synced(edited, "100.00", &people));
+}
+
+/// The user's own entry can be stored without an id.
+#[test]
+fn test_classify_a_debt_whose_participants_do_not_name_the_user() {
+    let stored = [("", "0.00", "50.00"), ("111", "100.01", "50.01")];
+    let local = || debt("-50.00", "100.01", Some(&stored));
+    let same = [("999", "0.00", "50.00"), ("111", "100.01", "50.01")];
+    assert!(is_synced(local(), "100.01", &same));
+
+    let other = [("999", "0.00", "50.01"), ("111", "100.01", "50.00")];
+    let report = check(local(), "100.01", "USD", &other);
+    assert_eq!(report.summary.drifted, 1);
+    let shares: Vec<_> = report.drifted[0]
+        .local_splits
+        .iter()
+        .map(|s| (s.person_name.as_str(), s.owed_share.as_str()))
+        .collect();
+    assert_eq!(shares, [("Alice", "50.01"), ("Person ", "50.00")]);
+}
+
+/// Only the user's share is stored: the provider may hold a larger expense around it.
+#[test]
+fn test_classify_a_debt_without_participants() {
+    let local = || debt("-50.00", "0", None);
+    let simple = [("111", "50.00", "0.00"), ("999", "0.00", "50.00")];
+    assert!(is_synced(local(), "50.00", &simple));
+    let larger = [
+        ("111", "150.00", "50.00"),
+        ("222", "0.00", "50.00"),
+        ("999", "0.00", "50.00"),
+    ];
+    assert!(is_synced(local(), "150.00", &larger));
+
+    let other_share = [("111", "100.00", "40.00"), ("999", "0.00", "60.00")];
+    assert!(!is_synced(local(), "100.00", &other_share));
+    let someone_else_paid = [("222", "50.00", "0.00"), ("999", "0.00", "50.00")];
+    assert!(!is_synced(local(), "50.00", &someone_else_paid));
+    let reversed = [("999", "50.00", "0.00"), ("111", "0.00", "50.00")];
+    assert!(!is_synced(local(), "50.00", &reversed));
+}
+
+#[test]
+fn test_classify_another_currency_as_drifted() {
+    let as_sent: Shares = &[("999", "100.00", "50.00"), ("111", "0.00", "50.00")];
+    let report = check(split("-100.00", "50.00"), "100.00", "EUR", as_sent);
+    assert_eq!(report.summary.drifted, 1);
+    let item = &report.drifted[0];
+    assert_eq!(item.local_currency.as_deref(), Some("USD"));
+    assert_eq!(item.external_currency.as_deref(), Some("EUR"));
+}
+
+/// An item that was never sent shows the direction as well.
+#[test]
+fn test_classify_shows_the_direction_of_a_missing_repayment() {
+    let mut local = split("100.00", "-100.00");
+    local.splits[0].external_expense_id = None;
+    let report = classify(&[local], &[], &HashMap::new(), &["999".to_string()]);
+    let share = &report.missing_on_external[0].splits[0];
+    assert_eq!(share.paid_share.as_deref(), Some("100.00"));
+    assert_eq!(share.owed_share, "0.00");
 }

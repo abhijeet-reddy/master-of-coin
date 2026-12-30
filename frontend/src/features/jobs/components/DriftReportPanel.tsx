@@ -24,6 +24,7 @@ import {
   driftEntries,
   DriftGroup,
   providerName,
+  splitsText,
   type DriftEntry,
 } from '../lib/driftModel';
 import styles from './Jobs.module.css';
@@ -231,7 +232,7 @@ function EntryRow({ entry, tag }: { entry: DriftEntry; tag: ReactNode }) {
   }
 }
 
-/** "12.00 here, 15.00 on Splitwise" plus the split shares that differ. */
+/** "12.00 here, 15.00 on Splitwise" plus what each person paid and owes, where it differs. */
 export function DriftDetails({ item }: { item: DriftedItem }) {
   const totals = compareTotals(item);
   const diffs = changedSplitDiffs(item);
@@ -246,8 +247,7 @@ export function DriftDetails({ item }: { item: DriftedItem }) {
       </li>
       {diffs.map((d) => (
         <li key={d.name} className={styles.changed}>
-          {d.name}: <b>{d.localOwed ?? 'none'}</b> here, <b>{d.externalOwed ?? 'none'}</b> on{' '}
-          {where}
+          {d.name}: <b>{d.local ?? 'none'}</b> here, <b>{d.external ?? 'none'}</b> on {where}
         </li>
       ))}
     </ul>
@@ -282,9 +282,7 @@ function MissingExternalRow({ item, tag }: { item: MissingOnExternal; tag: React
         <p className={styles.itemTitle}>{item.transaction_title}</p>
         <span className={styles.meta}>
           <span>{fmt.date(item.transaction_date)}</span>
-          {item.splits.length ? (
-            <span>Split with {item.splits.map((s) => s.person_name).join(', ')}</span>
-          ) : null}
+          {item.splits.length ? <span>{splitsText(item.splits)}</span> : null}
         </span>
       </div>
       <span className={styles.itemEnd}>

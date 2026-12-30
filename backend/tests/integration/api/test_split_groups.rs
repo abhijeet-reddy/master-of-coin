@@ -56,6 +56,7 @@ use uuid::Uuid;
 
 mod create_group;
 mod default_account;
+mod drift;
 mod external_writes;
 mod import_group;
 mod splitpro_replies;

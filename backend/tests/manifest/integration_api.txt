@@ -287,6 +287,7 @@ test_jobs::test_list_jobs_filter_by_type
 test_jobs::test_list_jobs_ownership_isolation
 test_jobs::test_list_jobs_pagination
 test_jobs::test_list_jobs_returns_drift_and_sync_jobs
+test_people::test_create_and_update_person_count_characters_not_bytes
 test_people::test_create_person_missing_fields
 test_people::test_create_person_success
 test_people::test_create_person_unauthorized

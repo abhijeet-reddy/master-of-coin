@@ -976,6 +976,62 @@ async fn test_update_person_set_after_clear() {
     );
 }
 
+/// Test that create and update agree on how long a name, phone and notes may be.
+///
+/// Verifies that:
+/// - Values at the limit in characters are saved by both, even when accents or emoji
+///   make them longer than the limit in bytes
+/// - Values one character over the limit are refused by both, and nothing is changed
+#[tokio::test]
+async fn test_create_and_update_person_count_characters_not_bytes() {
+    let server = create_test_server().await;
+    let timestamp = Utc::now().timestamp_nanos_opt().unwrap();
+
+    let auth = register_test_user(
+        &server,
+        &format!("personlength_{}", timestamp),
+        &format!("personlength_{}@example.com", timestamp),
+        "SecurePass123!",
+        "Person Length User",
+    )
+    .await;
+
+    let plain = json!({ "name": "Plain", "phone": "1", "notes": "Plain" });
+    let response = post_authenticated(&server, "/api/v1/people", &auth.token, &plain).await;
+    assert_status(&response, 201);
+    let person: PersonResponse = extract_json(response);
+    let person_url = format!("/api/v1/people/{}", person.id);
+
+    for letter in ["é", "🍕"] {
+        for (field, limit) in [("name", 100), ("phone", 20), ("notes", 500)] {
+            let mut fits = plain.clone();
+            fits[field] = json!(letter.repeat(limit));
+            let mut too_long = plain.clone();
+            too_long[field] = json!(letter.repeat(limit + 1));
+
+            let created = post_authenticated(&server, "/api/v1/people", &auth.token, &fits).await;
+            assert_status(&created, 201);
+            let created: serde_json::Value = extract_json(created);
+            assert_eq!(created[field], fits[field], "create {field} of {letter}");
+
+            let updated = put_authenticated(&server, &person_url, &auth.token, &fits).await;
+            assert_status(&updated, 200);
+            let updated: serde_json::Value = extract_json(updated);
+            assert_eq!(updated[field], fits[field], "update {field} of {letter}");
+
+            let refused =
+                post_authenticated(&server, "/api/v1/people", &auth.token, &too_long).await;
+            assert_status(&refused, 422);
+            let refused = put_authenticated(&server, &person_url, &auth.token, &too_long).await;
+            assert_status(&refused, 422);
+
+            let stored = get_authenticated(&server, &person_url, &auth.token).await;
+            let stored: serde_json::Value = extract_json(stored);
+            assert_eq!(stored[field], fits[field], "stored {field} of {letter}");
+        }
+    }
+}
+
 // ============================================================================
 // Delete Person Tests
 // ============================================================================

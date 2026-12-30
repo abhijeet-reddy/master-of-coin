@@ -90,9 +90,10 @@ pub struct UpdatePersonRequest {
 impl UpdatePersonRequest {
     /// Validate the request fields manually since validator crate
     /// doesn't support Option<Option<String>> (double-Option pattern).
+    /// Lengths count characters, as the create request's `length` checks do.
     pub fn validate_fields(&self) -> Result<(), String> {
         if let Some(ref name) = self.name {
-            if name.is_empty() || name.len() > 100 {
+            if name.is_empty() || name.chars().count() > 100 {
                 return Err("Name must be between 1 and 100 characters".to_string());
             }
         }
@@ -103,12 +104,12 @@ impl UpdatePersonRequest {
             }
         }
         if let Some(Some(ref phone)) = self.phone {
-            if phone.len() > 20 {
+            if phone.chars().count() > 20 {
                 return Err("Phone must be less than 20 characters".to_string());
             }
         }
         if let Some(Some(ref notes)) = self.notes {
-            if notes.len() > 500 {
+            if notes.chars().count() > 500 {
                 return Err("Notes must be less than 500 characters".to_string());
             }
         }

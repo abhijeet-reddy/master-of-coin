@@ -26,7 +26,7 @@ export const RESOURCES: readonly Resource[] = [
       [ScopePermission.Read]:
         'See transactions, transfers, reports, sync jobs and schedules, and check for drift.',
       [ScopePermission.Write]:
-        'Add, edit and delete transactions, transfers and schedules, import from a file or bank sync, and sync splits.',
+        'Add, edit and delete transactions, transfers and schedules, import from a file or bank sync, sync splits, and ignore drift.',
     },
   },
   {

@@ -13,6 +13,7 @@ pub mod csv_parser_service;
 pub mod debt_service;
 pub mod debt_transaction_service;
 pub mod drift_detection_service;
+pub mod drift_ignore_service;
 pub mod exchange_rate_service;
 pub mod external_writes;
 pub mod http_clients;

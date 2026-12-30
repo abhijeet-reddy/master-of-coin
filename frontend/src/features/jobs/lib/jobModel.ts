@@ -80,7 +80,11 @@ export function jobSummaryText(
   if (!s) return isJobActive(job.status) ? 'In progress' : '';
   switch (job.job_type) {
     case JobType.DRIFT_DETECTION:
-      return `${num(s.synced)} synced, ${num(s.drifted)} drifted`;
+      return [
+        `${num(s.synced)} synced`,
+        `${num(s.drifted)} drifted`,
+        ...(num(s.ignored) ? [`${num(s.ignored)} ignored`] : []),
+      ].join(', ');
     case JobType.BULK_SYNC:
       return `${num(s.succeeded)}/${num(s.total)} ok`;
     case JobType.BANK_SYNC:

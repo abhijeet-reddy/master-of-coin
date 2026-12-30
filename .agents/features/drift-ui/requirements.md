@@ -63,12 +63,12 @@ The architecture is:
 | Retry failed jobs and failed sync items       | ✅       |        |
 | Backend: generic list jobs endpoint           | ✅       |        |
 | Scheduled/recurring sync                      |          | ✅     |
-| Ignore/dismiss functionality                  |          | ✅     |
+| Ignore items (see ignore-drift-items)         | ✅       |        |
 
 ## Out of Scope
 
 - **Scheduled sync**: No cron/schedule management (Sub-feature C)
-- **Ignore/dismiss**: No mechanism to mark items as ignored
+- **Ignore**: Built later, see [ignore-drift-items](../ignore-drift-items/requirements.md)
 - **Auto-resolve**: No automatic resolution without user action
 
 ## Dependencies

@@ -1,7 +1,7 @@
 /** Drift detection API service */
 
 import { apiClient } from './client';
-import type { DriftDetectionRequest, DriftDetectionJobResponse } from './types';
+import type { DriftDetectionRequest, DriftDetectionJobResponse, DriftItemRef } from './types';
 
 /**
  * Start a new drift detection job
@@ -42,6 +42,22 @@ export async function getDriftJob(jobId: string): Promise<DriftDetectionJobRespo
 export async function retryDriftJob(jobId: string): Promise<DriftDetectionJobResponse> {
   const response = await apiClient.post<DriftDetectionJobResponse>(
     `/drift-detection/${jobId}/retry`
+  );
+  return response.data;
+}
+
+/**
+ * Ignore items of a drift report, or stop ignoring them. Nothing is sent to the provider.
+ * @returns The job with the change applied to its report
+ */
+export async function setDriftIgnored(
+  jobId: string,
+  items: DriftItemRef[],
+  ignored: boolean
+): Promise<DriftDetectionJobResponse> {
+  const response = await apiClient.put<DriftDetectionJobResponse>(
+    `/drift-detection/${jobId}/ignored`,
+    { ignored, items }
   );
   return response.data;
 }

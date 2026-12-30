@@ -6,16 +6,17 @@ use axum::{
 use uuid::Uuid;
 
 use crate::{
-    AppState,
+    AppState, DbPool,
     auth::context::AuthContext,
     errors::ApiError,
     models::{
-        background_job::NewBackgroundJob,
+        background_job::{BackgroundJob, NewBackgroundJob},
         drift_detection::{
-            DriftDetectionJobResponse, DriftDetectionRequest, DriftReport, StartJobResponse,
+            DriftDetectionJobResponse, DriftDetectionRequest, SetIgnoredRequest, StartJobResponse,
         },
     },
     repositories::background_job::BackgroundJobRepository,
+    services::drift_ignore_service,
     types::{JobStatus, JobType},
 };
 
@@ -83,39 +84,58 @@ pub async fn get_drift_detection(
         user_id
     );
 
-    let job = BackgroundJobRepository::find_by_id(&state.db, job_id)?
-        .ok_or_else(|| ApiError::NotFound("Job not found".to_string()))?;
+    let job = find_drift_job(&state.db, user_id, job_id)?;
+    Ok(Json(job_response(&state.db, job).await?))
+}
 
-    // Security: don't reveal existence of other users' jobs
-    if job.user_id != user_id {
-        return Err(ApiError::NotFound("Job not found".to_string()));
+/// Ignore items of a drift report, or stop ignoring them.
+///
+/// Returns the report with the change applied. Nothing is sent to a provider.
+///
+/// PUT /api/v1/drift-detection/:job_id/ignored
+pub async fn set_ignored(
+    State(state): State<AppState>,
+    Extension(auth_context): Extension<AuthContext>,
+    Path(job_id): Path<Uuid>,
+    Json(body): Json<SetIgnoredRequest>,
+) -> Result<Json<DriftDetectionJobResponse>, ApiError> {
+    let user_id = auth_context.user_id();
+    if body.items.is_empty() {
+        return Err(ApiError::Validation("Name at least one item".to_string()));
     }
 
-    // Only return drift detection jobs via this endpoint
-    if job.job_type != JobType::DriftDetection {
-        return Err(ApiError::NotFound("Job not found".to_string()));
-    }
+    let job = find_drift_job(&state.db, user_id, job_id)?;
+    let report = drift_ignore_service::report_of(&job)?.ok_or_else(|| {
+        ApiError::BadRequest("This drift check has no report to ignore items of".to_string())
+    })?;
+    drift_ignore_service::set_ignored(&state.db, user_id, &report, &body.items, body.ignored)
+        .await?;
+    tracing::info!(
+        "User {} set ignored={} on {} items of drift job {}",
+        user_id,
+        body.ignored,
+        body.items.len(),
+        job_id
+    );
 
-    // Deserialize result JSONB into DriftReport if status is COMPLETED and result exists
-    let result = if job.status == JobStatus::Completed {
-        job.result
-            .as_ref()
-            .map(|r| {
-                serde_json::from_value::<DriftReport>(r.clone()).map_err(|e| {
-                    tracing::error!(
-                        "Failed to deserialize drift report for job {}: {}",
-                        job_id,
-                        e
-                    );
-                    ApiError::Internal
-                })
-            })
-            .transpose()?
-    } else {
-        None
-    };
+    Ok(Json(job_response(&state.db, job).await?))
+}
 
-    Ok(Json(DriftDetectionJobResponse {
+/// The user's drift job. Another user's job, or a job of another type, reads as missing.
+fn find_drift_job(pool: &DbPool, user_id: Uuid, job_id: Uuid) -> Result<BackgroundJob, ApiError> {
+    BackgroundJobRepository::find_by_id(pool, job_id)?
+        .filter(|job| job.user_id == user_id && job.job_type == JobType::DriftDetection)
+        .ok_or_else(|| ApiError::NotFound("Job not found".to_string()))
+}
+
+/// The job with its report, once finished, as the user's ignored items leave it.
+async fn job_response(
+    pool: &DbPool,
+    mut job: BackgroundJob,
+) -> Result<DriftDetectionJobResponse, ApiError> {
+    drift_ignore_service::mark_ignored(pool, job.user_id, std::slice::from_mut(&mut job)).await?;
+    let result = drift_ignore_service::report_of(&job)?;
+    Ok(DriftDetectionJobResponse {
         job_id: job.id,
         status: job.status,
         created_at: job.created_at,
@@ -123,7 +143,7 @@ pub async fn get_drift_detection(
         completed_at: job.completed_at,
         result,
         error: job.error,
-    }))
+    })
 }
 
 /// Retry a failed drift detection job.

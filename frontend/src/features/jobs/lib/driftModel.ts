@@ -1,5 +1,76 @@
-/** Pure helpers for a drift report: split differences and totals, ignoring sign conventions. */
-import type { DriftedItem, DriftReport, ExternalSplitInfo } from '@/api/types';
+/** Pure helpers for a drift report: its items, split differences and totals. */
+import type {
+  DriftedItem,
+  DriftItemRef,
+  DriftReport,
+  ExternalSplitInfo,
+  MissingOnExternal,
+  MissingOnLocal,
+} from '@/api/types';
+
+export enum DriftGroup {
+  Drifted = 'drifted',
+  MissingExternal = 'missing-external',
+  MissingLocal = 'missing-local',
+}
+
+export const DRIFT_GROUP_LABEL: Record<DriftGroup, string> = {
+  [DriftGroup.Drifted]: 'Drifted',
+  [DriftGroup.MissingExternal]: 'Missing on provider',
+  [DriftGroup.MissingLocal]: 'Missing locally',
+};
+
+/** One row of a report, whichever group it is in. */
+export type DriftEntry = {
+  /** Unique within the report. */
+  id: string;
+  title: string;
+  ref: DriftItemRef;
+  ignored: boolean;
+} & (
+  | { group: DriftGroup.Drifted; item: DriftedItem }
+  | { group: DriftGroup.MissingExternal; item: MissingOnExternal }
+  | { group: DriftGroup.MissingLocal; item: MissingOnLocal }
+);
+
+/** Every item of a report, in the order of its groups. */
+export function driftEntries(r: DriftReport): DriftEntry[] {
+  return [
+    ...r.drifted.map((item) => ({
+      group: DriftGroup.Drifted as const,
+      item,
+      id: item.transaction_id,
+      title: item.transaction_title,
+      ref: { transaction_id: item.transaction_id },
+      ignored: !!item.ignored,
+    })),
+    ...r.missing_on_external.map((item) => ({
+      group: DriftGroup.MissingExternal as const,
+      item,
+      id: item.transaction_id,
+      title: item.transaction_title,
+      ref: { transaction_id: item.transaction_id },
+      ignored: !!item.ignored,
+    })),
+    ...r.missing_on_local.map((item) => ({
+      group: DriftGroup.MissingLocal as const,
+      item,
+      // Two providers can use the same expense id.
+      id: `${item.provider_type ?? ''}:${item.external_expense_id}`,
+      title: item.description,
+      ref: { external_expense_id: item.external_expense_id, provider_type: item.provider_type },
+      ignored: !!item.ignored,
+    })),
+  ];
+}
+
+/** The report without what the user ignores: what there is left to sync. */
+export const openReport = (r: DriftReport): DriftReport => ({
+  ...r,
+  drifted: r.drifted.filter((i) => !i.ignored),
+  missing_on_external: r.missing_on_external.filter((i) => !i.ignored),
+  missing_on_local: r.missing_on_local.filter((i) => !i.ignored),
+});
 
 export interface SplitDiff {
   name: string;

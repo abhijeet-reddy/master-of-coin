@@ -338,6 +338,31 @@
 .item:last-child {
   border-bottom: 0;
 }
+.group {
+  outline: none;
+}
+.group .bar {
+  padding-top: 0;
+}
+.barNote {
+  margin: 0;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  font: 400 var(--t-small) / 1.45 var(--sans);
+  color: var(--ink-2);
+}
+.pickable {
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+}
+.pickable .diffs {
+  grid-column: 2 / -1;
+}
+.pickable[data-on='true'] {
+  background: var(--accent-soft);
+}
+.pickable[data-busy='true'] {
+  opacity: 0.5;
+}
 .itemTitle {
   margin: 0;
   font: 600 var(--t-body) / 1.3 var(--sans);
@@ -383,6 +408,15 @@
 }
 .tabBody {
   border-top: 1px solid var(--line);
+  container-type: inline-size;
+}
+/* Four tabs need 540px or more. A narrower row would scroll and hide some of them. By the
+   panel's width, not the window's: the sidebar takes its share on tablets. */
+@container (max-width: 600px) {
+  .tabBody [role='tablist'] {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 .empty {
   margin: 0;
@@ -603,6 +637,7 @@
 .item,
 .wizItem {
   transition:
+    opacity var(--d2) var(--ease-out),
     background-color var(--d2) var(--ease-out),
     box-shadow var(--d2) var(--ease-out);
 }
@@ -631,6 +666,7 @@
     background: var(--panel-2);
     box-shadow: inset 3px 0 0 var(--accent);
   }
+  .pickable[data-on='true']:hover,
   .wizItem[data-on='true']:hover {
     background: var(--accent-soft);
   }

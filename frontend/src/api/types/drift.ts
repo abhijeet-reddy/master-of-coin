@@ -28,7 +28,12 @@ export interface DriftReport {
   missing_on_local: MissingOnLocal[];
 }
 
-/** Aggregate counts from drift detection */
+/** Names one item of a report: its transaction, or its expense when it is missing locally */
+export type DriftItemRef =
+  | { transaction_id: string }
+  | { external_expense_id: string; provider_type?: SplitProviderType };
+
+/** Aggregate counts from drift detection. Ignored items count only under `ignored`. */
 export interface DriftSummary {
   total_local: number;
   total_external: number;
@@ -36,6 +41,7 @@ export interface DriftSummary {
   drifted: number;
   missing_on_external: number;
   missing_on_local: number;
+  ignored?: number;
 }
 
 /** A transaction that exists on both sides but with different data */
@@ -52,6 +58,8 @@ export interface DriftedItem {
   external_splits: ExternalSplitInfo[];
   /** Provider that owns the external expense (e.g. "splitwise", "splitpro") */
   provider_type?: SplitProviderType;
+  /** The user chose to leave this difference as it is */
+  ignored?: boolean;
 }
 
 /** A local transaction missing on the external provider */
@@ -61,6 +69,8 @@ export interface MissingOnExternal {
   transaction_date: string;
   amount: string;
   splits: LocalSplitInfo[];
+  /** The user chose to leave this difference as it is */
+  ignored?: boolean;
 }
 
 /** An external expense missing in local data */
@@ -74,6 +84,8 @@ export interface MissingOnLocal {
   unmapped_users?: UnmappedUser[];
   /** Provider that owns the external expense (e.g. "splitwise", "splitpro") */
   provider_type?: SplitProviderType;
+  /** The user chose to leave this difference as it is */
+  ignored?: boolean;
 }
 
 /** Local split share info */

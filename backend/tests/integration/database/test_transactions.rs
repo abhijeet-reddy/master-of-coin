@@ -15,7 +15,6 @@ fn test_transaction_rollback() {
     let mut conn = pool.get().expect("Failed to get connection");
 
     run_migrations(&mut conn).expect("Failed to run migrations");
-    common::cleanup_test_data(&mut conn);
 
     // Test that we can use transactions
     let unique_id = Uuid::new_v4();
@@ -43,8 +42,6 @@ fn test_transaction_rollback() {
         .first(&mut conn);
 
     assert!(find_result.is_err(), "User should not exist after rollback");
-
-    common::cleanup_test_data(&mut conn);
 }
 
 #[test]
@@ -55,7 +52,6 @@ fn test_transaction_commit() {
     let mut conn = pool.get().expect("Failed to get connection");
 
     run_migrations(&mut conn).expect("Failed to run migrations");
-    common::cleanup_test_data(&mut conn);
 
     // Test successful transaction
     let user_id = conn
@@ -64,6 +60,10 @@ fn test_transaction_commit() {
             Ok(user.id)
         })
         .expect("Transaction should succeed");
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id,
+    };
 
     // Verify user exists after commit
     let found_user: User = users::table
@@ -72,6 +72,4 @@ fn test_transaction_commit() {
         .expect("User should exist after commit");
 
     assert!(found_user.username.starts_with("testuser_commit_"));
-
-    common::cleanup_test_data(&mut conn);
 }

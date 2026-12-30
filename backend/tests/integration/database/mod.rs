@@ -19,6 +19,7 @@ mod test_bank_reauth;
 mod test_bank_reconnect;
 mod test_bank_sync_range;
 mod test_budget_period;
+mod test_cleanup;
 mod test_connection;
 mod test_cron_utils;
 mod test_custom_types;

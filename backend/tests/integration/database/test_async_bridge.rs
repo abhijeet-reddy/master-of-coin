@@ -17,7 +17,6 @@ async fn test_spawn_blocking_basic() {
     let result = tokio::task::spawn_blocking(move || {
         let mut conn = pool_clone.get().expect("Failed to get connection");
         run_migrations(&mut conn).expect("Failed to run migrations");
-        common::cleanup_test_data(&mut conn);
 
         common::create_test_user(&mut conn, "async_basic").expect("Failed to create user")
     })
@@ -25,16 +24,11 @@ async fn test_spawn_blocking_basic() {
 
     assert!(result.is_ok(), "Async spawn_blocking failed");
     let user = result.unwrap();
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
     assert!(user.username.starts_with("testuser_async_basic_"));
-
-    // Cleanup
-    let pool_clone = pool.clone();
-    tokio::task::spawn_blocking(move || {
-        let mut conn = pool_clone.get().expect("Failed to get connection");
-        common::cleanup_test_data(&mut conn);
-    })
-    .await
-    .expect("Failed to cleanup");
 }
 
 #[tokio::test]
@@ -49,12 +43,15 @@ async fn test_spawn_blocking_multiple_operations() {
     let user = tokio::task::spawn_blocking(move || {
         let mut conn = pool_clone.get().expect("Failed to get connection");
         run_migrations(&mut conn).expect("Failed to run migrations");
-        common::cleanup_test_data(&mut conn);
 
         common::create_test_user(&mut conn, "async_multi").expect("Failed to create user")
     })
     .await
     .expect("Failed to create user");
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
 
     // Query user in another blocking task
     let pool_clone = pool.clone();
@@ -72,13 +69,4 @@ async fn test_spawn_blocking_multiple_operations() {
 
     assert_eq!(found_user.id, user.id);
     assert_eq!(found_user.username, user.username);
-
-    // Cleanup
-    let pool_clone = pool.clone();
-    tokio::task::spawn_blocking(move || {
-        let mut conn = pool_clone.get().expect("Failed to get connection");
-        common::cleanup_test_data(&mut conn);
-    })
-    .await
-    .expect("Failed to cleanup");
 }

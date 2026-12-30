@@ -82,7 +82,8 @@ impl StatementParser for CSVStatementParser {
         if transaction.title.trim().is_empty() {
             errors.push(ValidationError::EmptyTitle);
         }
-        if transaction.title.len() > 255 {
+        // Characters, not bytes: that is what the VARCHAR(255) column counts.
+        if transaction.title.chars().count() > 255 {
             errors.push(ValidationError::TitleTooLong);
         }
 

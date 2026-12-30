@@ -181,6 +181,7 @@ test_csv_import::test_parser_factory_csv
 test_csv_import::test_parser_factory_unsupported
 test_csv_import::test_validation_empty_title
 test_csv_import::test_validation_future_date
+test_csv_import::test_validation_title_limit_counts_characters
 test_csv_import::test_validation_zero_amount
 test_currency_conversion::test_comprehensive_multi_currency_scenario
 test_currency_conversion::test_multi_currency_budget_tracking
@@ -262,6 +263,7 @@ test_import_api::common::factories::tests::test_user_factory_customization
 test_import_api::common::factories::tests::test_user_factory_defaults
 test_import_api::common::test_server::tests::test_create_test_server
 test_import_api::common::test_server::tests::test_server_responds
+test_import_api::test_import_accepts_long_titles_with_accents_and_emoji
 test_import_api::test_import_parse_invalid_account
 test_import_api::test_import_parse_requires_authentication
 test_import_api::test_import_parse_with_valid_csv

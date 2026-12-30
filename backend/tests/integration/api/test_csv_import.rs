@@ -216,6 +216,35 @@ fn test_validation_empty_title() {
 }
 
 #[test]
+fn test_validation_title_limit_counts_characters() {
+    let title_errors = |title: String| {
+        CSVStatementParser.validate(&ParsedTransaction {
+            temp_id: "test".to_string(),
+            title,
+            amount: BigDecimal::from(100),
+            date: Utc::now(),
+            notes: None,
+            original_currency: None,
+            original_amount: None,
+            is_valid: true,
+            validation_errors: None,
+            is_potential_duplicate: false,
+            duplicate_match: None,
+        })
+    };
+
+    // One, two and four bytes a character: the limit is the same for all of them.
+    for character in ["a", "é", "🍕"] {
+        assert_eq!(title_errors(character.repeat(255)), vec![], "{character}");
+        assert_eq!(
+            title_errors(character.repeat(256)),
+            vec![ValidationError::TitleTooLong],
+            "{character}"
+        );
+    }
+}
+
+#[test]
 fn test_validation_zero_amount() {
     let parser = CSVStatementParser;
     let transaction = ParsedTransaction {

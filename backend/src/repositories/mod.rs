@@ -3,6 +3,7 @@ pub mod account;
 pub mod analytics;
 pub mod api_key;
 pub mod background_job;
+pub mod balance_check;
 pub mod bank_provider;
 pub mod bank_sync;
 pub mod budget;

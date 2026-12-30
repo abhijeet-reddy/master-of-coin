@@ -4,7 +4,13 @@ import { useMemo } from 'react';
 import { getAccounts } from '@/api/accounts';
 import { getProviderFriends, listProviders } from '@/api/integrations';
 import { keys } from '@/api/keys';
-import { getPeople, getPerson, getPersonSplitConfig } from '@/api/people';
+import {
+  getBalanceCheck,
+  getBalanceChecks,
+  getPeople,
+  getPerson,
+  getPersonSplitConfig,
+} from '@/api/people';
 import { getTransactions } from '@/api/transactions';
 import type { Person, QueryParams } from '@/api/types';
 import { balanceOf, type PersonWithBalance } from '@/lib/debtCurrency';
@@ -27,6 +33,23 @@ export const useSplitConfig = (id: string) =>
     queryKey: keys.people.splitConfig(id),
     queryFn: () => getPersonSplitConfig(id),
     enabled: !!id,
+  });
+
+/** Asks the provider, so it is kept for a while; a transaction write still refreshes it. */
+export const useBalanceChecks = (enabled: boolean) =>
+  useQuery({
+    queryKey: keys.people.balanceChecks,
+    queryFn: getBalanceChecks,
+    enabled,
+    staleTime: 5 * MINUTE,
+  });
+
+export const useBalanceCheck = (id: string, enabled: boolean) =>
+  useQuery({
+    queryKey: keys.people.balanceCheck(id),
+    queryFn: () => getBalanceCheck(id),
+    enabled,
+    staleTime: 5 * MINUTE,
   });
 
 /** Connected providers; the link dialog offers the active ones only. */

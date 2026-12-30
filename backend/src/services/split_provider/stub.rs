@@ -12,6 +12,7 @@
 //! It is never part of [`all_providers`](super::all_providers), so production never
 //! sees it.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -19,12 +20,16 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use super::SplitProvider;
+use super::balances::{CurrencyAmount, PersonShare, SharedExpense, owed_between, parse_amount};
 use super::types::{
     CreateExternalExpense, CreateExternalGroup, ExternalExpenseDetail, ExternalExpenseResult,
     ExternalExpenseUser, ExternalGroup, ExternalGroupMember, SplitProviderError,
     UpdateExternalExpense,
 };
 use crate::types::SplitProviderType;
+
+/// The user's own id on the stub.
+const STUB_USER_ID: &str = "900001";
 
 #[derive(Default)]
 struct StubState {
@@ -55,6 +60,9 @@ struct StubState {
     fail_undeletes: Option<String>,
     fail_creates: Option<String>,
     fail_searches: Option<String>,
+    /// The balances `get_friend_balances` answers with; other friends are left out.
+    balances: HashMap<String, Vec<CurrencyAmount>>,
+    fail_balances: Option<String>,
     /// When set, `create_expense` stores the expense and THEN fails, like a request
     /// that times out after the provider has already saved it.
     lose_create_responses: bool,
@@ -208,6 +216,46 @@ impl StubSplitProvider {
     /// Make every later `get_expenses` fail (`Some(reason)`) or succeed (`None`).
     pub fn fail_searches(&self, reason: Option<&str>) {
         self.lock().fail_searches = reason.map(str::to_string);
+    }
+
+    /// Set what `get_friend_balances` says about a friend, as `(currency, amount)`.
+    pub fn set_balance(&self, friend_id: &str, amounts: &[(&str, &str)]) {
+        let amounts = amounts
+            .iter()
+            .map(|(currency, amount)| CurrencyAmount {
+                currency_code: currency.to_string(),
+                amount: parse_amount(amount).expect("stub balance must be an amount"),
+            })
+            .collect();
+        self.lock().balances.insert(friend_id.to_string(), amounts);
+    }
+
+    /// Make every later `get_friend_balances` fail (`Some(reason)`) or succeed (`None`).
+    pub fn fail_balances(&self, reason: Option<&str>) {
+        self.lock().fail_balances = reason.map(str::to_string);
+    }
+
+    /// The user is `900001` in every stub fixture.
+    fn shared(
+        expense: &ExternalExpenseDetail,
+        friend_id: &str,
+    ) -> Result<SharedExpense, SplitProviderError> {
+        let shares: Vec<PersonShare<'_>> = expense
+            .users
+            .iter()
+            .map(|u| PersonShare {
+                user_id: &u.external_user_id,
+                paid: &u.paid_share,
+                owed: &u.owed_share,
+            })
+            .collect();
+        Ok(SharedExpense {
+            external_expense_id: expense.external_expense_id.clone(),
+            description: expense.description.clone(),
+            date: expense.date.clone(),
+            currency_code: expense.currency_code.clone(),
+            amount: owed_between(STUB_USER_ID, friend_id, &shares, &[])?,
+        })
     }
 
     /// Make every later `create_expense` save the expense but report a network error.
@@ -462,6 +510,45 @@ impl SplitProvider for StubSplitProvider {
         Ok(state.groups.clone())
     }
 
+    async fn get_friend_balances(
+        &self,
+        _credentials: &Value,
+        friend_ids: &[String],
+    ) -> Result<HashMap<String, Vec<CurrencyAmount>>, SplitProviderError> {
+        let state = self.lock();
+        if let Some(reason) = state.fail_balances.clone() {
+            return Err(SplitProviderError::ApiError(reason));
+        }
+        Ok(friend_ids
+            .iter()
+            .filter_map(|id| Some((id.clone(), state.balances.get(id)?.clone())))
+            .collect())
+    }
+
+    async fn get_shared_expenses(
+        &self,
+        credentials: &Value,
+        friend_id: &str,
+    ) -> Result<Vec<SharedExpense>, SplitProviderError> {
+        self.get_expenses(credentials, Some(friend_id), None, None, None)
+            .await?
+            .iter()
+            .map(|expense| Self::shared(expense, friend_id))
+            .collect()
+    }
+
+    async fn get_shared_expense(
+        &self,
+        credentials: &Value,
+        external_expense_id: &str,
+        friend_id: &str,
+    ) -> Result<Option<SharedExpense>, SplitProviderError> {
+        self.get_expense_by_id(credentials, external_expense_id)
+            .await?
+            .map(|expense| Self::shared(&expense, friend_id))
+            .transpose()
+    }
+
     /// Fails and loses its answer with the same switches as `create_expense`.
     async fn create_group(
         &self,
@@ -474,7 +561,7 @@ impl SplitProvider for StubSplitProvider {
             return Err(SplitProviderError::ApiError(reason));
         }
         let owner = ExternalGroupMember {
-            external_user_id: "900001".to_string(),
+            external_user_id: STUB_USER_ID.to_string(),
             first_name: "Group".to_string(),
             last_name: "Payer".to_string(),
         };

@@ -241,6 +241,11 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Read in full: it wraps rather than being cut off. */
+.sub .checkDiffers {
+  white-space: normal;
+  color: var(--warn);
+}
 .balance {
   display: grid;
   justify-items: end;

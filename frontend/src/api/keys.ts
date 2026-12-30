@@ -40,6 +40,9 @@ export const keys = {
     all: ['people'] as const,
     detail: (id: string) => ['people', id] as const,
     splitConfig: (id: string) => ['people', id, 'split-config'] as const,
+    /** Everyone's balance against Splitwise or SplitPro; a transaction write can change it. */
+    balanceChecks: ['people', 'balance-checks'] as const,
+    balanceCheck: (id: string) => ['people', id, 'balance-check'] as const,
   },
   splitGroups: {
     all: ['split-groups'] as const,

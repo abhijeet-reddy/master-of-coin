@@ -39,7 +39,7 @@ use crate::{
     api::route_table::{RouteEntry, RouteTable},
     auth::policy::{
         ACCOUNTS_READ, ACCOUNTS_WRITE, BUDGETS_READ, BUDGETS_WRITE, CATEGORIES_READ,
-        CATEGORIES_WRITE, DASHBOARD_READ, PEOPLE_READ, PEOPLE_WRITE,
+        CATEGORIES_WRITE, COMPARE_BALANCE, DASHBOARD_READ, PEOPLE_READ, PEOPLE_WRITE,
         Policy::{AnyKey, Public, SessionOnly},
         SETTLE_DEBT, TRANSACTIONS_READ, TRANSACTIONS_WRITE,
     },
@@ -211,6 +211,9 @@ fn api_routes() -> RouteTable {
         // People and debts
         .get("/people", PEOPLE_READ, handlers::people::list)
         .post("/people", PEOPLE_WRITE, handlers::people::create)
+        // Reads the balances on Splitwise and SplitPro; never writes there
+        .get("/people/balance-checks", PEOPLE_READ, handlers::people::list_balance_checks)
+        .get("/people/:id/balance-check", COMPARE_BALANCE, handlers::people::get_balance_check)
         .get("/people/:id", PEOPLE_READ, handlers::people::get)
         .put("/people/:id", PEOPLE_WRITE, handlers::people::update)
         .delete("/people/:id", PEOPLE_WRITE, handlers::people::delete)

@@ -4,6 +4,7 @@ pub mod account_summary_service;
 pub mod analytics_service;
 pub mod api_key_service;
 pub mod auth_service;
+pub mod balance_check_service;
 pub mod bank_import_service;
 pub mod bank_provider;
 pub mod bank_sync_service;

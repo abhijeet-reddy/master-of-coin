@@ -54,6 +54,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod balance_check;
 mod create_group;
 mod default_account;
 mod drift;

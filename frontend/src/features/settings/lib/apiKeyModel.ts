@@ -60,7 +60,7 @@ export const RESOURCES: readonly Resource[] = [
     label: 'People',
     covers: {
       [ScopePermission.Read]:
-        'See people, debts and split groups, and Splitwise and SplitPro connections, friends and groups.',
+        'See people, debts and split groups, and Splitwise and SplitPro connections, friends, groups and balances.',
       [ScopePermission.Write]:
         'Add, edit and delete people and split groups, and connect or disconnect Splitwise and SplitPro.',
     },
@@ -81,6 +81,7 @@ export const emptyScopes = (): ApiKeyScopes => ({
 export const SCOPE_NOTES: readonly string[] = [
   'The dashboard needs read for Transactions, Accounts, Budgets and People.',
   'Settling a debt needs write for People and Transactions.',
+  'Seeing why a balance differs from Splitwise or SplitPro needs read for People and Transactions.',
   'Scheduling a bank or portfolio sync needs write for Transactions and Accounts.',
   'No key can manage API keys, or change your profile, password or preferences.',
 ];

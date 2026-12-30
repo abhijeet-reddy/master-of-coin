@@ -1,9 +1,11 @@
 import { ExternalLink, HandCoins, Link2, MoreHorizontal, Pencil, Trash2 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
+import type { BalanceCheck } from '@/api/types';
 import { usePreferences } from '@/lib/preferences';
-import { ControlSize, IconButton, Menu, MenuItem, MenuSeparator } from '@/ui';
+import { ControlSize, IconButton, Menu, MenuItem, MenuSeparator, SignDisplay, Tone } from '@/ui';
 import { usePeopleDialogs } from '../hooks/peopleDialogs';
 import type { PersonWithBalance } from '@/lib/debtCurrency';
+import { checkSummary } from '../lib/balanceCheck';
 import { DebtDirection, initials, personNet } from '../lib/peopleModel';
 import { DebtBadge } from './DebtBadge';
 import { NativeAmounts } from './NativeAmounts';
@@ -16,12 +18,22 @@ const AMOUNT_CLASS: Record<DebtDirection, string> = {
 };
 
 /** One person: who, how many shared transactions, and the net either way. */
-export function PersonRow({ person: p }: { person: PersonWithBalance }) {
+export function PersonRow({
+  person: p,
+  check,
+}: {
+  person: PersonWithBalance;
+  /** Set once their split provider has answered; never for someone not linked. */
+  check?: BalanceCheck;
+}) {
   const navigate = useNavigate();
   const dialogs = usePeopleDialogs();
   const { prefs, fmt } = usePreferences();
   const d = personNet(p);
   const count = p.transaction_count;
+  const summary = check
+    ? checkSummary(check, (n, cur) => fmt.money(n, cur, { sign: SignDisplay.Never }))
+    : null;
   return (
     <li className={styles.row} aria-labelledby={`person-${p.id}`}>
       <span className={styles.avatar} aria-hidden>
@@ -38,6 +50,11 @@ export function PersonRow({ person: p }: { person: PersonWithBalance }) {
             {count} shared {count === 1 ? 'transaction' : 'transactions'}
           </span>
           {p.email ? <span>{p.email}</span> : null}
+          {summary ? (
+            <span className={summary.tone === Tone.Warn ? styles.checkDiffers : undefined}>
+              {summary.text}
+            </span>
+          ) : null}
         </p>
       </div>
       <div className={styles.balance}>

@@ -213,6 +213,8 @@ impl Rehearsal {
             match job.job_type {
                 // Only reads and compares.
                 JobType::DriftDetection => {}
+                // Writes transactions here and nothing at the bank.
+                JobType::BankImport => {}
                 JobType::BulkSync => {
                     if let Some(service) = self.state.split_sync.as_ref() {
                         self.rehearse_bulk_sync(service, user_id, job.input, extra)

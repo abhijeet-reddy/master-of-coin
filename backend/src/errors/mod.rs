@@ -74,6 +74,22 @@ impl ApiError {
     }
 }
 
+impl ApiError {
+    /// The reason in words for a job's report, which has no HTTP status next to it.
+    /// Server faults give `fallback`; their detail belongs in the log.
+    pub fn reason_or(&self, fallback: &str) -> String {
+        match self {
+            Self::NotFound(msg)
+            | Self::Unauthorized(msg)
+            | Self::Forbidden(msg)
+            | Self::Validation(msg)
+            | Self::BadRequest(msg)
+            | Self::Conflict(msg) => msg.clone(),
+            _ => fallback.to_string(),
+        }
+    }
+}
+
 /// Error response structure for JSON responses
 #[derive(Debug, Serialize)]
 pub struct ErrorResponse {

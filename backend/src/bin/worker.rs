@@ -8,6 +8,7 @@
 //!
 //! - **Startup recovery**: Marks stale RUNNING jobs as FAILED
 //! - **Poll loop**: Checks for PENDING jobs every N seconds (configurable via `WORKER_POLL_INTERVAL_SECS`)
+//! - **Prompt imports**: A queued bank import starts within a couple of seconds, not at the next poll
 //! - **One-per-type concurrency**: Multiple job types can run simultaneously, but only one job per type
 //! - **Daily cleanup**: Deletes terminal jobs older than 1 year at 00:00 UTC
 //! - **Job dispatch**: Routes jobs to the appropriate service by `job_type`
@@ -43,8 +44,8 @@ use master_of_coin_backend::services::investment_provider::{
 use master_of_coin_backend::services::split_provider::{SplitProvider, all_providers};
 use master_of_coin_backend::services::split_sync_service::SplitSyncService;
 use master_of_coin_backend::services::{
-    bank_sync_service, bulk_sync_service, drift_detection_service, portfolio_sync_service,
-    schedule_service, trash_purge_service,
+    bank_import_service, bank_sync_service, bulk_sync_service, drift_detection_service,
+    portfolio_sync_service, schedule_service, trash_purge_service,
 };
 use master_of_coin_backend::types::{
     BankProviderType, InvestmentProviderType, JobType, SplitProviderType,
@@ -55,6 +56,10 @@ pub const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
 
 /// Default poll interval in seconds
 const DEFAULT_POLL_INTERVAL_SECS: u64 = 30;
+
+/// How often a waiting worker looks for a queued bank import. Somebody is watching it
+/// in the app, so it does not wait out the whole poll interval.
+const IMPORT_CHECK_SECS: u64 = 2;
 
 /// Default health check server port
 const DEFAULT_HEALTH_PORT: u16 = 13154;
@@ -437,8 +442,25 @@ async fn run_poll_loop(
             check_and_trigger_schedules(&pool_for_schedules).await;
         });
 
-        // Sleep for the poll interval before checking again
-        tokio::time::sleep(std::time::Duration::from_secs(poll_interval_secs)).await;
+        wait_for_next_poll(&pool, poll_interval_secs).await;
+    }
+}
+
+/// Sleep for the poll interval, or until a bank import is queued.
+async fn wait_for_next_poll(pool: &DbPool, poll_interval_secs: u64) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(poll_interval_secs);
+    loop {
+        let check = tokio::time::Instant::now() + std::time::Duration::from_secs(IMPORT_CHECK_SECS);
+        if check >= deadline {
+            tokio::time::sleep_until(deadline).await;
+            return;
+        }
+        tokio::time::sleep_until(check).await;
+        match BackgroundJobRepository::has_pending(pool, JobType::BankImport) {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(e) => tracing::error!("Error checking for queued bank imports: {}", e),
+        }
     }
 }
 
@@ -560,6 +582,7 @@ async fn execute_job(
             execute_portfolio_sync_job(pool, investment_providers, user_id, input).await
         }
         JobType::BankSync => execute_bank_sync_job(pool, &bank_providers, user_id, input).await,
+        JobType::BankImport => bank_import_service::run_job(pool, job_id, user_id, input).await,
     };
 
     match result {

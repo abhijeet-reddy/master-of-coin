@@ -1,6 +1,7 @@
 pub mod account;
 pub mod api_key;
 pub mod background_job;
+pub mod bank_import;
 pub mod bank_provider;
 pub mod bank_sync;
 pub mod budget;

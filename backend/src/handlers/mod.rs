@@ -3,6 +3,7 @@ pub mod accounts;
 pub mod analytics;
 pub mod api_keys;
 pub mod auth;
+pub mod bank_imports;
 pub mod bank_providers;
 pub mod budgets;
 pub mod bulk_sync;

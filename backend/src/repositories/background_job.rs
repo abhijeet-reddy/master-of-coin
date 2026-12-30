@@ -127,6 +127,44 @@ impl BackgroundJobRepository {
         Ok(job)
     }
 
+    /// Whether a job of this type is waiting to run.
+    pub fn has_pending(pool: &DbPool, job_type: JobType) -> ApiResult<bool> {
+        let mut conn = pool.get().map_err(|e| {
+            tracing::error!("Failed to get DB connection: {}", e);
+            ApiError::Internal
+        })?;
+
+        Ok(diesel::select(diesel::dsl::exists(
+            background_jobs::table
+                .filter(background_jobs::status.eq(JobStatus::Pending))
+                .filter(background_jobs::job_type.eq(job_type)),
+        ))
+        .get_result(&mut conn)?)
+    }
+
+    /// Save what a RUNNING job has done so far. It stays readable if the job then
+    /// fails, because [`Self::update_failed`] leaves `result` alone.
+    pub fn update_progress(
+        pool: &DbPool,
+        job_id: Uuid,
+        result_json: serde_json::Value,
+    ) -> ApiResult<()> {
+        let mut conn = pool.get().map_err(|e| {
+            tracing::error!("Failed to get DB connection: {}", e);
+            ApiError::Internal
+        })?;
+
+        diesel::update(
+            background_jobs::table
+                .find(job_id)
+                .filter(background_jobs::status.eq(JobStatus::Running)),
+        )
+        .set(background_jobs::result.eq(result_json))
+        .execute(&mut conn)?;
+
+        Ok(())
+    }
+
     /// Set status = RUNNING, started_at = now()
     pub fn update_running(pool: &DbPool, job_id: Uuid) -> ApiResult<BackgroundJob> {
         let mut conn = pool.get().map_err(|e| {

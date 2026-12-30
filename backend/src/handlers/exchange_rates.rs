@@ -2,8 +2,8 @@ use crate::{
     AppState,
     auth::context::AuthContext,
     errors::ApiError,
-    models::{ExchangeRateQuery, ExchangeRateResponse},
-    services::preferences_service,
+    models::{ExchangeRateQuery, ExchangeRateResponse, RatesIntoQuery, RatesIntoResponse},
+    services::{exchange_rate_service::rates_into, preferences_service},
     types::CurrencyCode,
 };
 use axum::{
@@ -66,4 +66,46 @@ pub async fn get_exchange_rates(
     };
 
     Ok(Json(response))
+}
+
+/// Get the rate from every supported currency into one currency
+/// GET /exchange-rates/into?currency=EUR
+///
+/// Each rate is looked up from the foreign currency directly, as net worth and the
+/// accounts summary do, so a client that multiplies by it gets the server's figure.
+/// Inverting `GET /exchange-rates` does not: the rate service rounds each table
+/// separately (#297).
+///
+/// # Errors
+///
+/// * `ApiError::Internal` - If no rate at all is available. A currency that has none
+///   while others do is listed in `missing`.
+pub async fn get_rates_into(
+    State(state): State<AppState>,
+    Extension(auth_context): Extension<AuthContext>,
+    Query(query): Query<RatesIntoQuery>,
+) -> Result<Json<RatesIntoResponse>, ApiError> {
+    let currency = match query.currency {
+        Some(currency) => currency,
+        None => preferences_service::user_primary_currency(&state.db, auth_context.user_id()).await,
+    };
+    let foreign = CurrencyCode::ALL.into_iter().filter(|c| *c != currency);
+    let rates = rates_into(
+        currency,
+        foreign.clone().collect(),
+        state.exchange_rate_provider.clone(),
+    )
+    .await;
+    if rates.is_empty() {
+        return Err(ApiError::Internal);
+    }
+
+    Ok(Json(RatesIntoResponse {
+        currency,
+        missing: foreign.filter(|c| !rates.contains_key(c)).collect(),
+        rates: rates
+            .into_iter()
+            .map(|(from, rate)| (from, rate.to_string()))
+            .collect(),
+    }))
 }

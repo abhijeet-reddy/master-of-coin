@@ -16,11 +16,9 @@ import {
 import { listBankProviders } from '@/api/bankProviders';
 import { getBudgets } from '@/api/budgets';
 import { getCategories } from '@/api/categories';
-import { fetchExchangeRates } from '@/api/exchangeRates';
 import { listProviders } from '@/api/investmentProviders';
 import { keys } from '@/api/keys';
 import { getTransactions } from '@/api/transactions';
-import type { CurrencyCode } from '@/api/types';
 
 const MINUTE = 60_000;
 const RECENT_PARAMS = { limit: 10 };
@@ -81,11 +79,3 @@ export const useBankProviders = () =>
 
 export const useInvestmentProviders = () =>
   useQuery({ queryKey: keys.investmentProviders, queryFn: listProviders });
-
-export const useRates = (base: string, enabled: boolean) =>
-  useQuery({
-    queryKey: keys.exchangeRates(base),
-    queryFn: () => fetchExchangeRates(base as CurrencyCode),
-    staleTime: 60 * MINUTE,
-    enabled,
-  });

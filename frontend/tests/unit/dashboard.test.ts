@@ -215,7 +215,7 @@ describe('providerLinks and fxPairs', () => {
     expect(links[1].lastSyncAt).toBeNull();
   });
   it('lists foreign currencies with the rate into the base', () => {
-    expect(fxPairs(accounts, 'EUR', { GBP: 0.8, USD: 0 })).toEqual([
+    expect(fxPairs(accounts, 'EUR', { GBP: 1.25, USD: 0 })).toEqual([
       { code: 'GBP', rate: 1.25 },
       { code: 'USD', rate: null },
     ]);

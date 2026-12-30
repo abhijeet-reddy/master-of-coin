@@ -63,7 +63,7 @@ beforeEach(() => {
     if (url === '/accounts')
       data = config?.params?.include_archived ? ACCOUNTS : ACCOUNTS.filter((a) => !a.archived_at);
     if (url.startsWith('/exchange-rates'))
-      data = { result: 'success', conversion_rates: { EUR: 1, GBP: 0.8, INR: 100 } };
+      data = { currency: 'EUR', rates: { GBP: '1.25', INR: '0.01' }, missing: [] };
     return { data, headers: { 'x-total-count': '0' } };
   }) as never);
   vi.spyOn(apiClient, 'put').mockResolvedValue({ data: PUB } as never);

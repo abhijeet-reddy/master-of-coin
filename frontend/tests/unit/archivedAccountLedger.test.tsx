@@ -73,7 +73,7 @@ beforeEach(() => {
         config?.params?.include_archived ? ACCOUNTS : ACCOUNTS.filter((a) => !a.archived_at)
       );
     if (url.startsWith('/exchange-rates'))
-      return reply({ result: 'success', conversion_rates: { EUR: 1, GBP: 0.8 } });
+      return reply({ currency: 'EUR', rates: { GBP: '1.25' }, missing: [] });
     if (url === '/transactions/t1') return reply(PUB);
     if (url === '/transactions') {
       const id = config?.params?.account_id;
@@ -129,7 +129,7 @@ describe('transactions of an archived account (#225)', () => {
     render(<TransactionsPage />, { wrapper: wrap('/transactions') });
     await screen.findByRole('button', { name: 'Pub' });
     const ledger = screen.getByRole('region', { name: 'Ledger' });
-    // 20 GBP at 0.8 GBP per EUR is 25 EUR, plus the 5 EUR coffee.
+    // 20 GBP at 1.25 EUR per GBP is 25 EUR, plus the 5 EUR coffee.
     await waitFor(() =>
       expect(seen(within(ledger).getByRole('heading', { level: 3 }))).toContain('-€30.00')
     );

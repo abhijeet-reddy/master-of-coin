@@ -6,16 +6,15 @@
 import { useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { getAccountsWithArchived } from '@/api/accounts';
-import { fetchExchangeRates } from '@/api/exchangeRates';
 import { keys } from '@/api/keys';
 import { getPeople } from '@/api/people';
 import { getAllTransactions } from '@/api/transactions';
-import type { CurrencyCode, QueryParams } from '@/api/types';
+import type { QueryParams } from '@/api/types';
 import { netsByCurrency, withBalances, type PersonWithBalance } from './debtCurrency';
 import type { RateTable } from './fx';
 import { usePreferences } from './preferences';
+import { useRates } from './useRates';
 
-const MINUTE = 60_000;
 const SPLIT_TXS: QueryParams = { has_splits: true };
 
 export interface DebtContext {
@@ -44,22 +43,14 @@ export function useDebtContext(): DebtContext {
     queryFn: getAccountsWithArchived,
   });
   const foreign = (accounts.data ?? []).some((a) => String(a.currency) !== base);
-  const rates = useQuery({
-    queryKey: keys.exchangeRates(base),
-    queryFn: () => fetchExchangeRates(base as CurrencyCode),
-    staleTime: 60 * MINUTE,
-    enabled: foreign,
-  });
+  const rates = useRates(base, foreign);
   return useMemo(() => {
     const cur = new Map((accounts.data ?? []).map((a) => [a.id, String(a.currency)]));
     const currencyOf = (id: string) => cur.get(id);
-    const table = rates.data?.conversion_rates
-      ? { base, rates: rates.data.conversion_rates }
-      : null;
     return {
       nets: netsByCurrency(txs.data ?? [], currencyOf),
       base,
-      rates: table,
+      rates: rates.data ?? null,
       currencyOf,
       ready: (!!txs.data || txs.isError) && (!!accounts.data || accounts.isError),
     };

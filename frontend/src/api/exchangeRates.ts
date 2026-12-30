@@ -1,51 +1,27 @@
-/**
- * Exchange Rate Service
- * Fetches currency exchange rates from the backend API
- */
+import { apiClient } from './client';
 
-import { apiClient as api } from './client';
-import { CurrencyCode } from './types';
-
-export interface ExchangeRateResponse {
-  result: string;
-  base_code?: string;
-  conversion_rates?: Record<string, number>;
-  'error-type'?: string;
+/** `GET /exchange-rates/into`; decimals arrive as strings. */
+interface RatesIntoResponse {
+  currency: string;
+  rates: Record<string, string>;
+  missing: string[];
 }
 
-/**
- * Fetch exchange rates for a base currency from the backend API
- * @param baseCurrency - The base currency code (default: EUR)
- * @returns Exchange rate data
- */
-export const fetchExchangeRates = async (
-  baseCurrency: CurrencyCode = CurrencyCode.EUR
-): Promise<ExchangeRateResponse> => {
-  try {
-    const response = await api.get<ExchangeRateResponse>('/exchange-rates', {
-      params: {
-        base: baseCurrency,
-      },
-    });
+export interface RatesInto {
+  base: string;
+  /** How much `base` one unit of each currency buys. */
+  rates: Record<string, number>;
+  /** Currencies the server has no rate for right now. */
+  missing: string[];
+}
 
-    if (response.data.result === 'error') {
-      throw new Error(`Exchange rate API error: ${response.data['error-type']}`);
-    }
-
-    // Convert string rates to numbers for compatibility
-    const conversion_rates: Record<string, number> = {};
-    if (response.data.conversion_rates) {
-      Object.entries(response.data.conversion_rates).forEach(([key, value]) => {
-        conversion_rates[key] = typeof value === 'string' ? parseFloat(value) : value;
-      });
-    }
-
-    return {
-      ...response.data,
-      conversion_rates,
-    };
-  } catch (error) {
-    console.error('Error fetching exchange rates:', error);
-    throw error;
-  }
-};
+/** The server's own rates into `base`, the ones behind net worth and account balances. */
+export async function fetchRatesInto(base: string): Promise<RatesInto> {
+  const { data } = await apiClient.get<RatesIntoResponse>('/exchange-rates/into', {
+    params: { currency: base },
+  });
+  const rates = Object.fromEntries(
+    Object.entries(data.rates).map(([code, rate]) => [code, Number(rate)])
+  );
+  return { base: data.currency, rates, missing: data.missing };
+}

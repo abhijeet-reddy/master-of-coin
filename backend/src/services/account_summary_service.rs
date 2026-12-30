@@ -3,10 +3,7 @@
 //! are the ones behind net worth, so the two pages always agree (#28).
 
 use bigdecimal::{BigDecimal, Signed};
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use crate::{
@@ -14,15 +11,11 @@ use crate::{
     errors::ApiError,
     models::AccountResponse,
     repositories,
-    services::exchange_rate_service::ExchangeRateProvider,
+    services::exchange_rate_service::{ExchangeRateProvider, rates_into},
     types::{AccountType, CurrencyCode},
 };
 
 use super::{account_service, preferences_service};
-
-/// How long the summary waits for rates. The web app gives a request 10 seconds, so
-/// a slow rate service must cost some conversions, not the whole accounts page.
-const RATES_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// An account with its balance in the summary's currency.
 #[derive(Debug, serde::Serialize)]
@@ -125,35 +118,4 @@ pub async fn get_accounts_summary(
         missing_rates,
         accounts: converted_accounts,
     })
-}
-
-/// The rate from each currency into `target`, asked for together. A currency whose
-/// rate fails or takes longer than [`RATES_TIMEOUT`] is absent from the result.
-async fn rates_into(
-    target: CurrencyCode,
-    currencies: HashSet<CurrencyCode>,
-    provider: Arc<dyn ExchangeRateProvider>,
-) -> HashMap<CurrencyCode, BigDecimal> {
-    let one = BigDecimal::from(1);
-    let mut lookups = JoinSet::new();
-    for from in currencies {
-        let (provider, one) = (provider.clone(), one.clone());
-        lookups.spawn(async move { (from, provider.convert_currency(&one, from, target).await) });
-    }
-
-    let mut rates = HashMap::new();
-    let collect = async {
-        while let Some(lookup) = lookups.join_next().await {
-            if let Ok((from, Ok(rate))) = lookup {
-                rates.insert(from, rate);
-            }
-        }
-    };
-    if tokio::time::timeout(RATES_TIMEOUT, collect).await.is_err() {
-        tracing::warn!(
-            "Gave up waiting for exchange rates into {}",
-            target.as_str()
-        );
-    }
-    rates
 }

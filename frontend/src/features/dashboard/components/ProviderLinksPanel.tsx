@@ -1,12 +1,12 @@
 import { RefreshCw } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { usePreferences } from '@/lib/preferences';
+import { useRates } from '@/lib/useRates';
 import { Button, ButtonVariant, ControlSize, EmptyState, Panel, Skeleton, buttonClass } from '@/ui';
 import {
   useAccountList,
   useBankProviders,
   useInvestmentProviders,
-  useRates,
 } from '../hooks/useDashboardQueries';
 import { combineQueries } from '@/lib/panelQuery';
 import { useSyncProvider } from '../hooks/useSyncProvider';
@@ -112,7 +112,7 @@ function FxRates({ accounts }: { accounts: Account[] }) {
   const pairs = fxPairs(accounts, base, undefined);
   const rates = useRates(base, pairs.length > 0);
   if (pairs.length === 0) return null;
-  const live = fxPairs(accounts, base, rates.data?.conversion_rates);
+  const live = fxPairs(accounts, base, rates.data?.rates);
   return (
     <section className={styles.fx} aria-label={`FX rates to ${base}`}>
       <h3 className={styles.kicker}>FX rates to {base}</h3>

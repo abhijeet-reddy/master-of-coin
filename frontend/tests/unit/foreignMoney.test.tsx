@@ -4,10 +4,12 @@
  */
 
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import React from 'react';
 import { apiClient } from '@/api/client';
+import { keys } from '@/api/keys';
+import { useRates } from '@/lib/useRates';
 import { Money, SignDisplay, TooltipProvider, type MoneyProps } from '@/ui';
 
 beforeAll(() => {
@@ -28,7 +30,7 @@ afterEach(() => {
 
 const rates = () =>
   vi.spyOn(apiClient, 'get').mockResolvedValue({
-    data: { result: 'success', conversion_rates: { EUR: 1, GBP: '0.8', INR: 100 } },
+    data: { currency: 'EUR', rates: { GBP: '1.25', INR: '0.01' }, missing: ['USD'] },
   });
 
 function mount(...figures: MoneyProps[]) {
@@ -100,5 +102,39 @@ describe('primary currency on hover (#22)', () => {
     const { container } = mount(figure);
     expect(container.querySelector('[data-foreign-money]')).toBeNull();
     expect(get).not.toHaveBeenCalled();
+  });
+});
+
+describe('rates into the primary currency (#297)', () => {
+  it("shows the server's figure, from the rate it converts with", async () => {
+    const get = vi.spyOn(apiClient, 'get').mockResolvedValue({
+      data: { currency: 'EUR', rates: { GBP: '1.175' }, missing: [] },
+    });
+    const { container } = mount({ amount: 1500, currency: 'GBP' });
+    await waitFor(() =>
+      expect(container.querySelector('.sr-only')?.textContent).toBe(
+        ', approx. \u20ac1,762.50 at 1.1750'
+      )
+    );
+    expect(get).toHaveBeenCalledWith('/exchange-rates/into', { params: { currency: 'EUR' } });
+  });
+
+  it.each([
+    ['asks again soon when a rate was missing', ['USD'], 1],
+    ['keeps a complete table for the hour', [], 0],
+  ])('%s', (_name, missing, calls) => {
+    const get = rates();
+    const client = new QueryClient();
+    client.setQueryData(
+      keys.exchangeRates('EUR'),
+      { base: 'EUR', rates: { GBP: 1.25 }, missing },
+      { updatedAt: Date.now() - 2 * 60_000 }
+    );
+    renderHook(() => useRates('EUR'), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+    expect(get).toHaveBeenCalledTimes(calls);
   });
 });

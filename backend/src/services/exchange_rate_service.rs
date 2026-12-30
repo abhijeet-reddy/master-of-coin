@@ -7,7 +7,10 @@
 
 use async_trait::async_trait;
 use bigdecimal::BigDecimal;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::task::JoinSet;
 
 use crate::errors::ApiError;
 use crate::types::CurrencyCode;
@@ -15,6 +18,10 @@ use crate::types::CurrencyCode;
 /// Fallback currency when no user preference applies. Per-user totals use
 /// `preferences_service::user_primary_currency` instead.
 pub const PRIMARY_CURRENCY: CurrencyCode = CurrencyCode::Eur;
+
+/// How long [`rates_into`] waits. The web app gives a request 10 seconds, so a slow
+/// rate service must cost some conversions, not the whole page.
+const RATES_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Trait for exchange rate providers.
 ///
@@ -73,6 +80,37 @@ pub trait ExchangeRateProvider: Send + Sync {
 
         Ok(converted_amount)
     }
+}
+
+/// The rate from each currency into `target`, asked for together. A currency whose
+/// rate fails or takes longer than [`RATES_TIMEOUT`] is absent from the result.
+pub async fn rates_into(
+    target: CurrencyCode,
+    currencies: HashSet<CurrencyCode>,
+    provider: Arc<dyn ExchangeRateProvider>,
+) -> HashMap<CurrencyCode, BigDecimal> {
+    let one = BigDecimal::from(1);
+    let mut lookups = JoinSet::new();
+    for from in currencies {
+        let (provider, one) = (provider.clone(), one.clone());
+        lookups.spawn(async move { (from, provider.convert_currency(&one, from, target).await) });
+    }
+
+    let mut rates = HashMap::new();
+    let collect = async {
+        while let Some(lookup) = lookups.join_next().await {
+            if let Ok((from, Ok(rate))) = lookup {
+                rates.insert(from, rate);
+            }
+        }
+    };
+    if tokio::time::timeout(RATES_TIMEOUT, collect).await.is_err() {
+        tracing::warn!(
+            "Gave up waiting for exchange rates into {}",
+            target.as_str()
+        );
+    }
+    rates
 }
 
 // Re-export implementations for convenience

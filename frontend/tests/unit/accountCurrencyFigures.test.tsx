@@ -56,7 +56,7 @@ function serve(accounts: () => Promise<unknown> = () => Promise.resolve({ data: 
   vi.spyOn(apiClient, 'get').mockImplementation((url: string) =>
     url === '/accounts'
       ? accounts()
-      : Promise.resolve({ data: { result: 'success', conversion_rates: { EUR: 1, GBP: 0.8 } } })
+      : Promise.resolve({ data: { currency: 'EUR', rates: { GBP: '1.25' }, missing: [] } })
   );
 }
 
@@ -74,7 +74,7 @@ function mount(ui: ReactNode, cached?: Account[]) {
 
 const ctx: LedgerContext = {
   base: 'EUR',
-  rates: { base: 'EUR', rates: { EUR: 1, GBP: 0.8 } },
+  rates: { base: 'EUR', rates: { GBP: 1.25 } },
   accounts: new Map(ACTIVE.map((a) => [a.id, a])),
   categories: new Map(),
 };

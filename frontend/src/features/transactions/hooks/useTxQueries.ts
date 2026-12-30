@@ -7,15 +7,14 @@ import { useMemo } from 'react';
 import { getAccounts, getAccountsWithArchived } from '@/api/accounts';
 import { getMonthlyTotals } from '@/api/analytics';
 import { getCategories } from '@/api/categories';
-import { fetchExchangeRates } from '@/api/exchangeRates';
 import { keys } from '@/api/keys';
 import { getPeople } from '@/api/people';
 import { getSyncStatus } from '@/api/splitSync';
 import { getTransaction, getTransactions } from '@/api/transactions';
 import { getConvertCandidates } from '@/api/transfers';
-import type { Account, CurrencyCode } from '@/api/types';
-import type { RateTable } from '@/lib/fx';
+import type { Account } from '@/api/types';
 import { usePreferences } from '@/lib/preferences';
+import { useRates } from '@/lib/useRates';
 import { monthsAgo, type TxListParams } from '../lib/filters';
 import { byId, type LedgerContext } from '../lib/ledger';
 
@@ -92,25 +91,16 @@ export function useLedgerContext(): LedgerContext & { ready: boolean } {
   const categories = useCategories();
   const people = usePeople();
   const foreign = (accounts.data ?? []).some((a) => String(a.currency) !== base);
-  const rates = useQuery({
-    queryKey: keys.exchangeRates(base),
-    queryFn: () => fetchExchangeRates(base as CurrencyCode),
-    staleTime: 60 * MINUTE,
-    enabled: foreign,
-  });
-  const table: RateTable | null = rates.data?.conversion_rates
-    ? { base, rates: rates.data.conversion_rates }
-    : null;
+  const rates = useRates(base, foreign);
   return useMemo(
     () => ({
       accounts: byId(accounts.data),
       categories: byId(categories.data),
       people: byId(people.data),
       base,
-      rates: table,
+      rates: rates.data ?? null,
       ready: accounts.data !== undefined && categories.data !== undefined,
     }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [accounts.data, categories.data, people.data, base, rates.data]
   );
 }

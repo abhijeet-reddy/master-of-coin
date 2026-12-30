@@ -1,19 +1,17 @@
 import { ChevronDown, ChevronRight, Plus } from 'lucide-react';
 import { useId, type CSSProperties } from 'react';
-import type { Account, AccountType, InvestmentProvider } from '@/api/types';
+import type { AccountType, ConvertedAccount, InvestmentProvider } from '@/api/types';
 import type { BankProvider } from '@/api/types/bankProvider';
-import type { RateTable } from '@/lib/fx';
 import { SignDisplay } from '@/lib/format';
 import { Money } from '@/ui';
 import { useAccountDialogs } from '../hooks/accountDialogs';
 import { useGridRemainder } from '../hooks/useGridRemainder';
-import { convertBalance, providerState, type AccountGroup } from '../lib/accountsModel';
+import { convertedOf, providerState, type AccountGroup } from '../lib/accountsModel';
 import { AccountCard } from './AccountCard';
 import styles from './Accounts.module.css';
 
 export interface CardContext {
   base: string;
-  rates: RateTable | null;
   banks: BankProvider[];
   investments: InvestmentProvider[];
 }
@@ -25,7 +23,7 @@ function Cards({
   ctx,
   slot,
 }: {
-  accounts: Account[];
+  accounts: ConvertedAccount[];
   ctx: CardContext;
   slot?: { type: AccountType; label: string };
 }) {
@@ -38,7 +36,7 @@ function Cards({
           key={a.id}
           account={a}
           provider={providerState(a, ctx.banks, ctx.investments)}
-          converted={convertBalance(a, ctx.base, ctx.rates)}
+          converted={convertedOf(a)}
           base={ctx.base}
         />
       ))}
@@ -92,7 +90,7 @@ export function ArchivedGroup({
   open,
   onToggle,
 }: {
-  accounts: Account[];
+  accounts: ConvertedAccount[];
   ctx: CardContext;
   open: boolean;
   onToggle: (open: boolean) => void;

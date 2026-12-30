@@ -245,6 +245,7 @@ fn test_formerly_open_routes_have_the_agreed_permissions() {
             "POST /bank-providers/sync/:job_id/import",
             &[(Transactions, Write)],
         ),
+        ("GET /accounts/summary", &[(Accounts, Read)]),
         ("GET /analytics/net-worth", &[(Transactions, Read)]),
         ("GET /analytics/category-breakdown", &[(Transactions, Read)]),
         (

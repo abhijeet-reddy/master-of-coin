@@ -14,6 +14,8 @@ export const keys = {
     all: ['accounts'] as const,
     /** Active and archived; the accounts page. */
     withArchived: ['accounts', 'with-archived'] as const,
+    /** Converted by the server, so it is read again when the default currency changes. */
+    summary: (currency: string) => ['accounts', 'summary', currency] as const,
     detail: (id: string) => ['accounts', id] as const,
   },
   transactions: {

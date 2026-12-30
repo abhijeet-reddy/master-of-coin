@@ -173,6 +173,7 @@ fn api_routes() -> RouteTable {
         // Accounts
         .get("/accounts", ACCOUNTS_READ, handlers::accounts::list)
         .post("/accounts", ACCOUNTS_WRITE, handlers::accounts::create)
+        .get("/accounts/summary", ACCOUNTS_READ, handlers::accounts::summary)
         .get("/accounts/:id", ACCOUNTS_READ, handlers::accounts::get)
         .put("/accounts/:id", ACCOUNTS_WRITE, handlers::accounts::update)
         .delete("/accounts/:id", ACCOUNTS_WRITE, handlers::accounts::delete)

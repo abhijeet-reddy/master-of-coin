@@ -2,12 +2,17 @@
  * Pure derivations behind the accounts pages. No React, no fetching: API
  * shapes in, what a panel renders out.
  */
-import type { Account, InvestmentProvider, Transaction } from '@/api/types';
+import type {
+  Account,
+  AccountsSummary,
+  ConvertedAccount,
+  InvestmentProvider,
+  Transaction,
+} from '@/api/types';
 import type { BankBalanceResponse, BankProvider } from '@/api/types/bankProvider';
 import type { PortfolioSyncReport } from '@/api/types/portfolioSync';
 import { isBankType, isInvestmentType, TYPE_ORDER, typeMeta } from '@/lib/accountTypes';
 import { toNumber } from '@/lib/format';
-import { convert, type RateTable } from '@/lib/fx';
 
 const num = (v: string | number | null | undefined) => {
   const n = toNumber(v);
@@ -25,19 +30,16 @@ export const isArchived = (a: Pick<Account, 'archived_at'>) => !!a.archived_at;
 export interface Converted {
   /** In the base currency; null when no rate exists. */
   value: number | null;
-  /** 1 unit of the account's currency in base; null for base-currency accounts or a missing rate. */
+  /** 1 unit of the account's currency in base; null when no rate exists. */
   rate: number | null;
 }
 
-export function convertBalance(
-  a: Pick<Account, 'balance' | 'currency'>,
-  base: string,
-  rates: RateTable | null
+/** The server's conversion of one account; no figures while it is unknown. */
+export function convertedOf(
+  a: Pick<ConvertedAccount, 'converted_balance' | 'rate'> | undefined
 ): Converted {
-  const cur = String(a.currency);
-  if (cur === base) return { value: num(a.balance), rate: null };
-  const one = convert(1, cur, base, rates);
-  return { value: one === null ? null : num(a.balance) * one, rate: one };
+  if (!a || a.converted_balance === null || a.rate === null) return { value: null, rate: null };
+  return { value: num(a.converted_balance), rate: num(a.rate) };
 }
 
 export const ACCOUNT_SORTS = ['balance', 'created', 'name'] as const;
@@ -50,19 +52,17 @@ export type AccountSort = (typeof ACCOUNT_SORTS)[number];
  * `created`: newest first. Ties fall back to the name.
  */
 export function sortAccounts(
-  list: readonly Account[],
-  by: AccountSort,
-  base: string,
-  rates: RateTable | null
-): Account[] {
+  list: readonly ConvertedAccount[],
+  by: AccountSort
+): ConvertedAccount[] {
   const byName = (a: Account, b: Account) => a.name.localeCompare(b.name);
   if (by === 'name') return [...list].sort(byName);
   if (by === 'created')
     return [...list].sort(
       (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || byName(a, b)
     );
-  const size = (a: Account) => {
-    const v = convertBalance(a, base, rates).value;
+  const size = (a: ConvertedAccount) => {
+    const v = convertedOf(a).value;
     if (v === null) return null;
     return typeMeta(a.account_type).liability ? -v : v;
   };
@@ -81,15 +81,14 @@ export interface AccountGroup {
   label: string;
   tag: string;
   liability: boolean;
-  accounts: Account[];
-  /** Sum in base; accounts without a rate are left out and listed in `missing`. */
+  accounts: ConvertedAccount[];
+  /** Sum in base; accounts without a rate are left out. */
   total: number;
-  missing: string[];
 }
 
 export interface AccountsOverview {
   groups: AccountGroup[];
-  archived: Account[];
+  archived: ConvertedAccount[];
   assets: number;
   /** Negative (or zero). */
   liabilities: number;
@@ -97,6 +96,7 @@ export interface AccountsOverview {
   /** Every account counted in the totals, archived included (they still count in net worth). */
   count: number;
   currencies: string[];
+  /** Currencies without a rate; their accounts are in none of the totals. */
   missing: string[];
 }
 
@@ -106,71 +106,41 @@ const rank = (t: string) => {
 };
 
 /**
- * Active accounts grouped by type (assets first, then liabilities, in a fixed
- * order), sorted inside each group; archived ones apart. Totals include archived accounts, because the
- * server still counts them in net worth.
+ * The server's totals beside the accounts they cover: active accounts grouped by type
+ * (assets first, then liabilities, in a fixed order) and sorted inside each group;
+ * archived ones apart, though the totals count them, as net worth does.
  */
 export function accountsOverview(
-  accounts: readonly Account[],
-  base: string,
-  rates: RateTable | null,
+  s: AccountsSummary,
   sort: AccountSort = 'balance'
 ): AccountsOverview {
-  const active = accounts.filter((a) => !isArchived(a));
-  const archived = sortAccounts(accounts.filter(isArchived), sort, base, rates);
-  const byType = new Map<string, Account[]>();
-  for (const a of active) byType.set(a.account_type, [...(byType.get(a.account_type) ?? []), a]);
-
-  const missing = new Set<string>();
-  const sum = (list: readonly Account[]) => {
-    let total = 0;
-    const miss = new Set<string>();
-    for (const a of list) {
-      const v = convertBalance(a, base, rates).value;
-      if (v === null) miss.add(String(a.currency));
-      else total += v;
-    }
-    miss.forEach((c) => missing.add(c));
-    return { total, missing: [...miss] };
-  };
-
-  const groups: AccountGroup[] = [...byType.entries()]
-    .map(([type, list]) => {
+  const active = s.accounts.filter((a) => !isArchived(a));
+  const groups: AccountGroup[] = s.by_type
+    .map(({ account_type: type, total }) => {
       const meta = typeMeta(type);
-      const { total, missing: miss } = sum(list);
       return {
         type,
         label: meta.label,
         tag: meta.tag,
         liability: meta.liability,
-        accounts: sortAccounts(list, sort, base, rates),
-        total,
-        missing: miss,
+        accounts: sortAccounts(
+          active.filter((a) => a.account_type === type),
+          sort
+        ),
+        total: num(total),
       };
     })
     .sort((a, b) => Number(a.liability) - Number(b.liability) || rank(a.type) - rank(b.type));
 
-  let assets = 0;
-  let liabilities = 0;
-  for (const a of accounts) {
-    const v = convertBalance(a, base, rates).value;
-    if (v === null) {
-      missing.add(String(a.currency));
-      continue;
-    }
-    if (v >= 0) assets += v;
-    else liabilities += v;
-  }
-
   return {
     groups,
-    archived,
-    assets,
-    liabilities,
-    net: assets + liabilities,
-    count: accounts.length,
-    currencies: [...new Set(accounts.map((a) => String(a.currency)))].sort(),
-    missing: [...missing].sort(),
+    archived: sortAccounts(s.accounts.filter(isArchived), sort),
+    assets: num(s.assets),
+    liabilities: num(s.liabilities),
+    net: num(s.net),
+    count: s.accounts.length,
+    currencies: [...new Set(s.accounts.map((a) => String(a.currency)))].sort(),
+    missing: s.missing_rates.map(String),
   };
 }
 

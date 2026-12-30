@@ -272,6 +272,31 @@ Response: 200 OK
 }
 ```
 
+#### Accounts Summary
+```http
+GET /accounts/summary
+Authorization: Bearer <token>
+
+Response: 200 OK
+{
+  "currency": "EUR",
+  "net": "232.10",
+  "assets": "257.10",
+  "liabilities": "-25",
+  "by_type": [{ "account_type": "CHECKING", "total": "200.10" }],
+  "missing_rates": [],
+  "accounts": [
+    { /* as in GET /accounts */ "converted_balance": "100", "rate": "1.25" }
+  ]
+}
+```
+
+Balances are converted into the user's default currency and summed by the server, with the same
+rates as `GET /analytics/net-worth`. Archived accounts are listed and count in `net`, `assets` and
+`liabilities`, but not in `by_type`. When a rate is unavailable the request still succeeds: the
+currency is listed in `missing_rates`, its accounts have null `converted_balance` and `rate`, and
+the totals leave them out. Needs Accounts read.
+
 #### Create Account
 ```http
 POST /accounts

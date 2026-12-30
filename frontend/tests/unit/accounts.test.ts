@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { AccountType, type Account } from '@/api/types';
+import {
+  AccountType,
+  type Account,
+  type AccountsSummary,
+  type ConvertedAccount,
+} from '@/api/types';
 import { SELECTABLE_TYPES } from '@/lib/accountTypes';
 import {
   accountSchema,
@@ -16,7 +21,7 @@ import {
   archiveNeedsWarning,
   balanceHistory,
   bankDrift,
-  convertBalance,
+  convertedOf,
   exposure,
   portfolioDrift,
   providerState,
@@ -45,7 +50,13 @@ const acct = (
   created_at: '2026-01-01T00:00:00Z',
   ...extra,
 });
-const rates = { base: 'EUR', rates: { GBP: 0.85, USD: 1.1 } };
+
+/** The account as the summary sends it; `rate` null means the server had no rate. */
+const conv = (a: Account, rate: string | null = '1'): ConvertedAccount => ({
+  ...a,
+  rate,
+  converted_balance: rate === null ? null : String(a.balance * Number(rate)),
+});
 
 describe('account types', () => {
   it('offers the user-creatable types, no LOAN or DEBT', () => {
@@ -63,45 +74,59 @@ describe('account types', () => {
 });
 
 describe('accountsOverview', () => {
-  const list = [
-    acct('b', AccountType.CHECKING, 100),
-    acct('a', AccountType.CHECKING, 50),
-    acct('cc', AccountType.CREDIT_CARD, -40),
-    acct('uk', AccountType.SAVINGS, 85, { currency: 'GBP' as Account['currency'] }),
-    acct('old', AccountType.SAVINGS, 10, { archived_at: '2026-01-01T00:00:00Z' }),
+  const accounts = [
+    conv(acct('b', AccountType.CHECKING, 100)),
+    conv(acct('a', AccountType.CHECKING, 50)),
+    conv(acct('cc', AccountType.CREDIT_CARD, -40)),
+    conv(acct('uk', AccountType.SAVINGS, 80, { currency: 'GBP' as Account['currency'] }), '1.25'),
+    conv(acct('old', AccountType.SAVINGS, 10, { archived_at: '2026-01-01T00:00:00Z' })),
   ];
+  const summary: AccountsSummary = {
+    currency: 'EUR' as Account['currency'],
+    net: '220',
+    assets: '260',
+    liabilities: '-40',
+    by_type: [
+      { account_type: AccountType.CREDIT_CARD, total: '-40' },
+      { account_type: AccountType.SAVINGS, total: '100' },
+      { account_type: AccountType.CHECKING, total: '150' },
+    ],
+    missing_rates: [],
+    accounts,
+  };
 
   it('groups active accounts, assets before liabilities, largest balance first', () => {
-    const o = accountsOverview(list, 'EUR', rates);
+    const o = accountsOverview(summary);
     expect(o.groups.map((g) => g.type)).toEqual([
       AccountType.CHECKING,
       AccountType.SAVINGS,
       AccountType.CREDIT_CARD,
     ]);
     expect(o.groups[0].accounts.map((a) => a.id)).toEqual(['b', 'a']);
-    const named = accountsOverview(list, 'EUR', rates, 'name');
+    const named = accountsOverview(summary, 'name');
     expect(named.groups[0].accounts.map((a) => a.id)).toEqual(['a', 'b']);
-    expect(o.groups[1].total).toBeCloseTo(100);
+    expect(o.groups[1].accounts.map((a) => a.id)).toEqual(['uk']);
     expect(o.archived.map((a) => a.id)).toEqual(['old']);
-  });
-
-  it('counts archived accounts in the totals', () => {
-    const o = accountsOverview(list, 'EUR', rates);
-    expect(o.assets).toBeCloseTo(260);
-    expect(o.liabilities).toBeCloseTo(-40);
-    expect(o.net).toBeCloseTo(220);
     expect(o.count).toBe(5);
     expect(o.currencies).toEqual(['EUR', 'GBP']);
   });
 
-  it('leaves out and lists currencies without a rate', () => {
-    const o = accountsOverview(list, 'EUR', null);
-    expect(o.missing).toEqual(['GBP']);
-    expect(o.assets).toBeCloseTo(160);
+  it("shows the server's totals instead of adding the accounts up again (#28)", () => {
+    const o = accountsOverview({
+      ...summary,
+      net: '1234.56',
+      assets: '1300.06',
+      liabilities: '-65.5',
+      by_type: [{ account_type: AccountType.CHECKING, total: '999.99' }],
+      missing_rates: ['USD' as Account['currency']],
+    });
+    expect([o.net, o.assets, o.liabilities]).toEqual([1234.56, 1300.06, -65.5]);
+    expect(o.groups.map((g) => g.total)).toEqual([999.99]);
+    expect(o.missing).toEqual(['USD']);
   });
 
   it('exposure shares are of assets, or of liabilities for liability types', () => {
-    const rows = exposure(accountsOverview(list, 'EUR', rates));
+    const rows = exposure(accountsOverview(summary));
     const chk = rows.find((r) => r.type === AccountType.CHECKING);
     const cc = rows.find((r) => r.type === AccountType.CREDIT_CARD);
     expect(chk?.share).toBeCloseTo((150 / 260) * 100);
@@ -109,64 +134,55 @@ describe('accountsOverview', () => {
     expect(chk?.width).toBe(1);
   });
 
-  it('convertBalance gives the rate for foreign accounts only', () => {
-    const uk = acct('uk', AccountType.SAVINGS, 85, { currency: 'GBP' as Account['currency'] });
-    expect(convertBalance(uk, 'EUR', rates)).toEqual({ value: 100, rate: 1 / 0.85 });
-    expect(convertBalance(acct('e', AccountType.CASH, 5), 'EUR', rates)).toEqual({
-      value: 5,
-      rate: null,
-    });
-    expect(convertBalance(uk, 'EUR', null).value).toBeNull();
+  it('convertedOf has no figures without a rate or before the summary is in', () => {
+    expect(convertedOf(accounts[3])).toEqual({ value: 100, rate: 1.25 });
+    const none = { value: null, rate: null };
+    expect(convertedOf(conv(acct('us', AccountType.CASH, 5), null))).toEqual(none);
+    expect(convertedOf(undefined)).toEqual(none);
   });
 });
 
 describe('sortAccounts (#93)', () => {
   const cur = (c: string) => ({ currency: c as Account['currency'] });
-  const ids = (list: Account[]) => list.map((a) => a.id);
+  const ids = (list: ConvertedAccount[]) => list.map((a) => a.id);
 
   it('ranks mixed currencies by converted balance, not by the raw number', () => {
-    const withInr = { base: 'EUR', rates: { GBP: 0.85, INR: 100 } };
     const list = [
-      acct('inr', AccountType.SAVINGS, 9000, cur('INR')), // 90 EUR
-      acct('eur', AccountType.SAVINGS, 95),
-      acct('gbp', AccountType.SAVINGS, 85, cur('GBP')), // 100 EUR
-      acct('overdrawn', AccountType.SAVINGS, -500),
+      conv(acct('inr', AccountType.SAVINGS, 9000, cur('INR')), '0.01'), // 90 EUR
+      conv(acct('eur', AccountType.SAVINGS, 95)),
+      conv(acct('gbp', AccountType.SAVINGS, 80, cur('GBP')), '1.25'), // 100 EUR
+      conv(acct('overdrawn', AccountType.SAVINGS, -500)),
     ];
-    expect(ids(sortAccounts(list, 'balance', 'EUR', withInr))).toEqual([
-      'gbp',
-      'eur',
-      'inr',
-      'overdrawn',
-    ]);
+    expect(ids(sortAccounts(list, 'balance'))).toEqual(['gbp', 'eur', 'inr', 'overdrawn']);
   });
 
   it('puts the most owed first for liabilities', () => {
     const list = [
-      acct('in credit', AccountType.CREDIT_CARD, 20),
-      acct('small', AccountType.CREDIT_CARD, -10),
-      acct('big', AccountType.CREDIT_CARD, -900),
+      conv(acct('in credit', AccountType.CREDIT_CARD, 20)),
+      conv(acct('small', AccountType.CREDIT_CARD, -10)),
+      conv(acct('big', AccountType.CREDIT_CARD, -900)),
     ];
-    expect(ids(sortAccounts(list, 'balance', 'EUR', rates))).toEqual(['big', 'small', 'in credit']);
+    expect(ids(sortAccounts(list, 'balance'))).toEqual(['big', 'small', 'in credit']);
   });
 
   it('puts accounts without a rate last, by name', () => {
     const list = [
-      acct('z', AccountType.SAVINGS, 1e6, cur('INR')),
-      acct('y', AccountType.SAVINGS, 5e6, cur('INR')),
-      acct('minus', AccountType.SAVINGS, -5),
-      acct('plus', AccountType.SAVINGS, 5),
+      conv(acct('z', AccountType.SAVINGS, 1e6, cur('INR')), null),
+      conv(acct('y', AccountType.SAVINGS, 5e6, cur('INR')), null),
+      conv(acct('minus', AccountType.SAVINGS, -5)),
+      conv(acct('plus', AccountType.SAVINGS, 5)),
     ];
-    expect(ids(sortAccounts(list, 'balance', 'EUR', rates))).toEqual(['plus', 'minus', 'y', 'z']);
+    expect(ids(sortAccounts(list, 'balance'))).toEqual(['plus', 'minus', 'y', 'z']);
   });
 
   it('sorts by creation date newest first, and by name on ties', () => {
     const at = (created_at: string) => ({ created_at });
     const list = [
-      acct('old', AccountType.SAVINGS, 1, at('2025-01-01T00:00:00Z')),
-      acct('b', AccountType.SAVINGS, 2, at('2026-05-01T00:00:00Z')),
-      acct('a', AccountType.SAVINGS, 3, at('2026-05-01T00:00:00Z')),
+      conv(acct('old', AccountType.SAVINGS, 1, at('2025-01-01T00:00:00Z'))),
+      conv(acct('b', AccountType.SAVINGS, 2, at('2026-05-01T00:00:00Z'))),
+      conv(acct('a', AccountType.SAVINGS, 3, at('2026-05-01T00:00:00Z'))),
     ];
-    expect(ids(sortAccounts(list, 'created', 'EUR', rates))).toEqual(['a', 'b', 'old']);
+    expect(ids(sortAccounts(list, 'created'))).toEqual(['a', 'b', 'old']);
   });
 
   it('defaults to balance in the URL, also for an unknown value', () => {

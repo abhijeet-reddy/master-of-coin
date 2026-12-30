@@ -6,7 +6,10 @@ use crate::{
         AccountResponse, CreateAccountRequest, SetBalanceRequest, UpdateAccountRequest,
         account::ListAccountsQuery,
     },
-    services::account_service,
+    services::{
+        account_service,
+        account_summary_service::{self, AccountsSummary},
+    },
 };
 use axum::{
     Json,
@@ -29,6 +32,22 @@ pub async fn list(
         account_service::list_accounts(&state.db, user_id, query.include_archived).await?;
 
     Ok(Json(accounts))
+}
+
+/// Every account converted into the user's default currency, with the totals
+/// GET /accounts/summary
+pub async fn summary(
+    State(state): State<AppState>,
+    Extension(auth_context): Extension<AuthContext>,
+) -> Result<Json<AccountsSummary>, ApiError> {
+    let summary = account_summary_service::get_accounts_summary(
+        &state.db,
+        auth_context.user_id(),
+        state.exchange_rate_provider.clone(),
+    )
+    .await?;
+
+    Ok(Json(summary))
 }
 
 /// Create a new account

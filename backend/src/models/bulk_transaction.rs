@@ -53,7 +53,7 @@ pub struct BankSyncMetadata {
 }
 
 /// Link one bank transaction to an existing transaction on the same account.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BankLinkRequest {
     pub external_transaction_id: String,
     pub transaction_id: Uuid,

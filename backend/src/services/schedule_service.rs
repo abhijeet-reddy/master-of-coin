@@ -48,7 +48,7 @@ pub fn build_job_input(schedule: &Schedule, now: DateTime<Utc>) -> serde_json::V
                 "end_date": now.to_rfc3339()
             })
         }
-        JobType::BulkSync | JobType::PortfolioSync | JobType::BankSync => {
+        JobType::BulkSync | JobType::PortfolioSync | JobType::BankSync | JobType::BankImport => {
             let mut input = schedule
                 .parameters
                 .clone()
@@ -80,6 +80,17 @@ pub fn build_job_input(schedule: &Schedule, now: DateTime<Utc>) -> serde_json::V
             input
         }
     }
+}
+
+/// Refuse job types that make no sense without somebody in front of them.
+pub fn ensure_schedulable(job_type: JobType) -> Result<(), ApiError> {
+    if job_type == JobType::BankImport {
+        return Err(ApiError::BadRequest(
+            "A bank import can't be scheduled, because it needs a review first. Schedule a bank sync instead."
+                .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// The pending job a schedule run creates.

@@ -271,6 +271,8 @@ fn api_routes() -> RouteTable {
         .get("/bank-providers/sync/:job_id", TRANSACTIONS_READ, handlers::bank_providers::get_sync_job)
         .get("/bank-providers/sync/:job_id/matches", TRANSACTIONS_READ, handlers::bank_providers::get_sync_matches)
         .post("/bank-providers/sync/:job_id/import", TRANSACTIONS_WRITE, handlers::bank_providers::import_transactions)
+        .post("/bank-providers/sync/:job_id/imports", TRANSACTIONS_WRITE, handlers::bank_imports::start_import)
+        .post("/bank-providers/imports/:job_id/retry", TRANSACTIONS_WRITE, handlers::bank_imports::retry_import)
         .delete("/bank-providers/:id", ACCOUNTS_WRITE, handlers::bank_providers::disconnect_bank_provider)
         .post("/bank-providers/:id/sync", ACCOUNTS_WRITE, handlers::bank_providers::start_sync)
         .get("/bank-providers/:id/balance", ACCOUNTS_READ, handlers::bank_providers::get_balance)

@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
+use bigdecimal::BigDecimal;
+use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use uuid::Uuid;
 
@@ -85,6 +87,30 @@ fn linked_transaction_ids(
         .collect())
 }
 
+/// Title, amount and date of the user's transactions, by id.
+pub async fn describe_transactions(
+    pool: &DbPool,
+    user_id: Uuid,
+    transaction_ids: Vec<Uuid>,
+) -> Result<HashMap<Uuid, (String, BigDecimal, DateTime<Utc>)>, ApiError> {
+    super::in_transaction(pool, "describe transactions", move |conn| {
+        Ok(transactions::table
+            .filter(transactions::user_id.eq(user_id))
+            .filter(transactions::id.eq_any(&transaction_ids))
+            .select((
+                transactions::id,
+                transactions::title,
+                transactions::amount,
+                transactions::date,
+            ))
+            .load::<(Uuid, String, BigDecimal, DateTime<Utc>)>(conn)?
+            .into_iter()
+            .map(|(id, title, amount, date)| (id, (title, amount, date)))
+            .collect())
+    })
+    .await
+}
+
 /// One bank transaction the user matched to a transaction they already have.
 pub struct LinkExistingRow {
     pub external_id: String,
@@ -143,7 +169,7 @@ pub enum LinkedImportOutcome {
     /// The external ID is already linked to a live transaction; nothing was created.
     AlreadyImported,
     /// Writing the row failed and its savepoint was rolled back (nothing kept).
-    Failed(String),
+    Failed(ApiError),
 }
 
 /// What to do when writing one row fails.
@@ -234,7 +260,7 @@ pub async fn import_linked(
                     Ok(None) => outcomes.push(LinkedImportOutcome::AlreadyImported),
                     Err(e) if on_failure == RowFailure::SkipRow => {
                         tracing::warn!("Bank import row {} rolled back: {}", external_id, e);
-                        outcomes.push(LinkedImportOutcome::Failed(e.to_string()));
+                        outcomes.push(LinkedImportOutcome::Failed(e));
                     }
                     Err(e) => return Err(e),
                 }

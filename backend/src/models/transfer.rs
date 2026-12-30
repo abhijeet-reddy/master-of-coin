@@ -53,7 +53,7 @@ pub struct CreateTransferRequest {
 /// transaction's amount sign (negative = money left the original account, so
 /// the counterpart is the destination; positive = money arrived, so the
 /// counterpart is the source), so it never needs to be stated.
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 pub struct ConvertToTransferRequest {
     /// The counterpart account for the other leg of the transfer.
     pub account_id: Uuid,

@@ -13,7 +13,7 @@ use crate::{
     models::{
         BankLinkError, BankSyncMetadata, BulkCreateRow, CreateTransactionRequest, NewTransaction,
         NewTransactionSplit, TransactionFilter, TransactionResponse, UpdateTransactionRequest,
-        account::Account, transfer::ConvertToTransferRequest,
+        account::Account, bank_import::BankImportRow, transfer::ConvertToTransferRequest,
     },
     repositories::{self, transfer::OtherLeg},
     services::transfer_service,
@@ -1468,60 +1468,10 @@ pub async fn bulk_create_transactions(
         }
     }
 
-    // 1. Validate all requests upfront
-    for (index, request) in requests.iter().enumerate() {
-        request.validate().map_err(|e| {
-            tracing::warn!(
-                "Bulk create: validation failed for transaction at index {}: {}",
-                index,
-                e
-            );
-            ApiError::Validation(format!("Transaction at index {}: {}", index, e))
-        })?;
-    }
-
-    // 2. Batch-verify category ownership: collect unique category IDs, verify each once
-    let unique_category_ids: HashSet<Uuid> =
-        requests.iter().filter_map(|r| r.category_id).collect();
-
-    for category_id in &unique_category_ids {
-        let category = repositories::category::find_by_id(pool, *category_id).await?;
-        if category.user_id != user_id {
-            tracing::warn!(
-                "Bulk create: user {} attempted to use category {} owned by {}",
-                user_id,
-                category_id,
-                category.user_id
-            );
-            return Err(ApiError::Unauthorized(
-                "Category does not belong to user".to_string(),
-            ));
-        }
-    }
-
-    // 3. Build NewTransaction structs
-    let new_transactions: Vec<NewTransaction> = requests
-        .iter()
-        .map(|request| {
-            let amount = request.amount.clone();
-
-            Ok(NewTransaction {
-                user_id,
-                account_id,
-                category_id: request.category_id,
-                title: request.title.clone(),
-                amount,
-                date: request.date,
-                notes: request.notes.clone(),
-                split_group_id: None,
-            })
-        })
-        .collect::<Result<Vec<_>, ApiError>>()?;
-
+    // 1-3. Validate every row and work out the other side of each transfer row.
+    let (new_transactions, other_legs) =
+        check_bulk_rows(pool, user_id, account_id, requests, transfers).await?;
     let count = new_transactions.len();
-
-    // 3b. Work out the other side of each transfer row.
-    let other_legs = resolve_transfer_rows(pool, account_id, &new_transactions, transfers).await?;
     let is_transfer: Vec<bool> = other_legs.iter().map(Option::is_some).collect();
 
     // 4a. Bank imports: each transaction is created with its sync record in one
@@ -1580,7 +1530,7 @@ pub async fn bulk_create_transactions(
                 }
                 // AbortAll returns an error instead of a failed row.
                 repositories::bank_sync::LinkedImportOutcome::Failed(e) => {
-                    return Err(ApiError::InternalWithMessage(e));
+                    return Err(e);
                 }
             }
         }
@@ -1644,6 +1594,98 @@ pub async fn bulk_create_transactions(
         transfers: created_transfers,
         ..Default::default()
     })
+}
+
+/// Everything about a bulk import that can be checked before it is written: field
+/// rules, category ownership and the other account of each transfer row.
+///
+/// Returns the transactions to insert and, parallel to them, their other legs.
+async fn check_bulk_rows(
+    pool: &DbPool,
+    user_id: Uuid,
+    account_id: Uuid,
+    requests: Vec<CreateTransactionRequest>,
+    transfers: Vec<Option<ConvertToTransferRequest>>,
+) -> Result<(Vec<NewTransaction>, Vec<Option<OtherLeg>>), ApiError> {
+    // 1. Validate all requests upfront
+    for (index, request) in requests.iter().enumerate() {
+        request.validate().map_err(|e| {
+            tracing::warn!(
+                "Bulk create: validation failed for transaction at index {}: {}",
+                index,
+                e
+            );
+            ApiError::Validation(format!("Transaction at index {}: {}", index, e))
+        })?;
+    }
+
+    // 2. Batch-verify category ownership: collect unique category IDs, verify each once
+    let unique_category_ids: HashSet<Uuid> =
+        requests.iter().filter_map(|r| r.category_id).collect();
+
+    for category_id in &unique_category_ids {
+        let category = repositories::category::find_by_id(pool, *category_id).await?;
+        if category.user_id != user_id {
+            tracing::warn!(
+                "Bulk create: user {} attempted to use category {} owned by {}",
+                user_id,
+                category_id,
+                category.user_id
+            );
+            return Err(ApiError::Unauthorized(
+                "Category does not belong to user".to_string(),
+            ));
+        }
+    }
+
+    // 3. Build NewTransaction structs
+    let new_transactions: Vec<NewTransaction> = requests
+        .iter()
+        .map(|request| {
+            let amount = request.amount.clone();
+
+            Ok(NewTransaction {
+                user_id,
+                account_id,
+                category_id: request.category_id,
+                title: request.title.clone(),
+                amount,
+                date: request.date,
+                notes: request.notes.clone(),
+                split_group_id: None,
+            })
+        })
+        .collect::<Result<Vec<_>, ApiError>>()?;
+
+    // 3b. Work out the other side of each transfer row.
+    let other_legs = resolve_transfer_rows(pool, account_id, &new_transactions, transfers).await?;
+    Ok((new_transactions, other_legs))
+}
+
+/// [`check_bulk_rows`] for the rows of a bank import, paired up for
+/// `repositories::bank_sync::import_linked`.
+pub async fn check_bank_rows(
+    pool: &DbPool,
+    user_id: Uuid,
+    account_id: Uuid,
+    rows: &[BankImportRow],
+) -> Result<Vec<repositories::bank_sync::LinkedImportRow>, ApiError> {
+    let requests = rows.iter().map(|r| r.to_request(account_id)).collect();
+    let transfers = rows.iter().map(|r| r.transfer.clone()).collect();
+    let (transactions, other_legs) =
+        check_bulk_rows(pool, user_id, account_id, requests, transfers).await?;
+    Ok(transactions
+        .into_iter()
+        .zip(other_legs)
+        .zip(rows)
+        .map(
+            |((transaction, transfer), row)| repositories::bank_sync::LinkedImportRow {
+                external_id: row.external_transaction_id.clone(),
+                transaction,
+                transfer,
+            },
+        )
+        .collect())
 }
 
 /// The other side of each row that is a transfer, parallel to `rows`.

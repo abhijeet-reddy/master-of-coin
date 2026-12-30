@@ -57,6 +57,7 @@ pub async fn create_schedule(
 
     // Parse job_type string to enum
     let job_type = parse_job_type(&body.job_type)?;
+    schedule_service::ensure_schedulable(job_type)?;
     job_type_start_policy(job_type).check(&auth_context)?;
 
     // Compute initial next_run_at

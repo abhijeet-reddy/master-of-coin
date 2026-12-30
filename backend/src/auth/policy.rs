@@ -91,7 +91,9 @@ fn require_scopes(auth: &AuthContext, scopes: &[Scope]) -> Result<(), ApiError> 
 pub fn job_type_read_policy(job_type: JobType) -> Policy {
     match job_type {
         JobType::PortfolioSync => ACCOUNTS_READ,
-        JobType::DriftDetection | JobType::BulkSync | JobType::BankSync => TRANSACTIONS_READ,
+        JobType::DriftDetection | JobType::BulkSync | JobType::BankSync | JobType::BankImport => {
+            TRANSACTIONS_READ
+        }
     }
 }
 
@@ -101,7 +103,7 @@ pub fn job_type_read_policy(job_type: JobType) -> Policy {
 pub fn job_type_start_policy(job_type: JobType) -> Policy {
     match job_type {
         JobType::PortfolioSync | JobType::BankSync => ACCOUNTS_WRITE,
-        JobType::DriftDetection | JobType::BulkSync => TRANSACTIONS_WRITE,
+        JobType::DriftDetection | JobType::BulkSync | JobType::BankImport => TRANSACTIONS_WRITE,
     }
 }
 
@@ -112,6 +114,7 @@ pub fn visible_job_types(auth: &AuthContext) -> Vec<JobType> {
         JobType::BulkSync,
         JobType::PortfolioSync,
         JobType::BankSync,
+        JobType::BankImport,
     ]
     .into_iter()
     .filter(|job_type| job_type_read_policy(*job_type).check(auth).is_ok())

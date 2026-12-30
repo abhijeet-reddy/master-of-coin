@@ -1,9 +1,11 @@
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use diesel::{AsChangeset, Insertable, Queryable, Selectable};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::schema::user_preferences;
+use crate::schema::{user_default_accounts, user_preferences};
 use crate::types::CurrencyCode;
 
 pub const DATE_FORMATS: [&str; 3] = ["DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD"];
@@ -38,6 +40,15 @@ pub struct NewUserPreferences {
     pub week_start: i16,
 }
 
+/// The account the user prefers for one currency.
+#[derive(Debug, Clone, Insertable)]
+#[diesel(table_name = user_default_accounts)]
+pub struct NewUserDefaultAccount {
+    pub user_id: Uuid,
+    pub currency: CurrencyCode,
+    pub account_id: Uuid,
+}
+
 /// PUT /preferences body. Omitted fields keep their current (or default) value.
 #[derive(Debug, Default, Deserialize)]
 pub struct UpdateUserPreferencesRequest {
@@ -45,6 +56,8 @@ pub struct UpdateUserPreferencesRequest {
     pub date_format: Option<String>,
     pub number_locale: Option<String>,
     pub week_start: Option<i16>,
+    /// Currency to account id. Replaces every stored default account when sent.
+    pub default_accounts: Option<HashMap<CurrencyCode, Uuid>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -56,6 +69,10 @@ pub struct UserPreferencesResponse {
     pub week_start: i16,
     /// None when the user has never saved preferences (defaults are returned).
     pub updated_at: Option<DateTime<Utc>>,
+    /// Currency to account id, usable accounts only. Left out for an API key that
+    /// can't read accounts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_accounts: Option<HashMap<CurrencyCode, Uuid>>,
 }
 
 impl UserPreferencesResponse {
@@ -66,6 +83,7 @@ impl UserPreferencesResponse {
             number_locale: DEFAULT_NUMBER_LOCALE.to_string(),
             week_start: DEFAULT_WEEK_START,
             updated_at: None,
+            default_accounts: None,
         }
     }
 }
@@ -78,6 +96,7 @@ impl From<UserPreferences> for UserPreferencesResponse {
             number_locale: p.number_locale,
             week_start: p.week_start,
             updated_at: Some(p.updated_at),
+            default_accounts: None,
         }
     }
 }

@@ -26,6 +26,8 @@ export interface UserPreferences {
   date_format: DateFormat;
   number_locale: NumberLocale | string;
   week_start: WeekStart;
+  /** Currency to account id. Only accounts that can still be used. */
+  default_accounts: Record<string, string>;
 }
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
@@ -33,4 +35,5 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   date_format: DateFormat.DMY,
   number_locale: NumberLocale.EN_US,
   week_start: WeekStart.MONDAY,
+  default_accounts: {},
 };

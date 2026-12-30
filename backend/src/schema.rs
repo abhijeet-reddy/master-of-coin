@@ -384,6 +384,18 @@ diesel::table! {
     use diesel::sql_types::*;
     use super::sql_types::CurrencyCode;
 
+    user_default_accounts (user_id, currency) {
+        user_id -> Uuid,
+        currency -> CurrencyCode,
+        account_id -> Uuid,
+        created_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+    use super::sql_types::CurrencyCode;
+
     user_preferences (user_id) {
         user_id -> Uuid,
         default_currency -> CurrencyCode,
@@ -449,6 +461,8 @@ diesel::joinable!(transactions -> accounts (account_id));
 diesel::joinable!(transactions -> categories (category_id));
 diesel::joinable!(transactions -> split_groups (split_group_id));
 diesel::joinable!(transactions -> users (user_id));
+diesel::joinable!(user_default_accounts -> accounts (account_id));
+diesel::joinable!(user_default_accounts -> users (user_id));
 diesel::joinable!(user_preferences -> users (user_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
@@ -475,6 +489,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     transaction_splits,
     transactions,
     transfers,
+    user_default_accounts,
     user_preferences,
     users,
 );

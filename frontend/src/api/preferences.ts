@@ -17,6 +17,7 @@ export function normalizePreferences(raw: Wire | null | undefined): UserPreferen
     date_format: r.date_format ?? r.dateFormat ?? DEFAULT_PREFERENCES.date_format,
     number_locale: r.number_locale ?? r.numberLocale ?? DEFAULT_PREFERENCES.number_locale,
     week_start: r.week_start ?? r.weekStart ?? DEFAULT_PREFERENCES.week_start,
+    default_accounts: r.default_accounts ?? DEFAULT_PREFERENCES.default_accounts,
   };
 }
 
@@ -25,7 +26,8 @@ export async function getPreferences(): Promise<UserPreferences> {
   return normalizePreferences(response.data);
 }
 
-export async function updatePreferences(prefs: UserPreferences): Promise<UserPreferences> {
+/** Fields left out keep their stored value; `default_accounts` is replaced as a whole. */
+export async function updatePreferences(prefs: Partial<UserPreferences>): Promise<UserPreferences> {
   const response = await apiClient.put<Wire>('/preferences', prefs);
   return normalizePreferences(response.data);
 }

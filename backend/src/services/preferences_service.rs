@@ -1,22 +1,89 @@
+use std::collections::HashMap;
+
+use diesel::prelude::*;
 use uuid::Uuid;
 
 use crate::{
     DbPool,
     errors::ApiError,
-    models::user_preferences::{
-        DATE_FORMATS, DEFAULT_CURRENCY, NUMBER_LOCALES, NewUserPreferences,
-        UpdateUserPreferencesRequest, UserPreferencesResponse, WEEK_STARTS,
+    models::{
+        account::Account,
+        user_preferences::{
+            DATE_FORMATS, DEFAULT_CURRENCY, NUMBER_LOCALES, NewUserPreferences,
+            UpdateUserPreferencesRequest, UserPreferencesResponse, WEEK_STARTS,
+        },
     },
     repositories,
-    types::CurrencyCode,
+    schema::accounts,
+    types::{AccountType, CurrencyCode},
 };
 
-/// GET /preferences: the stored row or the defaults.
+/// GET /preferences: the stored row or the defaults, plus the default accounts.
 pub async fn get_preferences(
     pool: &DbPool,
     user_id: Uuid,
 ) -> Result<UserPreferencesResponse, ApiError> {
-    repositories::user_preferences::get_or_default(pool, user_id).await
+    let prefs = repositories::user_preferences::get_or_default(pool, user_id).await?;
+    with_default_accounts(pool, user_id, prefs).await
+}
+
+async fn with_default_accounts(
+    pool: &DbPool,
+    user_id: Uuid,
+    prefs: UserPreferencesResponse,
+) -> Result<UserPreferencesResponse, ApiError> {
+    let defaults = repositories::user_preferences::default_accounts(pool, user_id).await?;
+    Ok(UserPreferencesResponse {
+        default_accounts: Some(defaults.into_iter().map(|(c, a)| (c, a.id)).collect()),
+        ..prefs
+    })
+}
+
+/// The account the user chose for this currency, if it can still be used.
+pub async fn default_account_for(
+    pool: &DbPool,
+    user_id: Uuid,
+    currency: CurrencyCode,
+) -> Result<Option<Account>, ApiError> {
+    Ok(
+        repositories::user_preferences::default_accounts(pool, user_id)
+            .await?
+            .remove(&currency),
+    )
+}
+
+/// Refuse a default account the app could never use for that currency. An account of
+/// another user is answered exactly like one that doesn't exist.
+fn check_default_accounts(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    wanted: &HashMap<CurrencyCode, Uuid>,
+) -> Result<(), ApiError> {
+    let owned: HashMap<Uuid, Account> = accounts::table
+        .filter(accounts::user_id.eq(user_id))
+        .filter(accounts::id.eq_any(wanted.values().copied().collect::<Vec<_>>()))
+        .load::<Account>(conn)?
+        .into_iter()
+        .map(|a| (a.id, a))
+        .collect();
+
+    for currency in CurrencyCode::ALL {
+        let Some(id) = wanted.get(&currency) else {
+            continue;
+        };
+        let code = currency.as_str();
+        let problem = match owned.get(id) {
+            None => "was not found",
+            Some(a) if a.account_type == AccountType::Debt => "is a debt account",
+            Some(a) if a.archived_at.is_some() => "is archived",
+            Some(a) if a.currency != currency => "uses another currency",
+            Some(_) => continue,
+        };
+        return Err(ApiError::Validation(format!(
+            "The default account for {code} {problem}"
+        )));
+    }
+    Ok(())
 }
 
 /// PUT /preferences: validate, merge onto current values, upsert.
@@ -50,20 +117,27 @@ pub async fn update_preferences(
     }
 
     let current = repositories::user_preferences::get_or_default(pool, user_id).await?;
-    let saved = repositories::user_preferences::upsert(
-        pool,
-        NewUserPreferences {
-            user_id,
-            default_currency: request.default_currency.unwrap_or(current.default_currency),
-            date_format: request.date_format.unwrap_or(current.date_format),
-            number_locale: request.number_locale.unwrap_or(current.number_locale),
-            week_start: request.week_start.unwrap_or(current.week_start),
-        },
-    )
+    let merged = NewUserPreferences {
+        user_id,
+        default_currency: request.default_currency.unwrap_or(current.default_currency),
+        date_format: request.date_format.unwrap_or(current.date_format),
+        number_locale: request.number_locale.unwrap_or(current.number_locale),
+        week_start: request.week_start.unwrap_or(current.week_start),
+    };
+    let default_accounts = request.default_accounts;
+    let saved = repositories::in_transaction(pool, "save_preferences", move |conn| {
+        // The upsert locks the user's row, so two saves replace the default accounts in turn.
+        let saved = repositories::user_preferences::upsert_conn(conn, &merged)?;
+        if let Some(wanted) = &default_accounts {
+            check_default_accounts(conn, user_id, wanted)?;
+            repositories::user_preferences::replace_default_accounts_conn(conn, user_id, wanted)?;
+        }
+        Ok(saved)
+    })
     .await?;
 
     tracing::info!("Saved preferences for user {}", user_id);
-    Ok(saved.into())
+    with_default_accounts(pool, user_id, saved.into()).await
 }
 
 /// The currency server-side totals convert into: the user's default currency,

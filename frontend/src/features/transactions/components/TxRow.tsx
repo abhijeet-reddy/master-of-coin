@@ -43,10 +43,10 @@ export const TxRow = memo(function TxRow({ row, base, selected, onToggle, onOpen
             <span className="sr-only">, </span>
             {row.accountName}
           </div>
-          {/* Only a foreign split share sits above the title button, so it can be hovered. */}
-          <div className={styles.badges} onClick={() => onOpen(tx.id)}>
-            <TxBadges row={row} base={base} />
-          </div>
+        </div>
+        {/* Only a foreign split share sits above the title button, so it can be hovered. */}
+        <div className={styles.badges} onClick={() => onOpen(tx.id)}>
+          <TxBadges row={row} base={base} />
         </div>
         <div className={styles.lrAmt}>
           <Money

@@ -15,6 +15,7 @@ use crate::{
         BackgroundJobDetail, BackgroundJobSummary, ListJobsQuery, parse_job_type,
     },
     repositories::background_job::BackgroundJobRepository,
+    services::drift_ignore_service,
 };
 
 /// List all background jobs for the current user.
@@ -51,8 +52,9 @@ pub async fn list_jobs(
         .into_iter()
         .filter(|visible| job_type.is_none_or(|wanted| wanted == *visible))
         .collect();
-    let jobs =
+    let mut jobs =
         BackgroundJobRepository::list_by_user(&state.db, user_id, &job_types, limit, offset)?;
+    drift_ignore_service::mark_ignored(&state.db, user_id, &mut jobs).await?;
 
     let summaries: Vec<BackgroundJobSummary> =
         jobs.iter().map(BackgroundJobSummary::from_job).collect();
@@ -72,9 +74,10 @@ pub async fn get_job(
     Path(job_id): Path<Uuid>,
 ) -> Result<Json<BackgroundJobDetail>, ApiError> {
     let user_id = auth_context.user_id();
-    let job = BackgroundJobRepository::find_by_id(&state.db, job_id)?
+    let mut job = BackgroundJobRepository::find_by_id(&state.db, job_id)?
         .filter(|j| j.user_id == user_id)
         .ok_or_else(|| ApiError::NotFound("Job not found".to_string()))?;
     job_type_read_policy(job.job_type).check(&auth_context)?;
+    drift_ignore_service::mark_ignored(&state.db, user_id, std::slice::from_mut(&mut job)).await?;
     Ok(Json(BackgroundJobDetail::from_job(job)))
 }

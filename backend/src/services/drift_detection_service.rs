@@ -538,6 +538,7 @@ pub fn classify(
                         local_splits,
                         external_splits,
                         provider_type: external_expense.provider_type.clone(),
+                        ignored: false,
                     });
                 }
             }
@@ -561,6 +562,7 @@ pub fn classify(
                     transaction_date: txn.transaction_date,
                     amount: format!("{:.2}", txn.transaction_amount),
                     splits,
+                    ignored: false,
                 });
             }
             None => {
@@ -581,6 +583,7 @@ pub fn classify(
                     transaction_date: txn.transaction_date,
                     amount: format!("{:.2}", txn.transaction_amount),
                     splits,
+                    ignored: false,
                 });
             }
         }
@@ -637,6 +640,7 @@ pub fn classify(
             users,
             unmapped_users,
             provider_type: expense.provider_type.clone(),
+            ignored: false,
         });
     }
 
@@ -658,6 +662,7 @@ pub fn classify(
             drifted: drifted_count,
             missing_on_external: missing_ext_count,
             missing_on_local: missing_local_count,
+            ignored: 0,
         },
         drifted: drifted_items,
         missing_on_external,

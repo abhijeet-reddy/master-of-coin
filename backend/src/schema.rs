@@ -199,6 +199,22 @@ diesel::table! {
 
 diesel::table! {
     use diesel::sql_types::*;
+    use super::sql_types::SplitProviderType;
+
+    ignored_drift_items (id) {
+        id -> Uuid,
+        user_id -> Uuid,
+        transaction_id -> Nullable<Uuid>,
+        provider_type -> Nullable<SplitProviderType>,
+        #[max_length = 255]
+        external_expense_id -> Nullable<Varchar>,
+        difference -> Text,
+        created_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
     use super::sql_types::InvestmentProviderType;
 
     investment_providers (id) {
@@ -439,6 +455,8 @@ diesel::joinable!(budgets -> users (user_id));
 diesel::joinable!(categories -> users (user_id));
 diesel::joinable!(debt_transaction_metadata -> people (payer_person_id));
 diesel::joinable!(debt_transaction_metadata -> transactions (transaction_id));
+diesel::joinable!(ignored_drift_items -> transactions (transaction_id));
+diesel::joinable!(ignored_drift_items -> users (user_id));
 diesel::joinable!(investment_providers -> accounts (account_id));
 diesel::joinable!(investment_providers -> users (user_id));
 diesel::joinable!(people -> users (user_id));
@@ -476,6 +494,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     budgets,
     categories,
     debt_transaction_metadata,
+    ignored_drift_items,
     investment_providers,
     people,
     person_split_configs,

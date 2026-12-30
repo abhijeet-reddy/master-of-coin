@@ -34,7 +34,7 @@ import {
   useRetryJob,
   type JobReports,
 } from '../hooks/useJobQueries';
-import { hasSyncable } from '../lib/driftModel';
+import { hasSyncable, openReport } from '../lib/driftModel';
 import {
   durationMs,
   formatDuration,
@@ -140,7 +140,7 @@ function JobBody({ type, job }: { type: JobType; job: BackgroundJobDetail }) {
     : durationMs(job.started_at ?? job.created_at, job.completed_at);
   const drift =
     type === JobType.DRIFT_DETECTION && report.data
-      ? (report.data as JobReports[JobType.DRIFT_DETECTION])
+      ? openReport(report.data as JobReports[JobType.DRIFT_DETECTION])
       : null;
   const clock = (v?: string | null) => (v ? fmt.date(v, DateStyle.Time) : '--');
   const day = (v?: string | null) =>
@@ -302,7 +302,9 @@ function ReportSection({
     );
   switch (type) {
     case JobType.DRIFT_DETECTION:
-      return <DriftReportPanel report={data as JobReports[JobType.DRIFT_DETECTION]} />;
+      return (
+        <DriftReportPanel jobId={job.id} report={data as JobReports[JobType.DRIFT_DETECTION]} />
+      );
     case JobType.BULK_SYNC:
       return <BulkSyncReportPanel report={data as JobReports[JobType.BULK_SYNC]} />;
     case JobType.PORTFOLIO_SYNC:

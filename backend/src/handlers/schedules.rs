@@ -27,7 +27,7 @@ use crate::{
         },
     },
     repositories::schedule::ScheduleRepository,
-    services::schedule_service,
+    services::{drift_ignore_service, schedule_service},
     utils::cron::{compute_next_run, compute_upcoming_runs, validate_cron, validate_min_frequency},
 };
 
@@ -133,7 +133,9 @@ pub async fn get_schedule(
     job_type_read_policy(schedule.job_type).check(&auth_context)?;
 
     // Query recent jobs triggered by this schedule
-    let recent_jobs_raw = ScheduleRepository::find_jobs_by_schedule(&state.db, schedule_id, 20)?;
+    let mut recent_jobs_raw =
+        ScheduleRepository::find_jobs_by_schedule(&state.db, schedule_id, 20)?;
+    drift_ignore_service::mark_ignored(&state.db, user_id, &mut recent_jobs_raw).await?;
 
     let recent_jobs: Vec<BackgroundJobSummary> = recent_jobs_raw
         .iter()

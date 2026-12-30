@@ -5,7 +5,7 @@ import { getSyncJob, getSyncMatches, retryBankImport, startSync } from '@/api/ba
 import { syncRange, syncRangeDaysOf } from '@/lib/syncRange';
 import { getBulkSyncJob, retryBulkSync, startBulkSync } from '@/api/bulkSync';
 import { toApiError } from '@/api/client';
-import { getDriftJob, retryDriftJob } from '@/api/drift';
+import { getDriftJob, retryDriftJob, setDriftIgnored } from '@/api/drift';
 import { getPortfolioSyncJob, retryPortfolioSync } from '@/api/investmentProviders';
 import { getJob, listJobs } from '@/api/jobs';
 import { keys } from '@/api/keys';
@@ -22,6 +22,7 @@ import type { BankImportReport, BankSyncReport } from '@/api/types/bankProvider'
 import { trackBankImport } from '@/lib/bankImportJobs';
 import { toastFailure } from '@/lib/toastFailure';
 import { toast } from '@/ui';
+import type { DriftEntry } from '../lib/driftModel';
 import { isJobActive, jobListParams, JOB_ROUTE } from '../lib/jobModel';
 
 const POLL_MS = 2000;
@@ -163,4 +164,45 @@ export function useStartBulkSync() {
       void navigate(`/jobs/${JOB_ROUTE[JobType.BULK_SYNC]}/${r.job_id}`);
     },
   });
+}
+
+export interface IgnoreChange {
+  entries: readonly DriftEntry[];
+  ignored: boolean;
+  /** This change takes back the last one, so it offers no Undo of its own. */
+  undo?: boolean;
+}
+
+/** Ignore items of one drift report, or stop ignoring them. The toast offers Undo. */
+export function useSetDriftIgnored(jobId: string) {
+  const qc = useQueryClient();
+  const change = useMutation({
+    mutationFn: ({ entries, ignored }: IgnoreChange) =>
+      setDriftIgnored(
+        jobId,
+        entries.map((e) => e.ref),
+        ignored
+      ),
+    onSuccess: (job, { entries, ignored, undo }) => {
+      qc.setQueryData(jobReportKey(JobType.DRIFT_DETECTION, jobId), job.result ?? null);
+      // Other reports list the same items, and the history counts them.
+      void qc.invalidateQueries({ queryKey: keys.jobs.all });
+      void qc.invalidateQueries({ queryKey: keys.schedules.all });
+      const what = entries.length === 1 ? entries[0].title : `${entries.length} items`;
+      toast.success(ignored ? `Ignored: ${what}` : `No longer ignored: ${what}`, {
+        description: ignored
+          ? 'Left out of drift checks until an amount or a share changes.'
+          : 'Back in this report and in the next drift checks.',
+        action: undo
+          ? undefined
+          : {
+              label: 'Undo',
+              onClick: () => change.mutate({ entries, ignored: !ignored, undo: true }),
+            },
+      });
+    },
+    onError: (e, { ignored }) =>
+      toastFailure(ignored ? 'Could not ignore' : 'Could not stop ignoring', e),
+  });
+  return change;
 }

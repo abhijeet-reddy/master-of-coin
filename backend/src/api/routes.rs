@@ -160,10 +160,12 @@ fn api_routes() -> RouteTable {
         .get("/jobs", TRANSACTIONS_READ, handlers::jobs::list_jobs)
         .get("/jobs/:id", TRANSACTIONS_READ, handlers::jobs::get_job)
 
-        // Drift detection. Read is enough to start one: it only compares.
+        // Drift detection. Read is enough to start one: it only compares. Ignoring an item
+        // changes what every later report counts, so that needs write.
         .post("/drift-detection", TRANSACTIONS_READ, handlers::drift_detection::start_drift_detection)
         .get("/drift-detection/:job_id", TRANSACTIONS_READ, handlers::drift_detection::get_drift_detection)
         .post("/drift-detection/:job_id/retry", TRANSACTIONS_READ, handlers::drift_detection::retry_drift_detection)
+        .put("/drift-detection/:job_id/ignored", TRANSACTIONS_WRITE, handlers::drift_detection::set_ignored)
 
         // Bulk split sync
         .post("/sync", TRANSACTIONS_WRITE, handlers::bulk_sync::start_bulk_sync)

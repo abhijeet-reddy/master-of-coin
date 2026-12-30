@@ -8,9 +8,9 @@ use crate::services::http_clients::build_client;
 use crate::types::SplitProviderType;
 
 use super::{
-    CreateExternalExpense, ExpenseUser, ExternalExpenseDetail, ExternalExpenseResult,
-    ExternalExpenseUser, ExternalGroup, ExternalGroupMember, SplitProvider, SplitProviderError,
-    UpdateExternalExpense,
+    CreateExternalExpense, CreateExternalGroup, ExpenseUser, ExternalExpenseDetail,
+    ExternalExpenseResult, ExternalExpenseUser, ExternalGroup, ExternalGroupMember, SplitProvider,
+    SplitProviderError, UpdateExternalExpense,
 };
 
 /// Added to the notes (`details`) of every expense MOC creates on Splitwise (#321).
@@ -334,20 +334,7 @@ impl SplitProvider for SplitwiseProvider {
 
         // Check for errors in response
         // Splitwise returns "errors": {} on success, so we need to check for non-empty errors
-        if let Some(errors) = json_response.errors {
-            let has_errors = match &errors {
-                Value::Object(map) => !map.is_empty(),
-                Value::Array(arr) => !arr.is_empty(),
-                Value::Null => false,
-                _ => true,
-            };
-            if has_errors {
-                return Err(SplitProviderError::ApiError(format!(
-                    "Splitwise errors: {}",
-                    errors
-                )));
-            }
-        }
+        check_reported_errors(json_response.errors)?;
 
         // Extract expense ID from first expense in response
         let expense = json_response
@@ -448,20 +435,7 @@ impl SplitProvider for SplitwiseProvider {
             .map_err(|e| SplitProviderError::InvalidResponse(e.to_string()))?;
 
         // Check for errors (Splitwise returns "errors": {} on success)
-        if let Some(errors) = json_response.errors {
-            let has_errors = match &errors {
-                Value::Object(map) => !map.is_empty(),
-                Value::Array(arr) => !arr.is_empty(),
-                Value::Null => false,
-                _ => true,
-            };
-            if has_errors {
-                return Err(SplitProviderError::ApiError(format!(
-                    "Splitwise errors: {}",
-                    errors
-                )));
-            }
-        }
+        check_reported_errors(json_response.errors)?;
 
         Ok(ExternalExpenseResult {
             external_expense_id: external_expense_id.to_string(),
@@ -689,23 +663,53 @@ impl SplitProvider for SplitwiseProvider {
             // "no group" while looking like a mapping. Omitting group_id already
             // expresses that, so never offer it as a choice.
             .filter(|group| group.id != 0)
-            .map(|group| ExternalGroup {
-                external_group_id: group.id.to_string(),
-                name: group.name.unwrap_or_else(|| format!("Group {}", group.id)),
-                members: group
-                    .members
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|member| ExternalGroupMember {
-                        external_user_id: member.id.to_string(),
-                        first_name: member.first_name.unwrap_or_default(),
-                        last_name: member.last_name.unwrap_or_default(),
-                    })
-                    .collect(),
-            })
+            .map(ExternalGroup::from)
             .collect();
 
         Ok(groups)
+    }
+
+    async fn create_group(
+        &self,
+        credentials: &Value,
+        request: CreateExternalGroup,
+    ) -> Result<ExternalGroup, SplitProviderError> {
+        let access_token = Self::get_access_token(credentials)?;
+
+        // Splitwise adds the user itself.
+        let mut params = vec![("name".to_string(), request.name)];
+        for (i, member) in request.members.into_iter().enumerate() {
+            params.push((format!("users__{}__user_id", i), member.external_user_id));
+        }
+
+        let response = self
+            .http_client
+            .post(format!("{}/create_group", self.base_url))
+            .bearer_auth(&access_token)
+            .form(&params)
+            .send()
+            .await
+            .map_err(|e| SplitProviderError::NetworkError(e.to_string()))?;
+
+        let status = response.status();
+        let body = response
+            .text()
+            .await
+            .unwrap_or_else(|_| "Failed to read response body".to_string());
+
+        if !status.is_success() {
+            return Err(Self::map_status_error(status, &body));
+        }
+
+        let json_response: SplitwiseCreateGroupResponse = serde_json::from_str(&body)
+            .map_err(|e| SplitProviderError::InvalidResponse(e.to_string()))?;
+        check_reported_errors(json_response.errors)?;
+        let mut group = json_response
+            .group
+            .ok_or_else(|| SplitProviderError::InvalidResponse("No group in response".into()))?;
+        // It can also report them inside the group.
+        check_reported_errors(group.errors.take())?;
+        Ok(group.into())
     }
 
     async fn validate_credentials(&self, credentials: &Value) -> Result<bool, SplitProviderError> {
@@ -783,6 +787,23 @@ impl SplitProvider for SplitwiseProvider {
         });
 
         Ok(Some(new_credentials))
+    }
+}
+
+/// Fail on errors Splitwise reports in a successful answer. It sends `{}` when there are none.
+fn check_reported_errors(errors: Option<Value>) -> Result<(), SplitProviderError> {
+    let none = match &errors {
+        None | Some(Value::Null) => true,
+        Some(Value::Object(map)) => map.is_empty(),
+        Some(Value::Array(list)) => list.is_empty(),
+        Some(_) => false,
+    };
+    match errors {
+        Some(errors) if !none => Err(SplitProviderError::ApiError(format!(
+            "Splitwise errors: {}",
+            errors
+        ))),
+        _ => Ok(()),
     }
 }
 
@@ -894,6 +915,35 @@ struct SplitwiseGroup {
     name: Option<String>,
     #[serde(default)]
     members: Option<Vec<SplitwiseUserInfo>>,
+    #[serde(default)]
+    errors: Option<Value>,
+}
+
+impl From<SplitwiseGroup> for ExternalGroup {
+    fn from(group: SplitwiseGroup) -> Self {
+        Self {
+            external_group_id: group.id.to_string(),
+            name: group.name.unwrap_or_else(|| format!("Group {}", group.id)),
+            members: group
+                .members
+                .unwrap_or_default()
+                .into_iter()
+                .map(|member| ExternalGroupMember {
+                    external_user_id: member.id.to_string(),
+                    first_name: member.first_name.unwrap_or_default(),
+                    last_name: member.last_name.unwrap_or_default(),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Response for POST /create_group
+#[derive(Debug, Deserialize)]
+struct SplitwiseCreateGroupResponse {
+    group: Option<SplitwiseGroup>,
+    #[serde(default)]
+    errors: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]

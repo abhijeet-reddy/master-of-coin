@@ -1,12 +1,19 @@
-import { Link2, MoreHorizontal, Pencil, Trash2, Unlink } from 'lucide-react';
+import { CirclePlus, Link2, MoreHorizontal, Pencil, Trash2, Unlink } from 'lucide-react';
 import type { ProviderGroup, SplitGroup } from '@/api/types';
 import { Badge, ControlSize, IconButton, Menu, MenuItem, MenuSeparator, Tone } from '@/ui';
-import { providerLabel } from '@/features/people/lib/splitLink';
+import { activeProviders, providerLabel } from '@/features/people/lib/splitLink';
 import { useSplitGroupDialogs } from '../hooks/splitGroupDialogs';
-import { useUnmapSplitGroup } from '../hooks/useSplitGroupMutations';
+import { useCreateProviderGroup, useUnmapSplitGroup } from '../hooks/useSplitGroupMutations';
 import { useSplitProviders } from '../hooks/useSplitGroupQueries';
 import { driftBlocksSync, groupDrift, type GroupDrift } from '../lib/groupDrift';
-import { memberSummary, unmappedMembers, waysLabel, wouldBlockSync } from '../lib/splitGroupModel';
+import {
+  createBlocked,
+  memberSummary,
+  providerForGroups,
+  unmappedMembers,
+  waysLabel,
+  wouldBlockSync,
+} from '../lib/splitGroupModel';
 import styles from './SplitGroups.module.css';
 
 interface Props {
@@ -19,9 +26,14 @@ interface Props {
 export function SplitGroupRow({ group, remote }: Props) {
   const dialogs = useSplitGroupDialogs();
   const unmap = useUnmapSplitGroup(group);
+  const create = useCreateProviderGroup(group);
   const providers = useSplitProviders();
   // With no provider connected nothing syncs, so an unlinked member is not a problem.
   const syncs = !!group.config || (providers.data?.length ?? 0) > 0;
+  // Where it can still be created: nowhere once it is linked.
+  const target = group.config
+    ? undefined
+    : providerForGroups(activeProviders(providers.data ?? []));
   const drift = groupDrift(group, remote);
   const provider = group.config ? providerLabel(group.config.provider_type) : '';
 
@@ -61,6 +73,16 @@ export function SplitGroupRow({ group, remote }: Props) {
           <MenuItem icon={<Pencil aria-hidden />} onSelect={() => dialogs.openEdit(group)}>
             Edit
           </MenuItem>
+          {target ? (
+            <MenuItem
+              icon={<CirclePlus aria-hidden />}
+              onSelect={() => create.mutate(target)}
+              disabled={create.isPending}
+              blocked={createBlocked(group, target)}
+            >
+              Create on {providerLabel(target.provider_type)}
+            </MenuItem>
+          ) : null}
           <MenuItem icon={<Link2 aria-hidden />} onSelect={() => dialogs.openLink(group)}>
             {group.config ? 'Change provider group' : 'Link to a provider group'}
           </MenuItem>

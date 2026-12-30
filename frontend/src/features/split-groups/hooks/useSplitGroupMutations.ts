@@ -2,6 +2,7 @@ import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-q
 import { toast } from '@/ui';
 import { keys } from '@/api/keys';
 import {
+  createProviderGroup,
   createSplitGroup,
   deleteSplitGroup,
   deleteSplitGroupConfig,
@@ -10,7 +11,9 @@ import {
   setSplitGroupMembers,
   updateSplitGroup,
 } from '@/api/splitGroups';
-import type { SetSplitGroupConfigRequest, SplitGroup } from '@/api/types';
+import type { SetSplitGroupConfigRequest, SplitGroup, SplitProvider } from '@/api/types';
+import { providerLabel } from '@/features/people/lib/splitLink';
+import { toastFailure } from '@/lib/toastFailure';
 import {
   buildSplitGroupCreate,
   buildSplitGroupUpdate,
@@ -64,6 +67,21 @@ export function useImportSplitGroup() {
       void qc.invalidateQueries({ queryKey: keys.people.all });
       toast.success('Group imported', { description: group.name });
     },
+  });
+}
+
+/** Create the group on a provider. The confirmation of outside changes lists it first. */
+export function useCreateProviderGroup(group: SplitGroup) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (provider: SplitProvider) => createProviderGroup(group.id, provider.id),
+    onSuccess: (_v, provider) => {
+      const label = providerLabel(provider.provider_type);
+      toast.success(`Group created on ${label}`, { description: group.name });
+    },
+    onError: (err) => toastFailure('Could not create the group', err),
+    // Also after an error: the answer may be lost with the group created and linked.
+    onSettled: () => refresh(qc),
   });
 }
 

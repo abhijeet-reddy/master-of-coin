@@ -46,7 +46,9 @@ Picking a group still produces ordinary `transaction_splits` rows, equal shares 
 | Listing provider groups to pick the mapping from | ✅     |        |
 | Unequal default weights per member             |          | ✅     |
 | Group-level default category or notes          |          | ✅     |
-| Auto-creating a group ON the provider          |          | ✅     |
+| Creating the group on the provider (#125)      | ✅       |        |
+| Importing a provider group (#326)              | ✅       |        |
+| Re-syncing membership after an import          |          | ✅     |
 
 ## Out of Scope
 

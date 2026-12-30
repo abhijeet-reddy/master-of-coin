@@ -99,6 +99,13 @@ pub struct SetSplitGroupMembersRequest {
     pub person_ids: Vec<Uuid>,
 }
 
+/// POST /split-groups/:id/provider-group: create the group on a provider (#125).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateProviderGroupRequest {
+    pub split_provider_id: Uuid,
+}
+
 /// POST /split-groups/import: create a split group from a provider group (#326).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -142,6 +149,9 @@ pub struct SplitGroupMemberResponse {
     /// `false` means a push of a split with this person will be REFUSED (#106), whether
     /// or not the group is mapped, so the UI can warn before the save rather than after.
     pub has_provider_mapping: bool,
+    /// The provider this person is linked to, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split_provider_id: Option<Uuid>,
 }
 
 /// The group's provider mapping, inlined into the group response.

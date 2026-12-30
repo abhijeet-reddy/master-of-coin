@@ -37,6 +37,14 @@ export async function importSplitGroup(data: ImportSplitGroupRequest): Promise<S
   return response.data;
 }
 
+/** Create the group on a provider with the same members, and link it. */
+export async function createProviderGroup(id: string, providerId: string): Promise<SplitGroup> {
+  const response = await apiClient.post<SplitGroup>(`/split-groups/${id}/provider-group`, {
+    split_provider_id: providerId,
+  });
+  return response.data;
+}
+
 export async function updateSplitGroup(
   id: string,
   data: UpdateSplitGroupData

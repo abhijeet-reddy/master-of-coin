@@ -3,11 +3,27 @@ import {
   type ProviderGroup,
   type SplitGroup,
   type SplitGroupMember,
+  type SplitProvider,
 } from '@/api/types';
 import type { SelectOption } from '@/ui';
+import { providerLabel } from '@/features/people/lib/splitLink';
 
 /** Whether a provider has groups to link, import or compare. The server refuses the others. */
 export const listsGroups = (type: SplitProviderType) => type === SplitProviderType.SPLITWISE;
+
+/** The connected provider a group is created on: the first that has groups, else any. */
+export const providerForGroups = (providers: readonly SplitProvider[]) =>
+  providers.find((p) => listsGroups(p.provider_type)) ?? providers[0];
+
+/** Why a group can't be created on a provider yet, or `null` when it can. */
+export function createBlocked(group: SplitGroup, provider: SplitProvider): string | null {
+  const label = providerLabel(provider.provider_type);
+  if (!listsGroups(provider.provider_type)) return `Not supported for ${label}.`;
+  if (group.members.length === 0) return 'Add someone to the group first.';
+  const unlinked = group.members.filter((m) => m.split_provider_id !== provider.id);
+  if (unlinked.length === 0) return null;
+  return `Link to ${label} first: ${unlinked.map((m) => m.person_name).join(', ')}`;
+}
 
 /** How many ways this group splits: members plus the owner. */
 export function splitWays(group: Pick<SplitGroup, 'split_ways'>): number {

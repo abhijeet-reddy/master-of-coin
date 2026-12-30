@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
@@ -15,6 +15,7 @@ use crate::models::debt_transaction_metadata::{
 };
 use crate::models::person::NewPerson;
 use crate::models::person_split_config::{NewPersonSplitConfig, PersonSplitConfig};
+use crate::models::split_group_config::NewSplitGroupConfig;
 use crate::models::split_provider::SplitProvider as SplitProviderModel;
 use crate::models::split_sync_record::{
     NewSplitSyncRecord, SplitSyncRecord, SyncStatus, UpdateSplitSyncRecord,
@@ -26,11 +27,12 @@ use crate::repositories::split_sync_record::{CreateOutcome, SplitSyncRecordRepos
 use crate::schema::{
     accounts, person_split_configs, split_providers, transaction_splits, transactions,
 };
+use crate::services::external_writes::provider_name;
 use crate::services::http_clients::ProviderClients;
 use crate::services::preferences_service;
 use crate::services::split_provider::{
-    CreateExternalExpense, ExpenseUser, ExternalExpenseDetail, ExternalGroup, SplitProvider,
-    SplitProviderError, UpdateExternalExpense, all_providers,
+    CreateExternalExpense, CreateExternalGroup, ExpenseUser, ExternalExpenseDetail, ExternalGroup,
+    ExternalGroupMember, SplitProvider, SplitProviderError, UpdateExternalExpense, all_providers,
 };
 use crate::services::split_sync_lock::SplitSyncLocks;
 use crate::types::{CurrencyCode, SplitProviderType};
@@ -927,6 +929,167 @@ impl SplitSyncService {
         Ok(transaction_splits::table
             .find(split_id)
             .first::<TransactionSplit>(&mut conn)?)
+    }
+
+    /// Create a split group's group on a provider, with the same members, and link the two
+    /// (#125).
+    ///
+    /// The group's id takes the lock a transaction's id takes elsewhere, for the same
+    /// reasons: two requests must not create it twice, and a dropped one must still link
+    /// what it created.
+    pub async fn create_provider_group(
+        &self,
+        split_group_id: Uuid,
+        provider_id: Uuid,
+    ) -> ApiResult<()> {
+        self.with_transaction_lock(split_group_id, move |service| async move {
+            service
+                .create_and_link_group(split_group_id, provider_id)
+                .await
+        })
+        .await
+    }
+
+    async fn create_and_link_group(
+        &self,
+        split_group_id: Uuid,
+        provider_id: Uuid,
+    ) -> ApiResult<()> {
+        let group = repositories::split_group::find_by_id(&self.pool, split_group_id).await?;
+        let linked = repositories::split_group_config::find_by_group_and_provider(
+            &self.pool,
+            split_group_id,
+            provider_id,
+        )
+        .await?;
+        if linked.is_some() {
+            return Err(ApiError::Conflict(
+                "This group is already linked to a provider group".to_string(),
+            ));
+        }
+
+        let (provider, credentials) = self.provider_and_credentials(provider_id)?;
+        let service = provider_name(provider.provider_type());
+        let own_id = extract_external_user_id(&credentials).ok_or_else(|| {
+            ApiError::BadRequest(format!(
+                "Your own {} account is unknown. Please reconnect it.",
+                service
+            ))
+        })?;
+        let request = CreateExternalGroup {
+            name: group.name,
+            members: self
+                .group_members_on(split_group_id, provider_id, service)
+                .await?,
+        };
+
+        let refused = |e: SplitProviderError| match e {
+            SplitProviderError::NotSupported(_) => {
+                ApiError::BadRequest(format!("Creating a group is not supported for {}", service))
+            }
+            e => ApiError::External(format!("Could not create the group on {}: {}", service, e)),
+        };
+        let mut wanted: BTreeSet<&str> = request
+            .members
+            .iter()
+            .map(|m| m.external_user_id.as_str())
+            .collect();
+        wanted.insert(&own_id);
+        let same = |g: &ExternalGroup| {
+            let members: BTreeSet<&str> = g
+                .members
+                .iter()
+                .map(|m| m.external_user_id.as_str())
+                .collect();
+            g.name.trim() == request.name.trim() && members == wanted
+        };
+
+        // Friends see every group, so never make a second one. It may be there because the
+        // answer to an earlier create was lost.
+        let existing = provider.get_groups(&credentials).await.map_err(refused)?;
+        if existing.iter().any(same) {
+            return Err(ApiError::Conflict(format!(
+                "{} already has a group called “{}” with the same people. Link to it instead.",
+                service, request.name
+            )));
+        }
+
+        let created = match provider.create_group(&credentials, request.clone()).await {
+            Ok(created) => created,
+            // It may have been created all the same. None was there a moment ago, so one
+            // that fits now is this one.
+            Err(e) if e.may_have_saved() => {
+                tracing::warn!("Creating a group got no clear answer: {}", e);
+                let now = provider.get_groups(&credentials).await.map_err(|_| {
+                    ApiError::External(format!(
+                        "{} did not confirm the group, so it may exist. Check there before \
+                         trying again.",
+                        service
+                    ))
+                })?;
+                now.into_iter().find(same).ok_or_else(|| refused(e))?
+            }
+            Err(e) => return Err(refused(e)),
+        };
+
+        repositories::split_group_config::upsert_config(
+            &self.pool,
+            NewSplitGroupConfig {
+                split_group_id,
+                split_provider_id: provider_id,
+                external_group_id: created.external_group_id,
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Everyone in a split group as members of a group on this provider. Refused, by name,
+    /// when someone is not linked to it.
+    async fn group_members_on(
+        &self,
+        split_group_id: Uuid,
+        provider_id: Uuid,
+        service: &str,
+    ) -> ApiResult<Vec<ExternalGroupMember>> {
+        let members = repositories::split_group::list_members(&self.pool, split_group_id).await?;
+        if members.is_empty() {
+            return Err(ApiError::Validation(
+                "Add someone to the group first".to_string(),
+            ));
+        }
+        let person_ids = members.iter().map(|m| m.person_id).collect();
+        let links: HashMap<Uuid, String> =
+            repositories::person_split_config::find_by_person_ids(&self.pool, person_ids)
+                .await?
+                .into_iter()
+                .filter(|link| link.split_provider_id == provider_id)
+                .map(|link| (link.person_id, link.external_user_id))
+                .collect();
+
+        let mut linked: Vec<ExternalGroupMember> = Vec::with_capacity(members.len());
+        let mut unlinked = Vec::new();
+        for member in members {
+            let person = repositories::person::find_by_id(&self.pool, member.person_id).await?;
+            match links.get(&person.id) {
+                // Two people can be linked to one member by hand.
+                Some(id) if linked.iter().any(|m| m.external_user_id == *id) => {}
+                Some(id) => linked.push(ExternalGroupMember {
+                    external_user_id: id.clone(),
+                    first_name: person.name,
+                    last_name: String::new(),
+                }),
+                None => unlinked.push(person.name),
+            }
+        }
+        if !unlinked.is_empty() {
+            return Err(ApiError::Validation(format!(
+                "Link these people to {} first: {}",
+                service,
+                unlinked.join(", ")
+            )));
+        }
+        Ok(linked)
     }
 
     /// Load a provider's implementation and its decrypted credentials.

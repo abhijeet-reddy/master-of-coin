@@ -726,6 +726,8 @@ fn test_expenses_are_only_written_through_the_sync_service() {
                 ".delete_expense(&credentials",
                 ".undelete_expense(credentials",
                 ".undelete_expense(&credentials",
+                ".create_group(credentials",
+                ".create_group(&credentials",
             ];
             if writes.iter().any(|w| source.contains(w)) {
                 found.push(path.file_name().unwrap().to_string_lossy().to_string());

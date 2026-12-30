@@ -8,10 +8,14 @@ use async_trait::async_trait;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{ExternalWrite, WriteAction, create_token, delete_token, undelete_token, update_token};
+use super::{
+    ExternalWrite, WriteAction, create_group_token, create_token, delete_token, provider_name,
+    undelete_token, update_token,
+};
 use crate::services::split_provider::{
-    CreateExternalExpense, ExpenseUser, ExternalExpenseDetail, ExternalExpenseResult,
-    ExternalExpenseUser, ExternalGroup, SplitProvider, SplitProviderError, UpdateExternalExpense,
+    CreateExternalExpense, CreateExternalGroup, ExpenseUser, ExternalExpenseDetail,
+    ExternalExpenseResult, ExternalExpenseUser, ExternalGroup, SplitProvider, SplitProviderError,
+    UpdateExternalExpense,
 };
 use crate::services::split_sync_service::extract_external_user_id;
 use crate::types::SplitProviderType;
@@ -68,8 +72,10 @@ impl RecordedWrite {
 #[derive(Default)]
 struct Log {
     writes: Vec<RecordedWrite>,
-    /// Writes to services other than split providers.
+    /// Writes that are not about an expense: groups, and services other than split providers.
     other: Vec<ExternalWrite>,
+    /// Tokens of the groups in `other`.
+    group_tokens: Vec<String>,
     /// Expenses as the recorded writes leave them (`None` = deleted), so later reads in the
     /// same request see them that way.
     expenses: HashMap<(SplitProviderType, String), Option<ExternalExpenseDetail>>,
@@ -97,6 +103,10 @@ impl WriteLog {
 
     pub(super) fn other_writes(&self) -> Vec<ExternalWrite> {
         self.lock().other.clone()
+    }
+
+    pub(super) fn group_tokens(&self) -> Vec<String> {
+        self.lock().group_tokens.clone()
     }
 
     pub(super) fn group_name(&self, provider: SplitProviderType, group_id: &str) -> Option<String> {
@@ -424,6 +434,37 @@ impl SplitProvider for RecordingProvider {
             .groups
             .insert(self.provider_type(), groups.clone());
         Ok(groups)
+    }
+
+    async fn create_group(
+        &self,
+        _credentials: &Value,
+        request: CreateExternalGroup,
+    ) -> Result<ExternalGroup, SplitProviderError> {
+        let provider = self.provider_type();
+        let names: Vec<String> = request.members.iter().map(|m| m.display_name()).collect();
+        let mut log = self.log.lock();
+        log.group_tokens
+            .push(create_group_token(provider, &request));
+        log.other.push(ExternalWrite {
+            action: WriteAction::CreateGroup,
+            summary: format!(
+                "Create the group “{}” on {}",
+                request.name,
+                provider_name(provider)
+            ),
+            transaction_id: None,
+            expense_url: None,
+            currency: None,
+            changes: Vec::new(),
+            people: Vec::new(),
+            note: Some(format!("Its members will see it: {}.", names.join(", "))),
+        });
+        Ok(ExternalGroup {
+            external_group_id: format!("{}{}", REHEARSED_ID_PREFIX, Uuid::new_v4()),
+            name: request.name,
+            members: request.members,
+        })
     }
 
     async fn validate_credentials(&self, credentials: &Value) -> Result<bool, SplitProviderError> {

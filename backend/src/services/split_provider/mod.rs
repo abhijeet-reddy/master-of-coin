@@ -8,9 +8,9 @@ pub use splitpro::SplitProProvider;
 pub use splitwise::SplitwiseProvider;
 pub use stub::StubSplitProvider;
 pub use types::{
-    CreateExternalExpense, ExpenseUser, ExternalExpenseDetail, ExternalExpenseResult,
-    ExternalExpenseUser, ExternalGroup, ExternalGroupMember, SplitProviderError,
-    UpdateExternalExpense,
+    CreateExternalExpense, CreateExternalGroup, ExpenseUser, ExternalExpenseDetail,
+    ExternalExpenseResult, ExternalExpenseUser, ExternalGroup, ExternalGroupMember,
+    SplitProviderError, UpdateExternalExpense,
 };
 
 use std::collections::HashMap;
@@ -261,6 +261,20 @@ pub trait SplitProvider: Send + Sync {
         &self,
         credentials: &Value,
     ) -> Result<Vec<ExternalGroup>, SplitProviderError>;
+
+    /// Create a group with these members and the user, and return it as the provider has it.
+    ///
+    /// The members see it. Like every write it has no default here, so that the wrappers
+    /// that list and guard writes (#114) cannot miss it.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SplitProviderError::NotSupported` when this client cannot create groups.
+    async fn create_group(
+        &self,
+        credentials: &Value,
+        request: CreateExternalGroup,
+    ) -> Result<ExternalGroup, SplitProviderError>;
 
     /// Validate that credentials are still valid
     ///

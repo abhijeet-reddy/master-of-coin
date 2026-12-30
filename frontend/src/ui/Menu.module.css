@@ -32,6 +32,24 @@
   color: var(--ink-3);
   cursor: not-allowed;
 }
+.item.blocked {
+  align-items: flex-start;
+  height: auto;
+  min-height: 34px;
+  max-width: 270px;
+  padding-block: 10px;
+  color: var(--ink-3);
+  cursor: not-allowed;
+}
+.reason {
+  display: block;
+  margin-top: 4px;
+  font: 400 var(--t-small) / 1.4 var(--mono);
+  letter-spacing: 0;
+  text-transform: none;
+  overflow-wrap: anywhere;
+  color: var(--ink-2);
+}
 .danger,
 .danger svg {
   color: var(--crit);

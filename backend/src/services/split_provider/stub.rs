@@ -20,8 +20,9 @@ use serde_json::Value;
 
 use super::SplitProvider;
 use super::types::{
-    CreateExternalExpense, ExternalExpenseDetail, ExternalExpenseResult, ExternalExpenseUser,
-    ExternalGroup, ExternalGroupMember, SplitProviderError, UpdateExternalExpense,
+    CreateExternalExpense, CreateExternalGroup, ExternalExpenseDetail, ExternalExpenseResult,
+    ExternalExpenseUser, ExternalGroup, ExternalGroupMember, SplitProviderError,
+    UpdateExternalExpense,
 };
 use crate::types::SplitProviderType;
 
@@ -34,6 +35,7 @@ struct StubState {
     next_id: u32,
     groups: Vec<ExternalGroup>,
     groups_supported: bool,
+    created_groups: Vec<CreateExternalGroup>,
     /// Every `get_groups` call, successful or not, so a test can count provider reads.
     get_groups_calls: usize,
     /// The `group_id` carried by each `update_expense` call, in order. The expense
@@ -161,6 +163,11 @@ impl StubSplitProvider {
     /// How many expenses the service asked the stub to create.
     pub fn created_count(&self) -> usize {
         self.lock().created.len()
+    }
+
+    /// The `create_group` requests the service made, in order.
+    pub fn created_groups(&self) -> Vec<CreateExternalGroup> {
+        self.lock().created_groups.clone()
     }
 
     /// How many times the service called `get_groups`.
@@ -453,6 +460,37 @@ impl SplitProvider for StubSplitProvider {
             ));
         }
         Ok(state.groups.clone())
+    }
+
+    /// Fails and loses its answer with the same switches as `create_expense`.
+    async fn create_group(
+        &self,
+        _credentials: &Value,
+        request: CreateExternalGroup,
+    ) -> Result<ExternalGroup, SplitProviderError> {
+        self.wait_to_respond().await;
+        let mut state = self.lock();
+        if let Some(reason) = state.fail_creates.clone() {
+            return Err(SplitProviderError::ApiError(reason));
+        }
+        let owner = ExternalGroupMember {
+            external_user_id: "900001".to_string(),
+            first_name: "Group".to_string(),
+            last_name: "Payer".to_string(),
+        };
+        let group = ExternalGroup {
+            external_group_id: (7_000_001 + state.created_groups.len()).to_string(),
+            name: request.name.clone(),
+            members: [vec![owner], request.members.clone()].concat(),
+        };
+        state.groups.push(group.clone());
+        state.created_groups.push(request);
+        if state.lose_create_responses {
+            return Err(SplitProviderError::NetworkError(
+                "stub timed out after saving".to_string(),
+            ));
+        }
+        Ok(group)
     }
 
     async fn validate_credentials(&self, _credentials: &Value) -> Result<bool, SplitProviderError> {

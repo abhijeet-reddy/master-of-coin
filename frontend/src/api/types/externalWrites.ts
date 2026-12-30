@@ -5,6 +5,7 @@ export type ExternalWriteAction =
   | 'update'
   | 'delete'
   | 'restore'
+  | 'create_group'
   | 'connect'
   | 'fetch'
   | 'unknown';

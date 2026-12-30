@@ -405,6 +405,7 @@ the people these groups are made of.
 | DELETE | `/split-groups/:id/config` | `delete_config` (optional `?split_provider_id=`) |
 | GET | `/integrations/providers/:id/groups` | `get_provider_groups` (People read, #113) |
 | POST | `/split-groups/import` | `import` (People write, #326) |
+| POST | `/split-groups/:id/provider-group` | `create_provider_group` (People write, #125) |
 
 `set_members` replaces the whole set in one call rather than exposing
 add-one/remove-one endpoints: membership is always edited as a list in the UI, and a
@@ -556,3 +557,11 @@ split row re-created by a PUT loses the flag anyway.
 - A provider group that a split group is linked to already is refused.
 
 It is one-shot. What changes afterwards is shown, not applied: `GET /integrations/providers/:id/groups` says which people and split groups each remote group is linked to, and `lib/groupDrift.ts` compares. Each side keeps its own name; the link is by id.
+
+## Creating the group on the provider (#125)
+
+`SplitSyncService::create_provider_group`, because every provider write goes through that service. The recorder lists it for the confirmation (`create_group`), and the guard lets only that group through.
+
+- Everyone must be linked to the provider. The web app shows who is not under the menu item, and the server refuses it by name.
+- **A second group is never created.** Friends see each one. It runs under the split group's lock; a group there with the same name and the same people is refused with "link to it instead"; and after a lost answer the groups are read again, where one that fits must be the one just created.
+- SplitPro answers `NotSupported`, as it does for listing.

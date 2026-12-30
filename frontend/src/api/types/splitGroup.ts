@@ -18,6 +18,8 @@ export interface SplitGroupMember {
    * with this person is refused.
    */
   has_provider_mapping: boolean;
+  /** The provider this person is linked to; absent when they are not linked. */
+  split_provider_id?: string;
 }
 
 /** The group's mapping onto a provider group. */

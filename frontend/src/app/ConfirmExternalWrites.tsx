@@ -16,6 +16,7 @@ const CONFIRM_ONE: Record<ExternalWriteAction, string> = {
   update: 'Update expense',
   delete: 'Delete expense',
   restore: 'Bring back expense',
+  create_group: 'Create group',
   connect: 'Sign in',
   fetch: 'Fetch',
   unknown: 'Continue anyway',

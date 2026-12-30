@@ -6,8 +6,8 @@ use crate::types::SplitProviderType;
 
 use super::superjson;
 use super::{
-    CreateExternalExpense, ExternalExpenseDetail, ExternalExpenseResult, ExternalExpenseUser,
-    ExternalGroup, SplitProvider, SplitProviderError, UpdateExternalExpense,
+    CreateExternalExpense, CreateExternalGroup, ExternalExpenseDetail, ExternalExpenseResult,
+    ExternalExpenseUser, ExternalGroup, SplitProvider, SplitProviderError, UpdateExternalExpense,
 };
 
 /// SplitPro API provider implementation.
@@ -837,6 +837,17 @@ impl SplitProvider for SplitProProvider {
     ) -> Result<Vec<ExternalGroup>, SplitProviderError> {
         Err(SplitProviderError::NotSupported(
             "SplitPro group listing is not implemented".to_string(),
+        ))
+    }
+
+    /// Not implemented: a created group could not be checked or linked without a listing.
+    async fn create_group(
+        &self,
+        _credentials: &Value,
+        _request: CreateExternalGroup,
+    ) -> Result<ExternalGroup, SplitProviderError> {
+        Err(SplitProviderError::NotSupported(
+            "SplitPro group creation is not implemented".to_string(),
         ))
     }
 

@@ -13,7 +13,7 @@ use tracing::Level;
 
 /// Log output kept in memory.
 #[derive(Clone, Default)]
-struct CapturedLog(Arc<Mutex<Vec<u8>>>);
+pub(super) struct CapturedLog(Arc<Mutex<Vec<u8>>>);
 
 impl std::io::Write for CapturedLog {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -28,7 +28,7 @@ impl std::io::Write for CapturedLog {
 
 impl CapturedLog {
     /// Capture this thread's log, which is where a `#[tokio::test]` runs its future.
-    fn start(level: Level) -> (Self, tracing::subscriber::DefaultGuard) {
+    pub(super) fn start(level: Level) -> (Self, tracing::subscriber::DefaultGuard) {
         let log = Self::default();
         let writer = log.clone();
         let subscriber = tracing_subscriber::fmt()
@@ -39,7 +39,7 @@ impl CapturedLog {
         (log, tracing::subscriber::set_default(subscriber))
     }
 
-    fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
     }
 }

@@ -107,6 +107,98 @@ TEST456,2026-01-02 12:18:23,TESCO,Purchase,\xE2\x82\xAC-23.84,\xE2\x80\xA2\xE2\x
     assert_eq!(parse_response["data"]["summary"]["expenses"], 2);
 }
 
+/// A title that fits the column in characters but not in bytes is accepted by the
+/// parser, and the import then stores it whole.
+#[tokio::test]
+async fn test_import_accepts_long_titles_with_accents_and_emoji() {
+    let server = create_test_server().await;
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let auth = register_unique_test_user(&server, &format!("utf_{}", timestamp)).await;
+    let bearer = format!("Bearer {}", auth.token)
+        .parse::<http::HeaderValue>()
+        .unwrap();
+
+    let account_response = server
+        .post("/api/v1/accounts")
+        .add_header(http::header::AUTHORIZATION, bearer.clone())
+        .json(&json!({ "name": "Test Account", "account_type": "CHECKING" }))
+        .await;
+    assert_eq!(account_response.status_code(), 201);
+    let account: serde_json::Value = account_response.json();
+    let account_id = account["id"].as_str().unwrap();
+
+    let accents = "é".repeat(130);
+    let emoji = "🍕".repeat(255);
+    let too_long = "é".repeat(256);
+    let csv_content = format!(
+        "id,time,merchant,type,amount,card\n\
+         T1,2026-01-03 03:27:50,{accents},Purchase,€-10.00,2133\n\
+         T2,2026-01-02 12:18:23,{emoji},Purchase,€-20.00,2133\n\
+         T3,2026-01-01 12:18:23,{too_long},Purchase,€-30.00,2133"
+    );
+    let form = MultipartForm::new()
+        .add_part("account_id", Part::text(account_id.to_string()))
+        .add_part(
+            "file",
+            Part::bytes(csv_content.into_bytes())
+                .file_name("statement.csv")
+                .mime_type("text/csv"),
+        );
+
+    let response = server
+        .post("/api/v1/transactions/import/parse")
+        .add_header(http::header::AUTHORIZATION, bearer.clone())
+        .multipart(form)
+        .await;
+    assert_eq!(response.status_code(), 200);
+    let parsed: serde_json::Value = response.json();
+    let rows = parsed["data"]["transactions"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["is_valid"], true, "{}", rows[0]);
+    assert_eq!(rows[1]["is_valid"], true, "{}", rows[1]);
+    assert_eq!(rows[2]["is_valid"], false);
+    assert_eq!(
+        rows[2]["validation_errors"],
+        json!(["Title exceeds 255 characters"])
+    );
+
+    let transactions: Vec<_> = rows[..2]
+        .iter()
+        .map(|row| {
+            json!({
+                "account_id": account_id,
+                "title": row["title"],
+                "amount": row["amount"],
+                "date": row["date"],
+            })
+        })
+        .collect();
+    let response = server
+        .post("/api/v1/transactions/bulk-create")
+        .add_header(http::header::AUTHORIZATION, bearer.clone())
+        .json(&json!({ "account_id": account_id, "transactions": transactions }))
+        .await;
+    assert_eq!(response.status_code(), 200, "{}", response.text());
+
+    // Newest first, so in the order of the file.
+    let response = server
+        .get("/api/v1/transactions")
+        .add_header(http::header::AUTHORIZATION, bearer)
+        .await;
+    assert_eq!(response.status_code(), 200);
+    let stored: serde_json::Value = response.json();
+    let titles: Vec<_> = stored
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, [accents.as_str(), emoji.as_str()]);
+}
+
 #[tokio::test]
 async fn test_import_parse_invalid_account() {
     let server = create_test_server().await;

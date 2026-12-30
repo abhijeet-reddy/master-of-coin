@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type Ref } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import { Command } from 'cmdk';
 import { Check, ChevronDown, Search } from 'lucide-react';
@@ -19,6 +19,11 @@ export interface ComboboxProps<V extends string> {
   clearable?: boolean;
   disabled?: boolean;
   'aria-label'?: string;
+  /** For a picker outside a <Field>, which sets these itself. */
+  'aria-invalid'?: boolean;
+  'aria-describedby'?: string;
+  /** The button that opens the list, so a form can focus it. */
+  ref?: Ref<HTMLButtonElement>;
 }
 
 /** Type-ahead picker (people, categories, accounts). */
@@ -31,10 +36,11 @@ export function Combobox<V extends string>({
   emptyText = 'No matches',
   clearable = false,
   disabled,
+  ref,
   ...rest
 }: ComboboxProps<V>) {
   const [open, setOpen] = useState(false);
-  const a11y = useFieldControl({});
+  const a11y = useFieldControl(rest);
   const selected = options.find((o) => o.value === value);
 
   const pick = (next: V | null) => {
@@ -46,9 +52,11 @@ export function Combobox<V extends string>({
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger
         {...a11y}
+        ref={ref}
         role="combobox"
         aria-expanded={open}
         aria-label={rest['aria-label']}
+        aria-invalid={rest['aria-invalid'] || a11y['aria-invalid']}
         disabled={disabled}
         className={controls.control}
       >

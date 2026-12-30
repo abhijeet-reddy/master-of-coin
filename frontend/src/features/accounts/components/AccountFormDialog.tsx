@@ -128,7 +128,7 @@ export function AccountFormDialog({ open, onOpenChange, account, type }: Props) 
             </Field>
           </div>
         ) : null}
-        {errors.root?.message ? <Notice>{errors.root.message}</Notice> : null}
+        {errors.root?.message ? <Notice reveal>{errors.root.message}</Notice> : null}
       </form>
     </Dialog>
   );

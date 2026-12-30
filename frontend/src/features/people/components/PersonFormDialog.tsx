@@ -49,7 +49,7 @@ export function PersonFormDialog({ open, onOpenChange, person }: Props) {
         <Field label="Notes" error={errors.notes?.message}>
           <Textarea className={styles.textarea} {...register('notes')} />
         </Field>
-        {errors.root?.message ? <Notice>{errors.root.message}</Notice> : null}
+        {errors.root?.message ? <Notice reveal>{errors.root.message}</Notice> : null}
       </form>
     </Dialog>
   );

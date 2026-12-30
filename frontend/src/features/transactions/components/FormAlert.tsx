@@ -1,5 +1,6 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { CircleAlert, Info, TriangleAlert } from 'lucide-react';
+import { useReveal } from '@/lib/useReveal';
 import { AlertKind } from './alertKind';
 import styles from './dialogs/Dialogs.module.css';
 
@@ -20,11 +21,7 @@ export function FormAlert({
   children: ReactNode;
 }) {
   const Icon = ICON[kind];
-  const ref = useRef<HTMLParagraphElement>(null);
-
-  useEffect(() => {
-    if (reveal) ref.current?.scrollIntoView({ block: 'nearest' });
-  }, [reveal]);
+  const ref = useReveal<HTMLParagraphElement>(reveal);
 
   return (
     <p ref={ref} className={styles[kind]} role={kind === AlertKind.Error ? 'alert' : 'status'}>

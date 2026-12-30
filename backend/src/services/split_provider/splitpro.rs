@@ -170,19 +170,21 @@ impl SplitProProvider {
             .await
             .unwrap_or_else(|_| "Failed to read response body".to_string());
 
+        // `{:.500}` keeps the first 500 characters. Slicing the reply by bytes instead panics
+        // when the cut lands inside an accent or emoji (#312).
         tracing::debug!(
-            "SplitPro query response for {}: status={}, body={}",
+            "SplitPro query response for {}: status={}, body={:.500}",
             procedure,
             status,
-            &body_text[..std::cmp::min(500, body_text.len())]
+            body_text
         );
 
         if !status.is_success() {
             tracing::warn!(
-                "SplitPro query {} failed: HTTP {} - {}",
+                "SplitPro query {} failed: HTTP {} - {:.200}",
                 procedure,
                 status,
-                &body_text[..std::cmp::min(200, body_text.len())]
+                body_text
             );
             return Err(Self::map_http_error(status, &body_text));
         }

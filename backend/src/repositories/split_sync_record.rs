@@ -139,7 +139,11 @@ impl SplitSyncRecordRepository {
         let released = split_sync_records::table
             .filter(split_sync_records::released_transaction_id.eq_any(transaction_ids))
             .filter(split_sync_records::sync_status.ne(SyncStatus::Deleted.as_str()))
-            .filter(split_sync_records::external_expense_id.is_not_null())
+            .filter(
+                split_sync_records::external_expense_id
+                    .is_not_null()
+                    .or(split_sync_records::create_unconfirmed),
+            )
             .order((split_sync_records::created_at, split_sync_records::id))
             .select(SplitSyncRecord::as_select())
             .load::<SplitSyncRecord>(&mut conn)?;
@@ -493,13 +497,13 @@ impl SplitSyncRecordRepository {
         )
     }
 
-    /// Record whether a create for these splits may have reached the provider without
-    /// its expense id coming back (#240).
+    /// Record that a create for these splits may have reached the provider without its
+    /// expense id coming back (#240), and what it sent (#261).
     pub fn set_create_unconfirmed(
         pool: &DbPool,
         split_ids: &[Uuid],
         split_provider_id: Uuid,
-        unconfirmed: bool,
+        request: serde_json::Value,
     ) -> ApiResult<usize> {
         let mut conn = pool.get().map_err(|e| {
             tracing::error!("Failed to get DB connection: {}", e);
@@ -511,8 +515,28 @@ impl SplitSyncRecordRepository {
                 .filter(split_sync_records::transaction_split_id.eq_any(split_ids))
                 .filter(split_sync_records::split_provider_id.eq(split_provider_id)),
         )
-        .set(split_sync_records::create_unconfirmed.eq(unconfirmed))
+        .set((
+            split_sync_records::create_unconfirmed.eq(true),
+            split_sync_records::unconfirmed_create.eq(Some(request)),
+        ))
         .execute(&mut conn)?)
+    }
+
+    /// The provider was searched and has no expense from the create without an answer.
+    pub fn clear_create_unconfirmed(pool: &DbPool, ids: &[Uuid]) -> ApiResult<usize> {
+        let mut conn = pool.get().map_err(|e| {
+            tracing::error!("Failed to get DB connection: {}", e);
+            ApiError::Internal
+        })?;
+
+        Ok(
+            diesel::update(split_sync_records::table.filter(split_sync_records::id.eq_any(ids)))
+                .set((
+                    split_sync_records::create_unconfirmed.eq(false),
+                    split_sync_records::unconfirmed_create.eq(None::<serde_json::Value>),
+                ))
+                .execute(&mut conn)?,
+        )
     }
 
     /// Connection-scoped [`Self::set_external_group_for_ids`] for one record.

@@ -65,6 +65,10 @@ pub struct SplitSyncRecord {
     /// error after the provider saved it), so the provider may hold an expense that
     /// `external_expense_id` does not name. Only meaningful while that id is `None` (#240).
     pub create_unconfirmed: bool,
+    /// The request of that create (a `CreateExternalExpense`), because an edit changes the
+    /// transaction but not the expense it left behind (#261). `None` on records from before
+    /// this was stored.
+    pub unconfirmed_create: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Insertable)]

@@ -3,6 +3,7 @@ import type { SplitGroup } from '@/api/types';
 
 export enum SplitGroupDialog {
   Form = 'form',
+  Import = 'import',
   Delete = 'delete',
   Link = 'link',
 }
@@ -17,6 +18,7 @@ export interface SplitGroupDialogState {
 
 export interface SplitGroupDialogsApi {
   openCreate: () => void;
+  openImport: () => void;
   openEdit: (group: SplitGroup) => void;
   confirmDelete: (group: SplitGroup, onDeleted?: () => void) => void;
   openLink: (group: SplitGroup) => void;

@@ -1,5 +1,13 @@
-import type { ProviderGroup, SplitGroup, SplitGroupMember } from '@/api/types';
+import {
+  SplitProviderType,
+  type ProviderGroup,
+  type SplitGroup,
+  type SplitGroupMember,
+} from '@/api/types';
 import type { SelectOption } from '@/ui';
+
+/** Whether a provider has groups to link, import or compare. The server refuses the others. */
+export const listsGroups = (type: SplitProviderType) => type === SplitProviderType.SPLITWISE;
 
 /** How many ways this group splits: members plus the owner. */
 export function splitWays(group: Pick<SplitGroup, 'split_ways'>): number {

@@ -6,9 +6,9 @@
 //!
 //! Layering note: these handlers call repositories directly and there is no
 //! `split_group_service.rs`. That matches the people feature, which has no
-//! `person_service.rs` either. The only real logic in this feature lives where it is
-//! used: share generation in `transaction_service`, pre-push validation in
-//! `split_sync_service`.
+//! `person_service.rs` either. The real logic in this feature lives where it is used:
+//! share generation in `transaction_service`, pre-push validation in
+//! `split_sync_service`, importing a provider group in `split_group_import_service`.
 
 use axum::{Extension, response::IntoResponse};
 use axum::{
@@ -25,14 +25,18 @@ use crate::{
     auth::context::AuthContext,
     errors::ApiError,
     models::{
-        ProviderGroupMemberResponse, ProviderGroupResponse, SetSplitGroupConfigRequest,
-        SetSplitGroupMembersRequest, SplitGroupConfigInfo, SplitGroupConfigResponse,
-        SplitGroupMemberResponse, SplitGroupResponse,
+        ImportSplitGroupRequest, NamedRef, ProviderGroupMemberResponse, ProviderGroupResponse,
+        SetSplitGroupConfigRequest, SetSplitGroupMembersRequest, SplitGroupConfigInfo,
+        SplitGroupConfigResponse, SplitGroupMemberResponse, SplitGroupResponse,
         split_group::{CreateSplitGroupRequest, NewSplitGroup, UpdateSplitGroupRequest},
         split_group_config::NewSplitGroupConfig,
     },
     repositories,
-    services::split_provider::SplitProviderError,
+    services::{
+        split_group_import_service::{self, ImportSource},
+        split_provider::{ExternalGroup, SplitProviderError},
+        split_sync_service::extract_external_user_id,
+    },
     utils,
 };
 use validator::Validate;
@@ -180,6 +184,16 @@ async fn config_for_request(
     }
 }
 
+fn check_member_count(count: usize) -> Result<(), ApiError> {
+    if count > MAX_SPLIT_GROUP_MEMBERS {
+        return Err(ApiError::Validation(format!(
+            "A split group can have at most {} members",
+            MAX_SPLIT_GROUP_MEMBERS
+        )));
+    }
+    Ok(())
+}
+
 /// Confirm every id is a person belonging to the caller.
 ///
 /// Returns a validation error for a duplicate, or `Forbidden` for a person belonging
@@ -191,12 +205,7 @@ async fn validate_person_ownership(
 ) -> Result<(), ApiError> {
     // Checked before anything touches the database: the loop below is one query per id,
     // so an uncapped list is an uncapped number of round trips (#113).
-    if person_ids.len() > MAX_SPLIT_GROUP_MEMBERS {
-        return Err(ApiError::Validation(format!(
-            "A split group can have at most {} members",
-            MAX_SPLIT_GROUP_MEMBERS
-        )));
-    }
+    check_member_count(person_ids.len())?;
     let unique: HashSet<Uuid> = person_ids.iter().copied().collect();
     if unique.len() != person_ids.len() {
         return Err(ApiError::Validation(
@@ -356,6 +365,50 @@ pub async fn create(
     if !request.person_ids.is_empty() {
         repositories::split_group::set_members(&state.db, group.id, request.person_ids).await?;
     }
+
+    let response = build_group_response(&state, group).await?;
+    Ok((StatusCode::CREATED, Json(response)))
+}
+
+/// Create a split group from a group on a split provider
+/// POST /split-groups/import
+///
+/// Reads the provider group again, so the members are the ones it has now and not the ones
+/// the caller saw. Nothing is written on the provider.
+pub async fn import(
+    State(state): State<AppState>,
+    Extension(auth_context): Extension<AuthContext>,
+    Json(request): Json<ImportSplitGroupRequest>,
+) -> Result<(StatusCode, Json<SplitGroupResponse>), ApiError> {
+    let user_id = auth_context.user_id();
+    tracing::info!(
+        "Importing a group from provider {} for user {}",
+        request.split_provider_id,
+        user_id
+    );
+    check_member_count(request.members.len())?;
+
+    let provider = owned_provider(&state, user_id, request.split_provider_id).await?;
+    let remote = provider_groups_for(&state, &provider).await?;
+    let own_external_id = remote.own_external_id.ok_or_else(|| {
+        ApiError::BadRequest(
+            "Your own account on that provider is unknown. Please reconnect it.".to_string(),
+        )
+    })?;
+    let group = remote
+        .groups
+        .into_iter()
+        .find(|group| group.external_group_id == request.external_group_id)
+        .ok_or_else(|| {
+            ApiError::Validation("That group no longer exists on the provider".to_string())
+        })?;
+
+    let source = ImportSource {
+        group,
+        own_external_id,
+    };
+    let group =
+        split_group_import_service::import_group(&state.db, user_id, source, request).await?;
 
     let response = build_group_response(&state, group).await?;
     Ok((StatusCode::CREATED, Json(response)))
@@ -524,19 +577,13 @@ pub async fn set_config(
 
     owned_group(&state, user_id, group_id).await?;
 
-    let provider = repositories::split_provider::find_by_id(&state.db, request.split_provider_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound("Provider not found".to_string()))?;
-    if provider.user_id != user_id {
-        return Err(ApiError::Forbidden(
-            "Provider does not belong to user".to_string(),
-        ));
-    }
+    let provider = owned_provider(&state, user_id, request.split_provider_id).await?;
 
     // Confirm the group actually exists on that provider before storing a mapping
     // that would otherwise fail at push time.
-    let groups = provider_groups_for(&state, &provider).await?;
-    if !groups
+    let remote = provider_groups_for(&state, &provider).await?;
+    if !remote
+        .groups
         .iter()
         .any(|group| group.external_group_id == request.external_group_id)
     {
@@ -586,11 +633,34 @@ pub async fn delete_config(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Load a provider and confirm it belongs to the caller.
+async fn owned_provider(
+    state: &AppState,
+    user_id: Uuid,
+    provider_id: Uuid,
+) -> Result<crate::models::SplitProvider, ApiError> {
+    let provider = repositories::split_provider::find_by_id(&state.db, provider_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("Provider not found".to_string()))?;
+    if provider.user_id != user_id {
+        return Err(ApiError::Forbidden(
+            "Provider does not belong to user".to_string(),
+        ));
+    }
+    Ok(provider)
+}
+
+struct RemoteGroups {
+    groups: Vec<ExternalGroup>,
+    /// The user's own id on the provider, when the stored connection has it.
+    own_external_id: Option<String>,
+}
+
 /// Decrypt a provider's credentials and ask it for its groups.
 async fn provider_groups_for(
     state: &AppState,
     provider: &crate::models::SplitProvider,
-) -> Result<Vec<crate::services::split_provider::ExternalGroup>, ApiError> {
+) -> Result<RemoteGroups, ApiError> {
     if !provider.is_active {
         return Err(ApiError::BadRequest(
             "Provider is inactive. Please reconnect.".to_string(),
@@ -617,7 +687,7 @@ async fn provider_groups_for(
             ApiError::BadRequest(format!("Unknown provider type: {}", provider.provider_type))
         })?;
 
-    implementation
+    let groups = implementation
         .get_groups(&credentials)
         .await
         .map_err(|e| match e {
@@ -627,10 +697,26 @@ async fn provider_groups_for(
                     .to_string(),
             ),
             other => ApiError::External(format!("Provider error: {}", other)),
-        })
+        })?;
+    Ok(RemoteGroups {
+        groups,
+        own_external_id: extract_external_user_id(&credentials),
+    })
 }
 
-/// List the groups that exist on a provider, so a mapping can be picked
+/// Rows of `(external id, id, name)` by their external id.
+fn by_external_id(rows: Vec<(String, Uuid, String)>) -> HashMap<String, Vec<NamedRef>> {
+    let mut map: HashMap<String, Vec<NamedRef>> = HashMap::new();
+    for (external_id, id, name) in rows {
+        map.entry(external_id)
+            .or_default()
+            .push(NamedRef { id, name });
+    }
+    map
+}
+
+/// List the groups that exist on a provider, with the people and split groups linked to
+/// them, so one can be picked, imported or compared
 /// GET /integrations/providers/:id/groups
 pub async fn get_provider_groups(
     State(state): State<AppState>,
@@ -644,29 +730,34 @@ pub async fn get_provider_groups(
         user_id
     );
 
-    let provider = repositories::split_provider::find_by_id(&state.db, provider_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound("Provider not found".to_string()))?;
-    if provider.user_id != user_id {
-        return Err(ApiError::Forbidden(
-            "Provider does not belong to user".to_string(),
-        ));
-    }
+    let provider = owned_provider(&state, user_id, provider_id).await?;
+    let remote = provider_groups_for(&state, &provider).await?;
+    let people = by_external_id(
+        repositories::person_split_config::list_linked_people(&state.db, provider_id).await?,
+    );
+    let mut split_groups = by_external_id(
+        repositories::split_group_config::list_linked_groups(&state.db, provider_id).await?,
+    );
 
-    let groups = provider_groups_for(&state, &provider).await?;
-
-    let responses: Vec<ProviderGroupResponse> = groups
+    let responses: Vec<ProviderGroupResponse> = remote
+        .groups
         .into_iter()
         .map(|group| ProviderGroupResponse {
+            split_groups: split_groups
+                .remove(&group.external_group_id)
+                .unwrap_or_default(),
             external_group_id: group.external_group_id,
             name: group.name,
             members: group
                 .members
                 .into_iter()
                 .map(|member| ProviderGroupMemberResponse {
-                    full_name: format!("{} {}", member.first_name, member.last_name)
-                        .trim()
-                        .to_string(),
+                    full_name: member.display_name(),
+                    is_you: remote.own_external_id.as_ref() == Some(&member.external_user_id),
+                    people: people
+                        .get(&member.external_user_id)
+                        .cloned()
+                        .unwrap_or_default(),
                     external_user_id: member.external_user_id,
                 })
                 .collect(),

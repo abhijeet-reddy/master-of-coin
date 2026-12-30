@@ -2,10 +2,12 @@ use crate::{
     DbPool,
     errors::ApiError,
     models::{NewPersonSplitConfig, PersonSplitConfig},
-    schema::person_split_configs,
+    schema::{people, person_split_configs},
 };
 use diesel::prelude::*;
 use uuid::Uuid;
+
+use super::in_transaction;
 
 /// Find person split config by person ID
 pub async fn find_by_person_id(
@@ -64,6 +66,26 @@ pub async fn find_by_person_ids(
         tracing::error!("Database error: {}", e);
         ApiError::from(e)
     })
+}
+
+/// The people linked on a provider: `(external_user_id, person id, name)`.
+pub async fn list_linked_people(
+    pool: &DbPool,
+    split_provider_id: Uuid,
+) -> Result<Vec<(String, Uuid, String)>, ApiError> {
+    in_transaction(pool, "list linked people", move |conn| {
+        Ok(person_split_configs::table
+            .inner_join(people::table)
+            .filter(person_split_configs::split_provider_id.eq(split_provider_id))
+            .order((people::name.asc(), people::id.asc()))
+            .select((
+                person_split_configs::external_user_id,
+                people::id,
+                people::name,
+            ))
+            .load(conn)?)
+    })
+    .await
 }
 
 /// Create or update person split config (upsert)

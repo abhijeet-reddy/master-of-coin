@@ -1,5 +1,6 @@
 import { apiClient, toApiError } from './client';
 import type {
+  ImportSplitGroupRequest,
   ProviderGroup,
   SetSplitGroupConfigRequest,
   SplitGroup,
@@ -27,6 +28,12 @@ export async function createSplitGroup(data: {
   person_ids?: string[];
 }): Promise<SplitGroup> {
   const response = await apiClient.post<SplitGroup>('/split-groups', data);
+  return response.data;
+}
+
+/** Create a group from one that exists on a provider, linked to it. */
+export async function importSplitGroup(data: ImportSplitGroupRequest): Promise<SplitGroup> {
+  const response = await apiClient.post<SplitGroup>('/split-groups/import', data);
   return response.data;
 }
 

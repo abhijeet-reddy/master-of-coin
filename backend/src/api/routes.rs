@@ -228,6 +228,7 @@ fn api_routes() -> RouteTable {
         // A split group is made of the same people the People scope already governs.
         .get("/split-groups", PEOPLE_READ, handlers::split_groups::list)
         .post("/split-groups", PEOPLE_WRITE, handlers::split_groups::create)
+        .post("/split-groups/import", PEOPLE_WRITE, handlers::split_groups::import)
         .get("/split-groups/:id", PEOPLE_READ, handlers::split_groups::get)
         .put("/split-groups/:id", PEOPLE_WRITE, handlers::split_groups::update)
         .delete("/split-groups/:id", PEOPLE_WRITE, handlers::split_groups::delete)

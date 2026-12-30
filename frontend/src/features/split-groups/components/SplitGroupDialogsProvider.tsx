@@ -10,6 +10,9 @@ import { DeleteSplitGroupDialog } from './DeleteSplitGroupDialog';
 const SplitGroupFormDialog = lazy(() =>
   import('./SplitGroupFormDialog').then((m) => ({ default: m.SplitGroupFormDialog }))
 );
+const ImportGroupDialog = lazy(() =>
+  import('./ImportGroupDialog').then((m) => ({ default: m.ImportGroupDialog }))
+);
 const GroupLinkDialog = lazy(() =>
   import('./GroupLinkDialog').then((m) => ({ default: m.GroupLinkDialog }))
 );
@@ -22,6 +25,7 @@ export function SplitGroupDialogsProvider({ children }: { children: ReactNode })
       setState((prev) => ({ ...s, open: true, seq: (prev?.seq ?? 0) + 1 }));
     return {
       openCreate: () => show({ kind: SplitGroupDialog.Form }),
+      openImport: () => show({ kind: SplitGroupDialog.Import }),
       openEdit: (group) => show({ kind: SplitGroupDialog.Form, group }),
       confirmDelete: (group, onDone) => show({ kind: SplitGroupDialog.Delete, group, onDone }),
       openLink: (group) => show({ kind: SplitGroupDialog.Link, group }),
@@ -39,6 +43,9 @@ export function SplitGroupDialogsProvider({ children }: { children: ReactNode })
       <Suspense fallback={null}>
         {state?.kind === SplitGroupDialog.Form ? (
           <SplitGroupFormDialog key={key} open={state.open} onOpenChange={onOpenChange} group={g} />
+        ) : null}
+        {state?.kind === SplitGroupDialog.Import ? (
+          <ImportGroupDialog key={key} open={state.open} onOpenChange={onOpenChange} />
         ) : null}
         {state?.kind === SplitGroupDialog.Link && g ? (
           <GroupLinkDialog key={key} open={state.open} onOpenChange={onOpenChange} group={g} />

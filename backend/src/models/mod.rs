@@ -80,7 +80,8 @@ pub use person::{CreatePersonRequest, UpdatePersonRequest};
 pub use person_split_config::SetPersonSplitConfigRequest;
 pub use portfolio_sync::PortfolioSyncRequest;
 pub use split_group::{
-    CreateSplitGroupRequest, SetSplitGroupMembersRequest, UpdateSplitGroupRequest,
+    CreateSplitGroupRequest, ImportSplitGroupRequest, SetSplitGroupMembersRequest,
+    UpdateSplitGroupRequest,
 };
 pub use split_group_config::SetSplitGroupConfigRequest;
 pub use split_provider::CreateSplitProviderRequest;
@@ -107,7 +108,7 @@ pub use portfolio_sync::{
     AccountSyncResult, PortfolioSyncJobResponse, PortfolioSyncReport, StartPortfolioSyncResponse,
 };
 pub use split_group::{
-    ProviderGroupMemberResponse, ProviderGroupResponse, SplitGroupConfigInfo,
+    NamedRef, ProviderGroupMemberResponse, ProviderGroupResponse, SplitGroupConfigInfo,
     SplitGroupMemberResponse, SplitGroupResponse,
 };
 pub use split_group_config::SplitGroupConfigResponse;

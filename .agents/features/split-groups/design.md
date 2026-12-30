@@ -404,6 +404,7 @@ the people these groups are made of.
 | PUT | `/split-groups/:id/config` | `set_config` (upsert) |
 | DELETE | `/split-groups/:id/config` | `delete_config` (optional `?split_provider_id=`) |
 | GET | `/integrations/providers/:id/groups` | `get_provider_groups` (People read, #113) |
+| POST | `/split-groups/import` | `import` (People write, #326) |
 
 `set_members` replaces the whole set in one call rather than exposing
 add-one/remove-one endpoints: membership is always edited as a list in the UI, and a
@@ -544,3 +545,14 @@ split row re-created by a PUT loses the flag anyway.
    procedure turns up.
 2. **Block or report an unmapped member?** **Block.** See Validation; "report" is
    indistinguishable from silence on a fire-and-forget push.
+
+## Importing a provider group (#326)
+
+`services/split_group_import_service.rs`, in one database transaction.
+
+- **Nobody is matched by the server.** The request holds a choice for every remote member except the user: `link` to a person, `create` one, or `leave_out`. A member without a choice is refused by name, so someone who joined while the dialog was open is not dropped silently.
+- **A stored person link is never moved.** It decides who past and future expenses name.
+- **The web app suggests, the user confirms.** A person with the same full name, or whose name is the member's first name, is preselected and marked as matched by name. Ambiguous names are not guessed (`lib/importModel.ts`).
+- A provider group that a split group is linked to already is refused.
+
+It is one-shot. What changes afterwards is shown, not applied: `GET /integrations/providers/:id/groups` says which people and split groups each remote group is linked to, and `lib/groupDrift.ts` compares. Each side keeps its own name; the link is by id.

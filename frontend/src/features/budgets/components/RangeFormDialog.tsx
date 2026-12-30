@@ -85,7 +85,7 @@ export function RangeFormDialog({ open, onOpenChange, budget, range, prev }: Pro
             />
           </Field>
         </div>
-        {errors.root?.message ? <Notice>{errors.root.message}</Notice> : null}
+        {errors.root?.message ? <Notice reveal>{errors.root.message}</Notice> : null}
       </form>
     </Dialog>
   );

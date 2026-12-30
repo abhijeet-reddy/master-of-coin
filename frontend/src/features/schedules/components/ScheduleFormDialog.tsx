@@ -6,6 +6,7 @@ import { toApiError } from '@/api/client';
 import { JobType, type Schedule } from '@/api/types';
 import { JOB_TYPE_LABEL } from '@/features/jobs';
 import { SYNC_RANGE_DAYS, syncRangeLabel } from '@/lib/syncRange';
+import { useReveal } from '@/lib/useReveal';
 import { Button, ButtonVariant, Dialog, Field, Input, Select } from '@/ui';
 import {
   buildScheduleCreate,
@@ -197,13 +198,19 @@ export function ScheduleFormDialog({ open, onOpenChange, schedule }: Props) {
             {preview ?? 'Enter a valid expression to see when it runs.'}
           </p>
         </fieldset>
-        {errors.root?.message ? (
-          <p className={styles.notice} role="alert">
-            <CircleAlert aria-hidden />
-            <span>{errors.root.message}</span>
-          </p>
-        ) : null}
+        {errors.root?.message ? <Refusal>{errors.root.message}</Refusal> : null}
       </form>
     </Dialog>
+  );
+}
+
+/** Why the server refused the save. Scrolls into view when it appears. */
+function Refusal({ children }: { children: string }) {
+  const ref = useReveal<HTMLParagraphElement>(true);
+  return (
+    <p ref={ref} className={styles.notice} role="alert">
+      <CircleAlert aria-hidden />
+      <span>{children}</span>
+    </p>
   );
 }

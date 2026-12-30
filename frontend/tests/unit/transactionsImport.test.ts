@@ -1,15 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import type { ParsedTransaction } from '@/api/types';
-import type { BankSyncReport } from '@/api/types/bankProvider';
+import type {
+  BankImportReport,
+  BankImportRequest,
+  BankImportStatus,
+  BankSyncReport,
+} from '@/api/types/bankProvider';
 import { bankImportPreload } from '@/features/jobs/lib/bankImport';
 import {
   applyEdits,
+  buildBankImport,
   buildBulkRequest,
   defaultSelection,
   editSelected,
+  importProblems,
   importSummary,
   rowProblem,
-  submittedRowName,
 } from '@/features/transactions/lib/importModel';
 
 const row = (
@@ -109,11 +115,6 @@ describe('rowProblem', () => {
 });
 
 describe('buildBulkRequest', () => {
-  const meta = {
-    bank_provider_id: 'bp',
-    external_transaction_ids: ['ext-a', 'ext-b', 'ext-c', 'ext-d'],
-  };
-
   it('sends edited values for the selected rows in their original order', () => {
     const req = buildBulkRequest(
       'acc',
@@ -126,7 +127,6 @@ describe('buildBulkRequest', () => {
       { account_id: 'acc', title: 'Row a', amount: -10, date: '2026-09-20' },
       { account_id: 'acc', title: 'Salary', amount: 250, date: '2026-09-20', notes: 'Sept' },
     ]);
-    expect(req.bank_sync_metadata).toBeUndefined();
   });
 
   it('sends the category picked per row and leaves it out when empty (#182)', () => {
@@ -146,46 +146,32 @@ describe('buildBulkRequest', () => {
     expect(req.transactions[1]).not.toHaveProperty('category_id');
     expect(req.transactions[2]).not.toHaveProperty('category_id');
   });
-
-  it('keeps bank sync metadata parallel to the chosen rows after editing', () => {
-    const req = buildBulkRequest(
-      'acc',
-      rows,
-      { c: { title: 'Coffee', amount: '-4.80' }, a: { amount: '-11' } },
-      new Set(['a', 'c']),
-      meta
-    );
-    expect(req.transactions.map((t) => t.title)).toEqual(['Row a', 'Coffee']);
-    expect(req.transactions.map((t) => t.amount)).toEqual([-11, -4.8]);
-    expect(req.bank_sync_metadata).toEqual({
-      bank_provider_id: 'bp',
-      external_transaction_ids: ['ext-a', 'ext-c'],
-    });
-  });
-
-  it('refuses a bank import with a row missing its id instead of importing it unlinked (#70)', () => {
-    const partial = { bank_provider_id: 'bp', external_transaction_ids: ['ext-a'] };
-    expect(() => buildBulkRequest('acc', rows, {}, new Set(['a', 'b']), partial)).toThrow(
-      /"Row b" lost its bank link/
-    );
-  });
 });
 
-describe('submittedRowName (#189)', () => {
-  it('points at the review row the request sent at that index', () => {
-    const edits = { d: { title: ' Rent ', amount: '-900' } };
-    const picked = new Set(['d', 'b']);
-    const sent = buildBulkRequest('acc', rows, edits, picked).transactions.map((t) => t.title);
-    expect(sent).toEqual(['Row b', 'Rent']);
-    const view = applyEdits(rows, edits);
-    expect(sent.map((_, i) => submittedRowName(view, picked, i))).toEqual([
-      'Row 2, Row b',
-      'Row 4, Rent',
-    ]);
+describe('importProblems', () => {
+  const item = (id: string, status: BankImportStatus, error?: string) => ({
+    external_transaction_id: id,
+    status,
+    title: 'As sent',
+    error,
   });
 
-  it('does not name a row for an index that was never sent', () => {
-    expect(submittedRowName(rows, new Set(['a']), 1)).toBe('A row');
+  it('names rows as the review shows them, failed ones first (#189)', () => {
+    const view = applyEdits(rows, { d: { title: ' Rent ' } });
+    const report = {
+      summary: {} as BankImportReport['summary'],
+      items: [
+        item('a', 'created'),
+        item('b', 'skipped'),
+        item('d', 'failed', 'Its category or the other account no longer exists.'),
+        item('gone', 'failed'),
+      ],
+    };
+    expect(importProblems(report, view).map((p) => `${p.name}: ${p.reason}`)).toEqual([
+      'Row 4, Rent: Its category or the other account no longer exists.',
+      'As sent: Could not be saved.',
+      'Row 2, Row b: Already imported, skipped.',
+    ]);
   });
 });
 
@@ -193,6 +179,7 @@ describe('submittedRowName (#189)', () => {
 // amount and silently dropped them all when one row was edited or two rows
 // looked the same, so the next sync re-offered every row.
 describe('bank sync import keeps every external id (#70)', () => {
+  const ids = (req: BankImportRequest) => req.transactions.map((t) => t.external_transaction_id);
   const fetched = (external_id: string, amount: string, description = 'TESCO STORES') => ({
     external_id,
     date: '2026-12-01',
@@ -215,40 +202,35 @@ describe('bank sync import keeps every external id (#70)', () => {
   } as unknown as BankSyncReport;
 
   it('links two identical-looking rows to their own bank transactions', () => {
-    const p = bankImportPreload(report)!;
-    const req = buildBulkRequest(p.accountId, p.rows, {}, defaultSelection(p.rows), p.metadata);
+    const p = bankImportPreload('s1', report)!;
+    const req = buildBankImport(p.rows, {}, defaultSelection(p.rows));
     expect(req.transactions).toHaveLength(3);
-    expect(req.bank_sync_metadata).toEqual({
-      bank_provider_id: 'bp',
-      external_transaction_ids: ['tl-1', 'tl-2', 'tl-3'],
-    });
+    expect(ids(req)).toEqual(['tl-1', 'tl-2', 'tl-3']);
   });
 
   it('keeps the links when categories are set per row and in bulk (#182)', () => {
-    const p = bankImportPreload(report)!;
+    const p = bankImportPreload('s1', report)!;
     const picked = new Set(['tl-1', 'tl-3']);
     const edits = editSelected({ 'tl-2': { category_id: 'fun' } }, picked, { category_id: 'food' });
-    const req = buildBulkRequest(p.accountId, p.rows, edits, defaultSelection(p.rows), p.metadata);
+    const req = buildBankImport(p.rows, edits, defaultSelection(p.rows));
     expect(req.transactions.map((t) => t.category_id)).toEqual(['food', 'fun', 'food']);
-    expect(req.bank_sync_metadata?.external_transaction_ids).toEqual(['tl-1', 'tl-2', 'tl-3']);
+    expect(ids(req)).toEqual(['tl-1', 'tl-2', 'tl-3']);
   });
 
   it('keeps the links when the title, amount and date are edited and a row is skipped', () => {
-    const p = bankImportPreload(report)!;
-    const req = buildBulkRequest(
-      p.accountId,
+    const p = bankImportPreload('s1', report)!;
+    const req = buildBankImport(
       p.rows,
       {
         'tl-2': { title: 'Groceries', amount: '-13.00', date: '2026-12-02' },
         'tl-3': { title: 'Coffee' },
       },
-      new Set(['tl-3', 'tl-2']),
-      p.metadata
+      new Set(['tl-3', 'tl-2'])
     );
     expect(req.transactions.map((t) => [t.title, t.amount, t.date])).toEqual([
       ['Groceries', -13, '2026-12-02'],
       ['Coffee', -3.2, '2026-12-01'],
     ]);
-    expect(req.bank_sync_metadata?.external_transaction_ids).toEqual(['tl-2', 'tl-3']);
+    expect(ids(req)).toEqual(['tl-2', 'tl-3']);
   });
 });

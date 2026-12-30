@@ -1,5 +1,5 @@
 /** Turn a bank sync report into rows for the transactions import review. */
-import type { BankSyncMetadata, ParsedTransaction } from '@/api/types';
+import type { ParsedTransaction } from '@/api/types';
 import type {
   BankMatchesResponse,
   BankSyncReport,
@@ -28,15 +28,16 @@ export function bankTxnToParsed(txn: FetchedBankTransaction): ParsedTransaction 
 export interface BankImportPreload {
   rows: ParsedTransaction[];
   accountId: string;
-  metadata: BankSyncMetadata;
+  syncJobId: string;
 }
 
 /**
- * Rows not yet imported, with metadata parallel to them. The import keys metadata by row, so
- * editing a title or amount in the review keeps the bank link. `matches` puts the existing
- * transactions a row may already be on that row, so the review can ask (#183).
+ * Rows not yet imported. A row's `temp_id` is the bank's id for it, so editing a title or amount
+ * in the review keeps the bank link. `matches` puts the existing transactions a row may already
+ * be on that row, so the review can ask (#183).
  */
 export function bankImportPreload(
+  syncJobId: string,
   report: BankSyncReport,
   matches: BankMatchesResponse['matches'] = []
 ): BankImportPreload | null {
@@ -51,9 +52,6 @@ export function bankImportPreload(
         : bankTxnToParsed(t);
     }),
     accountId: report.account_id,
-    metadata: {
-      bank_provider_id: report.bank_provider_id,
-      external_transaction_ids: fresh.map((t) => t.external_id),
-    },
+    syncJobId,
   };
 }

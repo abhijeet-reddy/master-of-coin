@@ -55,5 +55,18 @@ outcomes its `result`.
 - **The worker checks for a queued import every 2 seconds** while it waits for the next poll
   (`wait_for_next_poll`). Other job types keep `WORKER_POLL_INTERVAL_SECS`.
 
+## Web app
+
+| Piece | Role |
+| --- | --- |
+| `lib/bankImportJobs.ts` | Remembers the imports this session started and reads one until it is finished |
+| `app/BankImportWatcher.tsx` | Mounted once. When an import finishes it refreshes what an import changes and shows a message, on any page |
+| `useImport` | One hook for both imports. With a `syncJobId` it queues a job and follows it; without one it uses `bulk-create` |
+| `BankImportPanel` | The result on the job page, failed rows first |
+
+- A bank row's `temp_id` in the review is the bank's id for it, so an edited row keeps its bank link.
+- Code that queues an import must call `trackBankImport`. Otherwise the ledger stays stale until
+  the next reload.
+
 `POST /transactions/bulk-create` and `POST /bank-providers/sync/:job_id/import` are unchanged, for
 CSV imports and API keys.

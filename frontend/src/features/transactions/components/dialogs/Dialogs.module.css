@@ -735,6 +735,12 @@
 
 /* The narrowest phones: the date needs the full line, so the status drops below it. */
 @media (max-width: 360px) {
+  /* Three step names fit side by side (#57). */
+  .step {
+    gap: 6px;
+    padding-inline: 6px;
+    letter-spacing: 0;
+  }
   .otherChoices {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -820,4 +826,32 @@
   .candidate:hover {
     box-shadow: inset 3px 0 0 var(--accent);
   }
+}
+
+/* ---------- bank import in the background (#57) ---------- */
+.importing {
+  display: grid;
+  gap: 10px;
+}
+.importingText {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
+  font: 500 var(--t-small) / 1.4 var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.importRetry {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+}
+.through {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.through svg {
+  flex: none;
 }

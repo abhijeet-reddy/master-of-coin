@@ -6,6 +6,7 @@ export enum JobType {
   BULK_SYNC = 'BULK_SYNC',
   PORTFOLIO_SYNC = 'PORTFOLIO_SYNC',
   BANK_SYNC = 'BANK_SYNC',
+  BANK_IMPORT = 'BANK_IMPORT',
 }
 
 /** Background job status values */

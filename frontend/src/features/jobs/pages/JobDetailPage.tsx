@@ -6,6 +6,7 @@ import { useSetPageMeta } from '@/app/shell/routeMeta';
 import { toApiError } from '@/api/client';
 import { JobStatus, JobType, type BackgroundJobDetail } from '@/api/types';
 import { DateStyle } from '@/lib/format';
+import { bankImportReport, importProgress } from '@/lib/bankImportJobs';
 import { usePreferences } from '@/lib/preferences';
 import {
   Button,
@@ -15,10 +16,12 @@ import {
   EmptyState,
   ErrorState,
   Panel,
+  Progress,
   Skeleton,
   Stat,
   StatGroup,
 } from '@/ui';
+import { BankImportPanel } from '../components/BankImportPanel';
 import { BankReportPanel } from '../components/BankReportPanel';
 import { DriftReportPanel } from '../components/DriftReportPanel';
 import { JobStatusBadge, ScheduleBadge } from '../components/JobBadges';
@@ -121,7 +124,9 @@ function useNow(on: boolean): number {
 function JobBody({ type, job }: { type: JobType; job: BackgroundJobDetail }) {
   const { fmt } = usePreferences();
   const active = isJobActive(job.status);
-  const done = job.status === JobStatus.COMPLETED;
+  const importing = type === JobType.BANK_IMPORT ? bankImportReport(job)?.summary : undefined;
+  // An import that stopped halfway keeps the rows it got through.
+  const done = job.status === JobStatus.COMPLETED || (!active && !!importing);
   const now = useNow(active && !!job.started_at);
   const report = useJobReport(type, job.id, done);
   const retry = useRetryJob(type);
@@ -156,7 +161,7 @@ function JobBody({ type, job }: { type: JobType; job: BackgroundJobDetail }) {
             Sync with provider
           </Button>
         ) : null}
-        {!active && !expiredBank && canRetry(type, job.input) ? (
+        {!active && !expiredBank && canRetry(type, job) ? (
           <Button
             icon={<RefreshCw aria-hidden />}
             loading={retry.isPending}
@@ -193,12 +198,15 @@ function JobBody({ type, job }: { type: JobType; job: BackgroundJobDetail }) {
 
       {active ? (
         <Panel title="Progress">
-          <div className={styles.progress} role="status">
-            <div className={styles.progressBar} aria-hidden />
+          <div className={styles.progress}>
+            <Progress label="Job progress" value={importing?.processed} max={importing?.total} />
             <p className={styles.progressText}>
-              {job.status === JobStatus.PENDING
-                ? 'Queued. The worker picks it up shortly.'
-                : 'Running. This page updates every 2 seconds.'}
+              {importing ? `${importProgress(importing)}. ` : null}
+              <span role="status">
+                {job.status === JobStatus.PENDING
+                  ? 'Queued. The worker picks it up shortly.'
+                  : 'Running. This page updates every 2 seconds.'}
+              </span>
             </p>
           </div>
         </Panel>
@@ -226,11 +234,11 @@ function JobBody({ type, job }: { type: JobType; job: BackgroundJobDetail }) {
         </Panel>
       ) : null}
 
-      {done ? <ReportSection type={type} jobId={job.id} query={report} /> : null}
+      {done ? <ReportSection type={type} job={job} query={report} /> : null}
 
       <InputPanel job={job} />
 
-      {job.result ? (
+      {job.result && !active ? (
         <Panel flush>
           <details className={styles.raw}>
             <summary>Raw result</summary>
@@ -262,11 +270,11 @@ function useExpiredBank(type: JobType, job: BackgroundJobDetail) {
 
 function ReportSection({
   type,
-  jobId,
+  job,
   query,
 }: {
   type: JobType;
-  jobId: string;
+  job: BackgroundJobDetail;
   query: ReturnType<typeof useJobReport>;
 }) {
   if (query.isPending)
@@ -300,7 +308,14 @@ function ReportSection({
     case JobType.PORTFOLIO_SYNC:
       return <PortfolioReportPanel report={data as JobReports[JobType.PORTFOLIO_SYNC]} />;
     case JobType.BANK_SYNC:
-      return <BankReportPanel jobId={jobId} report={data as JobReports[JobType.BANK_SYNC]} />;
+      return <BankReportPanel jobId={job.id} report={data as JobReports[JobType.BANK_SYNC]} />;
+    case JobType.BANK_IMPORT:
+      return (
+        <BankImportPanel
+          report={data as JobReports[JobType.BANK_IMPORT]}
+          accountId={typeof job.input?.account_id === 'string' ? job.input.account_id : ''}
+        />
+      );
   }
 }
 
@@ -309,6 +324,8 @@ const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 function inputValue(key: string, value: unknown, fmtDate: (v: string) => string): ReactNode {
   if (key === 'schedule_id' && typeof value === 'string')
     return <Link to={`/schedules/${value}`}>#{value.slice(0, 8)}</Link>;
+  if (key === 'sync_job_id' && typeof value === 'string')
+    return <Link to={`/jobs/bank-sync/${value}`}>#{value.slice(0, 8)}</Link>;
   if (key === 'account_id' && typeof value === 'string')
     return <Link to={`/accounts/${value}`}>#{value.slice(0, 8)}</Link>;
   if (key === 'bank_provider_id' && typeof value === 'string') return <BankName id={value} />;

@@ -1,18 +1,22 @@
-/** Import state machine: upload, preview (edit and pick rows), done. */
+/**
+ * Import state machine: upload, preview (edit and pick rows), done. A file is imported by one
+ * request. A bank sync is imported by a background job, with a step that follows it (#57).
+ */
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useMemo, useReducer } from 'react';
-import { keys } from '@/api/keys';
+import { retryBankImport, startBankImport } from '@/api/bankProviders';
 import { bulkCreateTransactions, parseCSV } from '@/api/statementImport';
-import type { BankSyncMetadata, BulkCreateResponse, ParsedTransaction } from '@/api/types';
+import type { BulkCreateResponse, ParsedTransaction } from '@/api/types';
+import { isFinished, trackBankImport, useBankImportJob } from '@/lib/bankImportJobs';
 import { toast } from '@/ui';
 import {
   applyEdits,
+  buildBankImport,
   buildBulkRequest,
   defaultSelection,
   editSelected,
   importSummary,
   MatchAction,
-  skippedCount,
   toggleAllRows,
   transferCounts,
   type RowChoice,
@@ -27,16 +31,32 @@ import { invalidateAfterWrite } from './useTxMutations';
 export enum ImportStep {
   Upload = 'upload',
   Preview = 'preview',
+  Importing = 'importing',
   Done = 'done',
 }
 
-export const IMPORT_STEPS = [
+export const FILE_STEPS = [
   { step: ImportStep.Upload, label: 'Upload' },
   { step: ImportStep.Preview, label: 'Review' },
   { step: ImportStep.Done, label: 'Done' },
 ] as const;
 
+export const BANK_STEPS = [
+  { step: ImportStep.Preview, label: 'Review' },
+  { step: ImportStep.Importing, label: 'Importing' },
+  { step: ImportStep.Done, label: 'Done' },
+] as const;
+
+/** Rows handed in by another feature (a bank sync), skipping the upload step. */
+export interface ImportPreload {
+  rows: ParsedTransaction[];
+  accountId: string;
+  /** The bank sync the rows came from; each row's `temp_id` is the bank's id for it. */
+  syncJobId?: string;
+}
+
 interface State {
+  /** Where the user is. A running bank import moves on by itself, see `step` below. */
   step: ImportStep;
   accountId: string;
   rows: ParsedTransaction[];
@@ -45,13 +65,16 @@ interface State {
   selected: ReadonlySet<string>;
   choices: RowChoices;
   transfers: RowTransfers;
-  metadata?: BankSyncMetadata;
+  /** The bank sync the rows came from. */
+  syncJobId?: string;
+  /** The job importing them, once it is queued. */
+  importJobId: string | null;
   result: BulkCreateResponse['data'] | null;
 }
 
 type Action =
   | { type: 'account'; accountId: string }
-  | { type: 'load'; rows: ParsedTransaction[]; accountId: string; metadata?: BankSyncMetadata }
+  | ({ type: 'load' } & ImportPreload)
   | { type: 'edit'; id: string; patch: RowEdit }
   | { type: 'editSelected'; patch: RowEdit }
   | { type: 'toggle'; id: string; on: boolean }
@@ -59,6 +82,7 @@ type Action =
   | { type: 'choose'; id: string; choice: RowChoice }
   | { type: 'markTransfer'; id: string; on: boolean; categoryId?: string }
   | { type: 'counterpart'; id: string; patch: Partial<CounterpartDraft> }
+  | { type: 'queued'; jobId: string }
   | { type: 'done'; result: BulkCreateResponse['data'] }
   | { type: 'back' }
   | { type: 'reset'; accountId?: string };
@@ -71,6 +95,7 @@ const initial = (accountId = ''): State => ({
   selected: new Set(),
   choices: {},
   transfers: {},
+  importJobId: null,
   result: null,
 });
 
@@ -118,7 +143,7 @@ function reducer(s: State, a: Action): State {
         step: ImportStep.Preview,
         rows: a.rows,
         selected: defaultSelection(a.rows),
-        metadata: a.metadata,
+        syncJobId: a.syncJobId,
       };
     case 'edit':
       return {
@@ -150,6 +175,8 @@ function reducer(s: State, a: Action): State {
       return markTransfer(s, a.id, a.on, a.categoryId);
     case 'counterpart':
       return { ...s, transfers: patchCounterpart(s, a.id, a.patch) };
+    case 'queued':
+      return { ...s, step: ImportStep.Importing, importJobId: a.jobId };
     case 'done':
       return { ...s, step: ImportStep.Done, result: a.result };
     case 'back':
@@ -157,13 +184,6 @@ function reducer(s: State, a: Action): State {
     case 'reset':
       return initial(a.accountId ?? '');
   }
-}
-
-/** Rows handed in by another feature (a bank sync), skipping the upload step. */
-export interface ImportPreload {
-  rows: ParsedTransaction[];
-  accountId: string;
-  metadata?: BankSyncMetadata;
 }
 
 const start = ({ accountId, preload }: { accountId: string; preload?: ImportPreload }): State =>
@@ -184,41 +204,37 @@ export function useImport(defaultAccountId = '', preload?: ImportPreload) {
       dispatch({ type: 'load', rows: data.transactions, accountId }),
   });
 
+  const queued = ({ job_id }: { job_id: string }) => {
+    trackBankImport(job_id);
+    dispatch({ type: 'queued', jobId: job_id });
+  };
+
   const commit = useMutation({
     mutationFn: async () => {
+      const { accountId, rows, edits, selected, choices, transfers, syncJobId } = state;
+      if (syncJobId) {
+        const request = buildBankImport(rows, edits, selected, choices, transfers);
+        queued(await startBankImport(syncJobId, request));
+        return;
+      }
       const res = await bulkCreateTransactions(
-        buildBulkRequest(
-          state.accountId,
-          state.rows,
-          state.edits,
-          state.selected,
-          state.metadata,
-          state.choices,
-          state.transfers
-        )
+        buildBulkRequest(accountId, rows, edits, selected, transfers)
       );
       if (!res.success || !res.data) throw new Error('The import did not complete.');
-      return res.data;
-    },
-    onSuccess: (data) => {
-      dispatch({ type: 'done', result: data });
+      dispatch({ type: 'done', result: res.data });
       invalidateAfterWrite(qc);
-      if (state.metadata) {
-        void qc.invalidateQueries({ queryKey: keys.bankProviders });
-        // The bank sync report re-checks which rows are imported.
-        void qc.invalidateQueries({ queryKey: keys.jobs.all });
-      }
-      const refused = data.link_errors?.length ?? 0;
-      const skipped = skippedCount(data);
-      const skippedPart = skipped ? `, ${skipped} skipped` : '';
       toast.success('Import complete', {
-        description:
-          data.linked || refused
-            ? `${data.created} imported, ${data.linked} linked${skippedPart}, ${data.failed + refused} failed.`
-            : `${data.created} imported${skippedPart}, ${data.failed} failed.`,
+        description: `${res.data.created} imported, ${res.data.failed} failed.`,
       });
     },
   });
+
+  /** Import again what the bank import did not get through. */
+  const retry = useMutation({ mutationFn: retryBankImport, onSuccess: queued });
+
+  const job = useBankImportJob(state.importJobId);
+  const step =
+    state.step === ImportStep.Importing && isFinished(job.data) ? ImportStep.Done : state.step;
 
   const view = useMemo(() => applyEdits(state.rows, state.edits), [state.rows, state.edits]);
   const summary = useMemo(
@@ -247,14 +263,16 @@ export function useImport(defaultAccountId = '', preload?: ImportPreload) {
 
   return {
     state,
+    step,
+    /** The bank import being followed. */
+    job: job.data,
     rows: view,
     summary,
     transfers,
     parse,
     commit,
+    retry,
     setAccount: (accountId: string) => dispatch({ type: 'account', accountId }),
-    load: (rows: ParsedTransaction[], accountId: string, metadata?: BankSyncMetadata) =>
-      dispatch({ type: 'load', rows, accountId, metadata }),
     edit: (id: string, patch: RowEdit) => dispatch({ type: 'edit', id, patch }),
     /** Lay one patch over every ticked row. */
     editSelected: (patch: RowEdit) => dispatch({ type: 'editSelected', patch }),

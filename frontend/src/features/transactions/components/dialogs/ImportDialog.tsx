@@ -1,23 +1,30 @@
 import { CheckCircle2, FileUp } from 'lucide-react';
 import { Fragment, useMemo, useState, type DragEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { toApiError } from '@/api/client';
+import { JobStatus } from '@/api/types';
+import { bankImportReport, importProgress } from '@/lib/bankImportJobs';
 import { usePreferences } from '@/lib/preferences';
 import {
   Badge,
   Button,
+  buttonClass,
   ButtonVariant,
   Checkbox,
   Combobox,
+  ControlSize,
   cx,
   Dialog,
   Field,
   Money,
+  Progress,
   SignDisplay,
   Tone,
   type SelectOption,
 } from '@/ui';
 import {
-  IMPORT_STEPS,
+  BANK_STEPS,
+  FILE_STEPS,
   ImportStep,
   useImport,
   type ImportApi,
@@ -28,11 +35,10 @@ import { fromApiDateTime, localDay, toApiDateTime } from '../../lib/datetime';
 import {
   hasMatches,
   importLabel,
+  importProblems,
   linkedRows,
   MatchAction,
   rowProblem,
-  skippedCount,
-  submittedRowName,
 } from '../../lib/importModel';
 import { accountOptions, categoryOptions, spendingAccounts } from '../../lib/options';
 import { AlertKind } from '../alertKind';
@@ -46,15 +52,15 @@ export interface ImportDialogProps {
   onOpenChange: (open: boolean) => void;
   accountId?: string;
   /**
-   * Rows from elsewhere (a bank sync). Skips the upload step; the metadata is kept per row, so
-   * editing a row does not drop it. Mount a fresh dialog per preload.
+   * Rows from elsewhere (a bank sync). Skips the upload step and imports in the background.
+   * Mount a fresh dialog per preload.
    */
   preload?: ImportPreload;
   title?: string;
   description?: string;
 }
 
-/** CSV import in three steps: pick an account and file, review and edit rows, done. */
+/** Import from a file (upload, review, done) or a bank sync (review, importing, done). */
 export function ImportDialog({
   open,
   onOpenChange,
@@ -64,9 +70,9 @@ export function ImportDialog({
   description = 'Upload a CSV statement from your bank, check the rows, then import.',
 }: ImportDialogProps) {
   const imp = useImport(accountId ?? '', preload);
-  const busy = imp.parse.isPending || imp.commit.isPending;
-  const step = imp.state.step;
-  const steps = preload ? IMPORT_STEPS.filter((s) => s.step !== ImportStep.Upload) : IMPORT_STEPS;
+  const busy = imp.parse.isPending || imp.commit.isPending || imp.retry.isPending;
+  const step = imp.step;
+  const steps = preload ? BANK_STEPS : FILE_STEPS;
   const stepIndex = steps.findIndex((s) => s.step === step);
   const [file, setFile] = useState<File | null>(null);
   const links = linkedRows(imp.state.rows, imp.state.choices).size;
@@ -108,9 +114,16 @@ export function ImportDialog({
           {importLabel(imp.summary.total, links)}
         </Button>
       </>
+    ) : step === ImportStep.Importing ? (
+      <>
+        <OpenJob imp={imp} />
+        <Button onClick={() => onOpenChange(false)}>Close</Button>
+      </>
     ) : (
       <>
-        {preload ? null : (
+        {preload ? (
+          <OpenJob imp={imp} />
+        ) : (
           <Button
             onClick={() => {
               setFile(null);
@@ -131,7 +144,10 @@ export function ImportDialog({
       open={open}
       onOpenChange={(o) => !busy && onOpenChange(o)}
       title={title}
-      description={description}
+      // It explains the review, so it goes once the rows are sent.
+      description={
+        step === ImportStep.Upload || step === ImportStep.Preview ? description : undefined
+      }
       wide={step === ImportStep.Preview}
       footer={footer}
     >
@@ -152,7 +168,8 @@ export function ImportDialog({
       </ol>
       {step === ImportStep.Upload ? <UploadStep imp={imp} file={file} onFile={setFile} /> : null}
       {step === ImportStep.Preview ? <PreviewStep imp={imp} /> : null}
-      {step === ImportStep.Done ? <DoneStep imp={imp} /> : null}
+      {step === ImportStep.Importing ? <ImportingStep imp={imp} /> : null}
+      {step === ImportStep.Done ? preload ? <BankDone imp={imp} /> : <FileDone imp={imp} /> : null}
     </Dialog>
   );
 }
@@ -256,7 +273,7 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
           <dt>Transfers</dt>
           <dd>{imp.transfers.total}</dd>
         </div>
-        {imp.state.metadata ? (
+        {imp.state.syncJobId ? (
           <div>
             <dt>To link</dt>
             <dd>{linkedRows(imp.state.rows, choices).size}</dd>
@@ -472,50 +489,113 @@ function BulkCategory({ imp, options }: { imp: ImportApi; options: SelectOption[
   );
 }
 
-function DoneStep({ imp }: { imp: ImportApi }) {
-  const r = imp.state.result;
-  if (!r) return null;
-  const refused = r.link_errors ?? [];
-  const skipped = skippedCount(r);
-  const title = (externalId: string) => {
-    const i = imp.state.metadata?.external_transaction_ids.indexOf(externalId) ?? -1;
-    return imp.rows[i]?.title ?? 'A bank row';
-  };
+function OpenJob({ imp }: { imp: ImportApi }) {
+  return (
+    <Link
+      to={`/jobs/bank-import/${imp.state.importJobId}`}
+      className={buttonClass(ButtonVariant.Ghost, ControlSize.Md)}
+    >
+      Open job
+    </Link>
+  );
+}
+
+/** A bank import that is queued or running. It goes on without this dialog. */
+function ImportingStep({ imp }: { imp: ImportApi }) {
+  const s = bankImportReport(imp.job)?.summary;
   return (
     <div className={styles.form}>
-      <FormAlert kind={r.failed || refused.length || skipped ? AlertKind.Warn : AlertKind.Info}>
+      <div className={styles.importing}>
+        <Progress label="Import progress" value={s?.processed} max={s?.total} />
+        <p className={styles.importingText}>
+          <span role="status">{s ? 'Importing' : 'Waiting to start'}</span>
+          {s ? <span>{importProgress(s)}</span> : null}
+        </p>
+      </div>
+      <p className={styles.hint}>
+        You can close this. The import carries on, and you get a message when it is finished.
+      </p>
+    </div>
+  );
+}
+
+const transfersPart = (n: number) => (n ? `, ${n} as ${n === 1 ? 'a transfer' : 'transfers'}` : '');
+
+function FileDone({ imp }: { imp: ImportApi }) {
+  const r = imp.state.result;
+  if (!r) return null;
+  return (
+    <div className={styles.form}>
+      <FormAlert kind={r.failed ? AlertKind.Warn : AlertKind.Info}>
         {r.created} {r.created === 1 ? 'transaction' : 'transactions'} imported
-        {r.transfers ? `, ${r.transfers} as ${r.transfers === 1 ? 'a transfer' : 'transfers'}` : ''}
-        {r.linked ? `, ${r.linked} linked to transactions you already had` : ''}
-        {refused.length ? `, ${refused.length} not linked` : ''}
-        {skipped ? `, ${skipped} skipped` : ''}
+        {transfersPart(r.transfers)}
         {r.failed ? `, ${r.failed} failed.` : '.'}
       </FormAlert>
-      {refused.length ? (
-        <>
-          <ul className={styles.hint}>
-            {refused.map((e) => (
-              <li key={e.external_transaction_id}>
-                {title(e.external_transaction_id)}: {e.error}
-              </li>
-            ))}
-          </ul>
-          <p className={styles.hint}>Nothing changed for these. Open the review again to decide.</p>
-        </>
+      {r.failed ? null : <AllThrough />}
+    </div>
+  );
+}
+
+const AllThrough = () => (
+  <p className={cx(styles.hint, styles.through)}>
+    <CheckCircle2 aria-hidden size={14} /> Everything went through. The ledger is up to date.
+  </p>
+);
+
+/** Problems listed here; the job page has them all. */
+const MAX_PROBLEMS = 10;
+
+function BankDone({ imp }: { imp: ImportApi }) {
+  const report = bankImportReport(imp.job);
+  const s = report?.summary;
+  const stopped = imp.job?.status === JobStatus.FAILED;
+  const problems = report ? importProblems(report, imp.rows) : [];
+  const more = problems.length - MAX_PROBLEMS;
+  return (
+    <div className={styles.form}>
+      {stopped ? (
+        <FormAlert>
+          {s?.processed ? `The import stopped after ${importProgress(s)}. ` : ''}
+          {imp.job?.error}
+        </FormAlert>
       ) : null}
-      {r.errors?.length ? (
+      {s && (s.processed || !stopped) ? (
+        <FormAlert kind={problems.length ? AlertKind.Warn : AlertKind.Info}>
+          {s.created} {s.created === 1 ? 'transaction' : 'transactions'} imported
+          {transfersPart(s.transfers)}
+          {s.linked ? `, ${s.linked} linked to transactions you already had` : ''}
+          {s.skipped ? `, ${s.skipped} skipped` : ''}
+          {s.failed ? `, ${s.failed} failed` : ''}.
+        </FormAlert>
+      ) : null}
+      {problems.length ? (
         <ul className={styles.hint}>
-          {r.errors.map((e) => (
-            <li key={e.index}>
-              {submittedRowName(imp.rows, imp.state.selected, e.index)}: {e.error}
+          {problems.slice(0, MAX_PROBLEMS).map((p, i) => (
+            <li key={`${p.id}-${i}`}>
+              {p.name}: {p.reason}
             </li>
           ))}
+          {more > 0 ? <li>And {more} more. Open the job to see every row.</li> : null}
         </ul>
-      ) : refused.length ? null : (
-        <p className={styles.hint}>
-          <CheckCircle2 aria-hidden size={14} /> Everything went through. The ledger is up to date.
-        </p>
+      ) : stopped ? null : (
+        <AllThrough />
       )}
+      {stopped || s?.failed ? (
+        <div className={styles.importRetry}>
+          <p className={styles.hint}>
+            Nothing changed for {stopped ? 'the rows that are left' : 'the failed rows'}. Try them
+            again, or open the review again to change them.
+          </p>
+          <Button
+            size={ControlSize.Sm}
+            loading={imp.retry.isPending}
+            onClick={() => imp.state.importJobId && imp.retry.mutate(imp.state.importJobId)}
+          >
+            Try again
+          </Button>
+        </div>
+      ) : null}
+      {imp.retry.isError ? <FormAlert>{toApiError(imp.retry.error).message}</FormAlert> : null}
     </div>
   );
 }

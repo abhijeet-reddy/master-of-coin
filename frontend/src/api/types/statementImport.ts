@@ -55,14 +55,6 @@ export interface ParseResponse {
   errors?: string[];
 }
 
-/** Bank sync metadata to link imported transactions to their external bank IDs */
-export interface BankSyncMetadata {
-  bank_provider_id: string;
-  external_transaction_ids: string[];
-  /** Bank rows to attach to transactions that already exist; nothing is created for these. */
-  links?: Array<{ external_transaction_id: string; transaction_id: string }>;
-}
-
 export interface BulkCreateRequest {
   account_id: string;
   transactions: Array<{
@@ -75,8 +67,6 @@ export interface BulkCreateRequest {
     /** Makes the row one side of a transfer; same fields as convert-to-transfer. */
     transfer?: ConvertToTransferRequest;
   }>;
-  /** Optional bank sync metadata for creating bank_sync_records alongside transactions */
-  bank_sync_metadata?: BankSyncMetadata;
 }
 
 export interface BulkCreateResponse {
@@ -87,14 +77,5 @@ export interface BulkCreateResponse {
     transfers: number;
     failed: number;
     transactions: unknown[]; // TransactionResponse[]
-    errors?: Array<{
-      index: number;
-      error: string;
-    }>;
-    linked: number;
-    link_errors?: Array<{
-      external_transaction_id: string;
-      error: string;
-    }>;
   };
 }

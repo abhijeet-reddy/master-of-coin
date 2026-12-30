@@ -578,10 +578,12 @@ pub fn classify(
                 transaction_title: txn.transaction_title.clone(),
                 transaction_date: txn.transaction_date,
                 local_amount: format!("{:.2}", txn.transaction_amount),
-                local_total: txn
-                    .debt
-                    .as_ref()
-                    .map(|_| format!("{:.2}", as_expense(&txn).cost())),
+                local_total: {
+                    // Named only when it can differ from the transaction's own amount.
+                    let cost = as_expense(&txn).cost();
+                    (txn.debt.is_some() || cost != txn.transaction_amount.abs())
+                        .then(|| format!("{cost:.2}"))
+                },
                 local_currency: Some(txn.currency.as_str().to_string()),
                 external_expense_id: external_expense.external_expense_id.clone(),
                 external_description: external_expense.description.clone(),
@@ -688,6 +690,7 @@ fn expense_key(expense: &ExternalExpenseDetail) -> ExpenseKey<'_> {
 
 /// A transaction as each provider should hold it: whole, with only the people who are there.
 /// The others' shares are then part of the user's own, as they are in the expense a sync sends.
+/// Of a repayment they are left out of it.
 fn per_provider(txn: &LocalTransactionGroup) -> Vec<(SplitProviderType, LocalTransactionGroup)> {
     let mut splits: BTreeMap<SplitProviderType, Vec<LocalSplitRow>> = BTreeMap::new();
     for split in &txn.splits {

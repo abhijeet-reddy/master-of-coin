@@ -3,6 +3,13 @@
 **Requirements**: [requirements.md](./requirements.md)
 **Date**: 2026-04-12
 
+> **Changed by #363:** the sections below send the whole transaction amount as each person's
+> `paid_share`, which is only right for one person repaying all of it. Each person's paid
+> share is now their own split, and the cost and the user's `owed_share` are the total of the
+> splits on that provider. People without a provider link are left out instead of refused.
+> The rule is `LocalExpense` in `backend/src/services/split_comparison.rs`, for the push, the
+> comparison and the pull.
+
 ## 1. Overview
 
 The fix is entirely in the backend [`split_sync_service.rs`](../../backend/src/services/split_sync_service.rs). When a transaction on a regular account has a **positive amount** (income) and splits, the sync needs to treat the **split person as the Splitwise payer** instead of the current user.

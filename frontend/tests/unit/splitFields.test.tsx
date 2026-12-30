@@ -92,6 +92,7 @@ const { SplitFields } = await import('@/features/transactions/components/dialogs
 
 /** Renders the real component over a real form, and exposes the live `splits` values. */
 function mountWith(defaults: {
+  kind?: 'expense' | 'income';
   amount: string;
   split_group_id: string;
   splits: { person_id: string; amount: string }[];
@@ -101,6 +102,7 @@ function mountWith(defaults: {
   function Host() {
     const form = useForm({
       defaultValues: {
+        kind: defaults.kind ?? 'expense',
         amount: defaults.amount,
         split_enabled: true,
         split_group_id: defaults.split_group_id,
@@ -421,6 +423,28 @@ describe('SplitFields, unlinked people (#147)', () => {
     fireEvent.click(getAllByRole('combobox')[0]);
     fireEvent.click(getByText('Trip'));
     await waitFor(() => expect(warning()).toContain('Bob and Cal are not linked'));
+  });
+
+  it('says that only the unlinked part of money that came in stays unsynced (#363)', async () => {
+    const { getByLabelText } = mountWith({ ...free('p1', 'p2'), kind: 'income' });
+    expect(warning()).toBe(
+      'Bob is not linked to a split provider, so their part will save but not sync. ' +
+        'The rest of this split still syncs.'
+    );
+
+    // Nobody left who is linked: nothing syncs.
+    fireEvent.click(getByLabelText('Remove person 1'));
+    await waitFor(() => expect(warning()).toContain('this transaction will save but not sync'));
+  });
+
+  it('does not refuse money that came in from people on two providers (#363)', () => {
+    const { container } = mountWith({
+      ...free('p1', 'p4'),
+      kind: 'income',
+      split_group_id: 'gLinked',
+    });
+    expect(warning()).toBeNull();
+    expect(container.textContent).not.toContain('Some members of Flat');
   });
 
   it('says nothing when everyone is linked, or for a row with nobody picked', () => {

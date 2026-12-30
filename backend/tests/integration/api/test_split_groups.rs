@@ -61,6 +61,7 @@ mod drift;
 mod external_writes;
 mod import_group;
 mod pull;
+mod repayments;
 mod splitpro_replies;
 mod splitwise_friends;
 mod splitwise_marker;

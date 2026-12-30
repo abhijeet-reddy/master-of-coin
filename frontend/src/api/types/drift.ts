@@ -53,7 +53,7 @@ export interface DriftedItem {
   transaction_title: string;
   transaction_date: string;
   local_amount: string;
-  /** The whole expense, when someone else paid it and local_amount is only the user's share */
+  /** The whole expense, when it differs from local_amount: paid by others, or part of a payment */
   local_total?: string;
   /** Both currencies are missing in reports from before they were compared */
   local_currency?: string;

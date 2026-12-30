@@ -58,7 +58,7 @@ export function SplitMismatchDialog({ result, onClose, onResolve, resolving, err
               <Money amount={r.local_total} currency={currency} sign={SignDisplay.Never} />,
               provider{' '}
               <Money amount={r.external_total} currency={currency} sign={SignDisplay.Never} />.
-              Pulling also updates this transaction&apos;s amount.
+              Pulling can also change this transaction&apos;s amount.
             </FormAlert>
           ) : null}
           <div className={styles.compare}>

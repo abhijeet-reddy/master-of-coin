@@ -30,14 +30,14 @@ use crate::schema::{
 use crate::services::external_writes::provider_name;
 use crate::services::http_clients::ProviderClients;
 use crate::services::preferences_service;
-use crate::services::split_comparison::{DebtDetails, LocalExpense};
+use crate::services::split_comparison::{DebtDetails, LocalExpense, is_repayment};
 use crate::services::split_provider::{
     CreateExternalExpense, CreateExternalGroup, ExpenseUser, ExternalExpenseDetail, ExternalGroup,
     ExternalGroupMember, SplitProvider, SplitProviderError, UpdateExternalExpense, all_providers,
 };
 use crate::services::split_sync_lock::SplitSyncLocks;
 use crate::services::transaction_rules as rules;
-use crate::types::{CurrencyCode, SplitProviderType};
+use crate::types::{AccountType, CurrencyCode, SplitProviderType};
 use crate::utils::encryption;
 
 /// Maximum number of retry attempts for failed syncs
@@ -1478,6 +1478,10 @@ impl SplitSyncService {
     ///
     /// A person mapped to a DIFFERENT provider is not "unmapped" here; that row is in
     /// another provider's bucket and the split-group validation handles mixing.
+    ///
+    /// A repayment is not refused (#363): its expense holds only the parts of the people on
+    /// the provider, so leaving someone out changes nobody else's share. It still is when an
+    /// expense may already hold the unmapped person's part, which a push would take out.
     fn refuse_unmapped_splits(
         &self,
         transaction_id: Uuid,
@@ -1505,6 +1509,35 @@ impl SplitSyncService {
 
         if unmapped.is_empty() {
             return Ok(());
+        }
+
+        let (amount, account_type) = transactions::table
+            .find(transaction_id)
+            .inner_join(accounts::table)
+            .select((transactions::amount, accounts::type_))
+            .first::<(BigDecimal, AccountType)>(&mut conn)?;
+        if is_repayment(&amount, account_type) {
+            let mut records = Vec::new();
+            for split in &unmapped {
+                records.extend(SplitSyncRecordRepository::find_by_split_id(
+                    &self.pool, split.id,
+                )?);
+            }
+            records.retain(|r| r.split_provider_id == provider_id);
+            let was_sent = records
+                .iter()
+                .any(|r| r.external_expense_id.is_some() || r.create_unconfirmed);
+            if !was_sent {
+                // An earlier refusal is over: these people are simply not on the provider.
+                let refused: Vec<Uuid> = records.iter().map(|r| r.id).collect();
+                SplitSyncRecordRepository::set_status_for_ids(
+                    &self.pool,
+                    &refused,
+                    SyncStatus::Deleted,
+                    None,
+                )?;
+                return Ok(());
+            }
         }
 
         let person_ids: Vec<Uuid> = unmapped.iter().map(|split| split.person_id).collect();
@@ -1601,6 +1634,7 @@ impl SplitSyncService {
     async fn resolve_group_id_for_push(
         &self,
         transaction: &Transaction,
+        account_type: AccountType,
         provider_id: Uuid,
         provider: &Arc<dyn SplitProvider>,
         credentials: &serde_json::Value,
@@ -1651,9 +1685,15 @@ impl SplitSyncService {
         //    Since #106 a row mapped NOWHERE is already refused, for every push, by
         //    `refuse_unmapped_splits` before this runs, so in practice only the
         //    "mapped to another provider" case reaches this check.
-        let all_rows =
+        //
+        //    A repayment has no share to lose: each provider gets the parts of its own
+        //    people and nothing of the others' falls to the user (#363).
+        let all_rows = if is_repayment(&transaction.amount, account_type) {
+            Vec::new()
+        } else {
             repositories::transaction::list_splits_for_transaction(&self.pool, transaction.id)
-                .await?;
+                .await?
+        };
         let pushed_ids: std::collections::HashSet<Uuid> =
             pushed.iter().map(|(split, _)| split.id).collect();
 
@@ -1876,6 +1916,7 @@ impl SplitSyncService {
         let group_id = match self
             .resolve_group_id_for_push(
                 transaction,
+                account.account_type,
                 provider_id,
                 provider,
                 &credentials,
@@ -2004,7 +2045,7 @@ impl SplitSyncService {
         }
     }
 
-    /// Who paid and who owes what on the expense a create sends for `splits`, and its cost.
+    /// Who paid and who owes what on the expense a push sends for `splits`, and its cost.
     async fn expense_users_and_cost(
         &self,
         transaction: &Transaction,
@@ -2041,10 +2082,20 @@ impl SplitSyncService {
                     self.build_debt_expense_users(transaction, splits, payer_external_id)?;
                 Ok((users, transaction.amount.abs().to_string()))
             }
-        } else if transaction.amount > BigDecimal::from(0) {
-            // Income transaction on regular account: friend is the payer on Splitwise
-            let users = self.build_income_expense_users(transaction, splits, payer_external_id)?;
-            Ok((users, transaction.amount.abs().to_string()))
+        } else if is_repayment(&transaction.amount, account.account_type) {
+            // Each person paid their own part. The rest of the payment, and the parts of
+            // people who are not on this provider, are not in this expense (#363).
+            let repaid = Self::as_expense(transaction, account.currency, splits);
+            let users = repaid
+                .shares(payer_external_id)
+                .into_iter()
+                .map(|share| ExpenseUser {
+                    external_user_id: share.external_user_id,
+                    paid_share: format!("{:.2}", share.paid),
+                    owed_share: format!("{:.2}", share.owed),
+                })
+                .collect();
+            Ok((users, format!("{:.2}", repaid.cost())))
         } else {
             let users = self.build_expense_users(transaction, splits, payer_external_id)?;
             Ok((users, transaction.amount.abs().to_string()))
@@ -2130,42 +2181,9 @@ impl SplitSyncService {
             .first::<Account>(&mut conn)?;
         drop(conn);
 
-        // Build expense users — swap payer for DEBT account transactions
-        let is_debt = account.account_type == crate::types::AccountType::Debt;
-        let (users, expense_cost) = if is_debt {
-            // Fetch debt metadata for full expense details
-            let debt_meta = repositories::debt_transaction_metadata::find_by_transaction_id(
-                &self.pool,
-                transaction.id,
-            )
+        let (users, expense_cost) = self
+            .expense_users_and_cost(transaction, &account, &splits, &payer_external_id)
             .await?;
-
-            if let Some(meta) = debt_meta {
-                if let Some(ref participants_json) = meta.expense_participants {
-                    let participants: Vec<ExpenseParticipantInput> =
-                        serde_json::from_value(participants_json.clone()).unwrap_or_default();
-                    let cost = format!("{:.2}", meta.total_cost);
-                    let users = expense_users_from_participants(&participants, &cost);
-                    (users, cost)
-                } else {
-                    let users =
-                        self.build_debt_expense_users(transaction, &splits, &payer_external_id)?;
-                    (users, transaction.amount.abs().to_string())
-                }
-            } else {
-                let users =
-                    self.build_debt_expense_users(transaction, &splits, &payer_external_id)?;
-                (users, transaction.amount.abs().to_string())
-            }
-        } else if transaction.amount > BigDecimal::from(0) {
-            // Income transaction on regular account: friend is the payer on Splitwise
-            let users =
-                self.build_income_expense_users(transaction, &splits, &payer_external_id)?;
-            (users, transaction.amount.abs().to_string())
-        } else {
-            let users = self.build_expense_users(transaction, &splits, &payer_external_id)?;
-            (users, transaction.amount.abs().to_string())
-        };
 
         // Resolve and validate the split group on the update path too.
         //
@@ -2176,6 +2194,7 @@ impl SplitSyncService {
         let group_id = match self
             .resolve_group_id_for_push(
                 transaction,
+                account.account_type,
                 provider_id,
                 provider,
                 &credentials,
@@ -2549,26 +2568,6 @@ impl SplitSyncService {
         Ok(users)
     }
 
-    /// Build expense users for an income transaction on a regular account.
-    ///
-    /// For income transactions (positive amount), the **friend** (split person) is the
-    /// payer on Splitwise, and the current user "owes" the payment amount.
-    /// This is the same structure as debt transactions on Splitwise.
-    ///
-    /// For an income of +87.05 EUR (friend paid me):
-    /// - Friend: paid_share = 87.05, owed_share = 0
-    /// - Current user: paid_share = 0, owed_share = 87.05
-    fn build_income_expense_users(
-        &self,
-        transaction: &Transaction,
-        splits: &[(TransactionSplit, PersonSplitConfig)],
-        current_user_external_id: &str,
-    ) -> ApiResult<Vec<ExpenseUser>> {
-        // Reuse the debt expense users logic - same Splitwise structure:
-        // friend is the payer, current user owes the amount
-        self.build_debt_expense_users(transaction, splits, current_user_external_id)
-    }
-
     /// Find matching expenses on the split provider for a transaction
     ///
     /// Searches the provider for expenses that match the transaction's amount and date.
@@ -2632,10 +2631,9 @@ impl SplitSyncService {
             let provider_model = split_providers::table
                 .find(provider_id)
                 .first::<SplitProviderModel>(&mut conn)?;
-            let currency = accounts::table
+            let account = accounts::table
                 .find(transaction.account_id)
-                .select(accounts::currency)
-                .first::<CurrencyCode>(&mut conn)?;
+                .first::<Account>(&mut conn)?;
 
             let provider = self
                 .providers
@@ -2685,16 +2683,20 @@ impl SplitSyncService {
                 .await
             {
                 Ok(page) => {
-                    // Filter by matching total amount (numeric) in the same currency, and
-                    // exclude expenses already claimed by another transaction
-                    let tx_abs_amount = transaction.amount.abs();
+                    // Filter by the cost a push would send (numeric) in the same currency,
+                    // and exclude expenses already claimed by another transaction
+                    let local_cost = if is_repayment(&transaction.amount, account.account_type) {
+                        Self::as_expense(transaction, account.currency, splits_group).cost()
+                    } else {
+                        transaction.amount.abs()
+                    };
                     for expense in page.expenses {
                         let cost_matches = expense
                             .cost
                             .parse::<BigDecimal>()
-                            .map(|c| c == tx_abs_amount)
+                            .map(|c| c == local_cost)
                             .unwrap_or(false)
-                            && expense.currency_code == currency.as_str();
+                            && expense.currency_code == account.currency.as_str();
                         if cost_matches && !claimed_by_others.contains(&expense.external_expense_id)
                         {
                             all_matches.push(expense);
@@ -3053,18 +3055,19 @@ impl SplitSyncService {
         // Get the payer's info (current user) from provider credentials
         let payer_info = self.get_payer_info(provider_id)?;
         let is_income = transaction.amount > BigDecimal::from(0);
+        let local_total = Self::as_expense(&transaction, account.currency, &splits_group).cost();
 
         // Build local user shares for comparison/display (including payer)
         let mut local_shares: Vec<serde_json::Value> = Vec::new();
 
         if is_income {
             // Income transaction: friend paid me.
-            // On Splitwise: friend has owed_share=0 (they paid), I have owed_share=|amount|.
+            // On Splitwise: friend has owed_share=0 (they paid), I owe what they paid.
             // Show local shares with the same perspective.
             local_shares.push(serde_json::json!({
                 "external_user_id": payer_info.0,
                 "person_name": payer_info.1,
-                "owed_share": transaction.amount.abs().to_string(),
+                "owed_share": local_total.to_string(),
             }));
 
             for (split, config) in &splits_group {
@@ -3145,7 +3148,7 @@ impl SplitSyncService {
 
                 // Splits differ — return mismatch
                 return self.build_mismatch_response(
-                    &transaction,
+                    &local_total,
                     &splits_group,
                     provider_id,
                     &expense,
@@ -3207,7 +3210,7 @@ impl SplitSyncService {
         // Step 4: Amount matches but splits differ -> mismatch
         let first_match = &matches[0];
         self.build_mismatch_response(
-            &transaction,
+            &local_total,
             &splits_group,
             provider_id,
             first_match,
@@ -3396,7 +3399,7 @@ impl SplitSyncService {
     /// Build a mismatch JSON response and record mismatch status on sync records.
     fn build_mismatch_response(
         &self,
-        transaction: &Transaction,
+        local_total: &BigDecimal,
         splits_group: &[(TransactionSplit, PersonSplitConfig)],
         provider_id: Uuid,
         expense: &ExternalExpenseDetail,
@@ -3417,10 +3420,9 @@ impl SplitSyncService {
             .collect();
 
         // Check if totals differ (numeric comparison to handle "124.00" vs "124.0")
-        let local_total_bd = transaction.amount.abs();
         let external_total_bd = expense.cost.parse::<BigDecimal>().unwrap_or_default();
-        let totals_differ = local_total_bd != external_total_bd;
-        let local_total = local_total_bd.to_string();
+        let totals_differ = *local_total != external_total_bd;
+        let local_total = local_total.to_string();
         let external_total = expense.cost.clone();
 
         let error_msg = if totals_differ {
@@ -3722,7 +3724,7 @@ impl SplitSyncService {
             if turned && splits_after.len() > splits_group.len() {
                 return Err(refused(
                     "the money goes the other way in it, and the transaction is also \
-                     shared on another provider"
+                     shared with someone who isn't in it"
                         .to_string(),
                 ));
             }
@@ -3770,16 +3772,26 @@ impl SplitSyncService {
         external_expense: &ExternalExpenseDetail,
         owner_external_id: &str,
     ) -> bool {
+        Self::as_expense(transaction, currency, local_splits)
+            .agrees_with(external_expense, owner_external_id)
+    }
+
+    /// A transaction on a regular account as one provider's expense, with the splits of the
+    /// people who are there.
+    fn as_expense<'a>(
+        transaction: &'a Transaction,
+        currency: CurrencyCode,
+        splits: &'a [(TransactionSplit, PersonSplitConfig)],
+    ) -> LocalExpense<'a> {
         LocalExpense {
             amount: &transaction.amount,
             currency,
-            splits: local_splits
+            splits: splits
                 .iter()
                 .map(|(split, config)| (config.external_user_id.as_str(), &split.amount))
                 .collect(),
             debt: None,
         }
-        .agrees_with(external_expense, owner_external_id)
     }
 
     /// Get the payer's external user ID and display name from provider credentials.

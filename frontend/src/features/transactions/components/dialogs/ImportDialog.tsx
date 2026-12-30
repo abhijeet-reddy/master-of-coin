@@ -3,7 +3,7 @@ import { Fragment, useMemo, useState, type DragEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { toApiError } from '@/api/client';
 import { JobStatus } from '@/api/types';
-import { bankImportReport, importProgress } from '@/lib/bankImportJobs';
+import { bankImportReport, importProgress, isFinished } from '@/lib/bankImportJobs';
 import { usePreferences } from '@/lib/preferences';
 import {
   Badge,
@@ -30,6 +30,7 @@ import {
   type ImportApi,
   type ImportPreload,
 } from '../../hooks/useImport';
+import { useSplitSending } from '../../hooks/useSplitSending';
 import { useAccounts, useCategories } from '../../hooks/useTxQueries';
 import { fromApiDateTime, localDay, toApiDateTime } from '../../lib/datetime';
 import {
@@ -43,7 +44,9 @@ import {
 import { accountOptions, categoryOptions, spendingAccounts } from '../../lib/options';
 import { AlertKind } from '../alertKind';
 import { FormAlert } from '../FormAlert';
+import { BulkSplit } from './BulkSplit';
 import { MatchIcon, MatchPicker } from './MatchPicker';
+import { SplitPicker, SplitToggle } from './SplitPicker';
 import { TransferPicker, TransferToggle } from './TransferPicker';
 import styles from './Dialogs.module.css';
 
@@ -106,7 +109,10 @@ export function ImportDialog({
         <Button
           variant={ButtonVariant.Primary}
           disabled={
-            imp.summary.total + links === 0 || imp.summary.invalid > 0 || imp.transfers.open > 0
+            imp.summary.total + links === 0 ||
+            imp.summary.invalid > 0 ||
+            imp.transfers.open > 0 ||
+            imp.splits.problems.length > 0
           }
           loading={imp.commit.isPending}
           onClick={() => imp.commit.mutate()}
@@ -239,7 +245,9 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
   const account = accounts.data?.find((a) => a.id === imp.state.accountId);
   const currency = account ? String(account.currency) : prefs.default_currency;
   const s = imp.summary;
-  const { selected, choices, transfers } = imp.state;
+  const { selected, choices, transfers, splits } = imp.state;
+  // One editor at a time, so a list of split rows stays a list.
+  const [editing, setEditing] = useState<string | null>(null);
   // Rows with matches are decided one by one, so "select all" is about the others.
   const plain = imp.rows.filter((r) => !hasMatches(r));
   const all = plain.length > 0 && plain.every((r) => selected.has(r.temp_id));
@@ -273,6 +281,22 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
           <dt>Transfers</dt>
           <dd>{imp.transfers.total}</dd>
         </div>
+        {imp.splits.shared > 0 ? (
+          <div>
+            <dt>Others owe</dt>
+            <dd>
+              <Money amount={imp.splits.shared} currency={currency} sign={SignDisplay.Never} />
+            </dd>
+          </div>
+        ) : null}
+        {imp.splits.repaid > 0 ? (
+          <div>
+            <dt>Paid back</dt>
+            <dd>
+              <Money amount={imp.splits.repaid} currency={currency} sign={SignDisplay.Never} />
+            </dd>
+          </div>
+        ) : null}
         {imp.state.syncJobId ? (
           <div>
             <dt>To link</dt>
@@ -305,6 +329,7 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
         </FormAlert>
       ) : null}
       <BulkCategory imp={imp} options={categoryChoices} />
+      <BulkSplit imp={imp} onApplied={() => setEditing(null)} />
       <div className={styles.tableWrap}>
         <table className={styles.preview}>
           <thead>
@@ -324,7 +349,7 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
                 Amount
               </th>
               <th scope="col">Status</th>
-              <th scope="col">Transfer</th>
+              <th scope="col">Mark as</th>
             </tr>
           </thead>
           <tbody>
@@ -335,6 +360,7 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
               // A linked row creates nothing, so there is nothing to edit on it.
               const linked = choice?.action === MatchAction.Link;
               const moving = on && !!transfers[r.temp_id];
+              const shared = on && !!splits[r.temp_id];
               const off = ask ? choice?.action === MatchAction.Skip : !on;
               const problem =
                 rowProblem(r) ??
@@ -346,7 +372,7 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
                     className={cx(
                       off && styles.rowOff,
                       on && problem && styles.rowBad,
-                      (ask || moving) && styles.rowAsk
+                      (ask || moving || shared) && styles.rowAsk
                     )}
                   >
                     <td>
@@ -426,11 +452,14 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
                       </span>
                     </td>
                     <td>
-                      <TransferToggle imp={imp} row={r} n={n} />
+                      <span className={styles.marks}>
+                        <TransferToggle imp={imp} row={r} n={n} />
+                        <SplitToggle imp={imp} row={r} n={n} onOpen={() => setEditing(r.temp_id)} />
+                      </span>
                     </td>
                   </tr>
                   {ask ? (
-                    <tr className={cx(styles.matchRow, moving && styles.rowAsk)}>
+                    <tr className={cx(styles.matchRow, (moving || shared) && styles.rowAsk)}>
                       <td colSpan={7}>
                         <MatchPicker imp={imp} row={r} n={n} currency={currency} />
                       </td>
@@ -443,6 +472,20 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
                       </td>
                     </tr>
                   ) : null}
+                  {shared ? (
+                    <tr className={styles.transferRow}>
+                      <td colSpan={7}>
+                        <SplitPicker
+                          imp={imp}
+                          row={r}
+                          n={n}
+                          currency={currency}
+                          open={editing === r.temp_id}
+                          onToggle={() => setEditing(editing === r.temp_id ? null : r.temp_id)}
+                        />
+                      </td>
+                    </tr>
+                  ) : null}
                 </Fragment>
               );
             })}
@@ -452,11 +495,22 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
       <p className={cx(styles.hint, styles.importStatus)} role="status">
         {imp.transfers.open
           ? `${imp.transfers.open} ${imp.transfers.open === 1 ? 'transfer is' : 'transfers are'} not finished. Pick the other account, then link a transaction or create one.`
-          : null}
+          : splitStatus(imp.splits.problems)}
       </p>
-      {imp.commit.isError ? <FormAlert>{toApiError(imp.commit.error).message}</FormAlert> : null}
+      {imp.commit.isError && !toApiError(imp.commit.error).isDeclined ? (
+        <FormAlert>{toApiError(imp.commit.error).message}</FormAlert>
+      ) : null}
     </div>
   );
+}
+
+/** The first row whose split can't be imported, by name, and how many more there are. */
+function splitStatus([first, ...more]: ImportApi['splits']['problems']): string | null {
+  if (!first) return null;
+  const others = more.length
+    ? ` ${more.length} more ${more.length === 1 ? 'split needs' : 'splits need'} a look.`
+    : '';
+  return `Row ${first.n}, ${first.title}: ${first.reason}.${others}`;
 }
 
 /** Sets one category on every ticked row, and says what it did. */
@@ -531,8 +585,32 @@ function FileDone({ imp }: { imp: ImportApi }) {
         {transfersPart(r.transfers)}
         {r.failed ? `, ${r.failed} failed.` : '.'}
       </FormAlert>
-      {r.failed ? null : <AllThrough />}
+      {r.split_sync_job_id ? (
+        <SplitsSending jobId={r.split_sync_job_id} />
+      ) : r.failed ? null : (
+        <AllThrough />
+      )}
     </div>
+  );
+}
+
+/** The imported splits on their way to the split providers. It goes on without this dialog. */
+function SplitsSending({ jobId }: { jobId: string }) {
+  const { job, sent, failed } = useSplitSending(jobId);
+  if (job && !failed && job.status === JobStatus.COMPLETED) return <AllThrough />;
+  const link = <Link to={`/jobs/sync/${jobId}`}>Open the job</Link>;
+  if (!isFinished(job))
+    return (
+      <p className={styles.hint} role="status">
+        Sending the splits to your split provider. You can close this. {link}
+      </p>
+    );
+  return (
+    <FormAlert kind={AlertKind.Warn}>
+      {sent} {sent === 1 ? 'split was' : 'splits were'} sent, {failed}{' '}
+      {failed === 1 ? 'was' : 'were'} not. The transactions are imported either way. {link} to see
+      why.
+    </FormAlert>
   );
 }
 

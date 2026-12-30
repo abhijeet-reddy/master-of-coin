@@ -1,6 +1,7 @@
 /** Statement import API service */
 
 import { apiClient as api } from './client';
+import { PREVIEW_TIMEOUT } from './bulkSync';
 import type { ParseResponse, BulkCreateRequest, BulkCreateResponse } from './types';
 
 /**
@@ -31,6 +32,8 @@ export const parseCSV = async (file: File, accountId: string): Promise<ParseResp
 export const bulkCreateTransactions = async (
   request: BulkCreateRequest
 ): Promise<BulkCreateResponse> => {
-  const response = await api.post<BulkCreateResponse>('/transactions/bulk-create', request);
+  const response = await api.post<BulkCreateResponse>('/transactions/bulk-create', request, {
+    timeout: PREVIEW_TIMEOUT,
+  });
   return response.data;
 };

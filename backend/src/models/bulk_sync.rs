@@ -14,6 +14,11 @@ pub struct BulkSyncRequest {
     /// sets it; the worker sends nothing else. Absent for API callers, who are not asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed_writes: Option<Vec<String>>,
+    /// Leave an expense that differs from the transaction as it is, and report the item
+    /// as failed, like the sync after saving a transaction does. Otherwise a push
+    /// overwrites it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_mismatches: bool,
 }
 
 /// A single sync operation in the bulk request

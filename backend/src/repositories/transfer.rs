@@ -8,10 +8,12 @@ use crate::{
     DbPool,
     errors::ApiError,
     models::{
+        TransactionResponse, TransactionSplit,
         transaction::{NewTransaction, Transaction},
         transfer::{NewTransfer, Transfer, TransferInfo},
     },
     schema::{accounts, transaction_splits, transactions, transfers},
+    services::transaction_rules::SplitPlan,
 };
 
 /// Atomically create two transactions and a transfer linking them.
@@ -245,29 +247,70 @@ fn linkable_counterpart_conn(
     Ok(counterpart)
 }
 
-/// Create transactions, some of them as one side of a transfer, all or nothing.
-pub async fn create_rows_with_transfers(
+/// One transaction to import. It is one side of a transfer, or split, or neither.
+#[derive(Debug)]
+pub struct ImportRow {
+    pub transaction: NewTransaction,
+    /// Also make it one side of a transfer (#184).
+    pub transfer: Option<OtherLeg>,
+    pub splits: SplitPlan,
+}
+
+impl ImportRow {
+    /// Nothing but the transaction itself to write.
+    pub fn is_plain(&self) -> bool {
+        self.transfer.is_none() && self.splits.is_empty()
+    }
+}
+
+/// An imported transaction and its split rows.
+#[derive(Debug)]
+pub struct CreatedRow {
+    pub transaction: Transaction,
+    pub splits: Option<Vec<TransactionSplit>>,
+}
+
+impl From<CreatedRow> for TransactionResponse {
+    fn from(row: CreatedRow) -> Self {
+        let mut response = TransactionResponse::from(row.transaction);
+        response.splits = row
+            .splits
+            .map(|splits| splits.into_iter().map(Into::into).collect());
+        response
+    }
+}
+
+/// Create transactions, some of them as one side of a transfer or split with people,
+/// all or nothing.
+pub async fn create_rows(
     pool: &DbPool,
     user_id: Uuid,
-    rows: Vec<(NewTransaction, Option<OtherLeg>)>,
-) -> Result<Vec<Transaction>, ApiError> {
-    super::in_transaction(pool, "create rows with transfers", move |conn| {
+    rows: Vec<ImportRow>,
+) -> Result<Vec<CreatedRow>, ApiError> {
+    super::in_transaction(pool, "create rows", move |conn| {
         let existing: Vec<Uuid> = rows
             .iter()
-            .filter_map(|(_, other)| other.as_ref()?.existing_id())
+            .filter_map(|row| row.transfer.as_ref()?.existing_id())
             .collect();
         lock_transactions_conn(conn, user_id, &existing)?;
 
         let mut created = Vec::with_capacity(rows.len());
-        for (row, other) in rows {
+        for row in rows {
+            row.splits
+                .check(conn)
+                .map_err(|e| e.about(&row.transaction.title))?;
             let transaction: Transaction = diesel::insert_into(transactions::table)
-                .values(&row)
+                .values(&row.transaction)
                 .get_result(conn)?;
-            if let Some(other) = other {
+            if let Some(other) = row.transfer {
                 join_transfer_conn(conn, &transaction, other)
                     .map_err(|e| e.about(&transaction.title))?;
             }
-            created.push(transaction);
+            let splits = row.splits.write(conn, &transaction)?;
+            created.push(CreatedRow {
+                transaction,
+                splits,
+            });
         }
         Ok(created)
     })

@@ -5,7 +5,7 @@ use uuid::Uuid;
 use validator::Validate;
 
 use crate::repositories::split_sync_record::SplitSyncRecordRepository;
-use crate::services::transaction_rules::{self as rules, MembershipCheck};
+use crate::services::transaction_rules::{self as rules, MembershipCheck, SplitPlan};
 use crate::{
     DbPool,
     config::Config,
@@ -15,7 +15,10 @@ use crate::{
         NewTransactionSplit, TransactionFilter, TransactionResponse, UpdateTransactionRequest,
         account::Account, bank_import::BankImportRow, transfer::ConvertToTransferRequest,
     },
-    repositories::{self, transfer::OtherLeg},
+    repositories::{
+        self,
+        transfer::{ImportRow, OtherLeg},
+    },
     services::transfer_service,
 };
 
@@ -310,36 +313,33 @@ pub async fn create_transaction_idempotent(
     // records WHICH group this was, which the picker and the provider mapping need.
     //
     // ---- SHARED RULES (`transaction_rules`, #112), in the order create applies them --
+    // `SplitPlan` applies 2 to 5, for imports too (#367).
     //   1. group belongs to the caller   (`resolve_group_members`, above)
     //   2. no person twice               (`split_shares`)
     //   3. shares fit the amount, 2dp    (`check_split_sum`; the DTO validator refused first)
     //   4. every person is the caller's, (`check_split_rows`, inside the transaction,
     //      then group members only          before the first write; nothing grandfathered)
     //   5. share sign follows direction  (`signed_share`, at write time)
-    let split_pairs = rules::split_shares(request.splits)?;
-    if let Some(pairs) = &split_pairs {
-        let shares: Vec<BigDecimal> = pairs.iter().map(|(_, share)| share.clone()).collect();
-        rules::check_split_sum(&shares, &amount)?;
-    }
-    let membership = match (&group_member_ids, &split_pairs) {
-        (Some(member_ids), Some(pairs)) => Some(MembershipCheck::for_create(member_ids, pairs)),
-        _ => None,
-    };
+    let plan = SplitPlan::new(
+        user_id,
+        request.splits,
+        &amount,
+        group_member_ids.as_deref(),
+        request.skip_split_sync,
+    )?;
 
     let new_transaction = NewTransaction {
         user_id,
         account_id: request.account_id,
         category_id: request.category_id,
         title: request.title.clone(),
-        amount: amount.clone(),
+        amount,
         date: request.date,
         notes: request.notes.clone(),
         split_group_id: request.split_group_id,
     };
 
-    let skip_split_sync = request.skip_split_sync;
     let claim_key = idempotency_key.clone();
-    let direction = amount.clone();
 
     let written = repositories::in_transaction(
         pool,
@@ -352,7 +352,7 @@ pub async fn create_transaction_idempotent(
             ApiError,
         > {
             // Rule 4, before the first write. A refusal here leaves nothing behind.
-            rules::check_split_rows(conn, user_id, split_pairs.as_deref(), membership.as_ref())?;
+            plan.check(conn)?;
 
             let transaction =
                 repositories::transaction::create_transaction_conn(conn, new_transaction)?;
@@ -370,26 +370,7 @@ pub async fn create_transaction_idempotent(
                 return Err(ApiError::Conflict(IDEMPOTENCY_KEY_TAKEN.to_string()));
             }
 
-            let splits = match split_pairs {
-                Some(pairs) => {
-                    let mut created = Vec::with_capacity(pairs.len());
-                    for (person_id, split_amount) in pairs {
-                        let signed_split_amount = rules::signed_share(&direction, &split_amount);
-
-                        created.push(repositories::transaction::create_split_conn(
-                            conn,
-                            NewTransactionSplit {
-                                transaction_id: transaction.id,
-                                person_id,
-                                amount: signed_split_amount,
-                                sync_skipped: skip_split_sync,
-                            },
-                        )?);
-                    }
-                    Some(created)
-                }
-                None => None,
-            };
+            let splits = plan.write(conn, &transaction)?;
 
             Ok((transaction, splits))
         },
@@ -1419,8 +1400,8 @@ pub async fn permanent_delete_transaction(
 /// ownership in batch, then inserts all transactions in a single SQL statement.
 /// The insert is atomic — all succeed or none do.
 ///
-/// **Note:** This function does NOT support splits. CSV imports typically don't
-/// include splits. If splits are needed, use `create_transaction()` individually.
+/// A row can have splits (#367), under the rules of [`create_transaction`]. Sending them
+/// to a split provider is up to the caller.
 ///
 /// # Arguments
 ///
@@ -1449,46 +1430,38 @@ pub async fn bulk_create_transactions(
     let has_links = bank_sync_metadata
         .as_ref()
         .is_some_and(|m| !m.links.is_empty());
-    let (requests, transfers): (Vec<_>, Vec<_>) = rows
-        .into_iter()
-        .map(|r| (r.transaction, r.transfer))
-        .unzip();
-    if requests.is_empty() && !has_links {
+    if rows.is_empty() && !has_links {
         return Ok(BulkCreated::default());
     }
 
     // Validate bank sync metadata array length matches transactions
     if let Some(ref metadata) = bank_sync_metadata {
-        if metadata.external_transaction_ids.len() != requests.len() {
+        if metadata.external_transaction_ids.len() != rows.len() {
             return Err(ApiError::Validation(format!(
                 "bank_sync_metadata.external_transaction_ids length ({}) must match transactions length ({})",
                 metadata.external_transaction_ids.len(),
-                requests.len()
+                rows.len()
             )));
         }
     }
 
     // 1-3. Validate every row and work out the other side of each transfer row.
-    let (new_transactions, other_legs) =
-        check_bulk_rows(pool, user_id, account_id, requests, transfers).await?;
-    let count = new_transactions.len();
-    let is_transfer: Vec<bool> = other_legs.iter().map(Option::is_some).collect();
+    let (requests, transfers) = rows
+        .into_iter()
+        .map(|r| (r.transaction, r.transfer))
+        .unzip();
+    let rows = check_bulk_rows(pool, user_id, account_id, requests, transfers).await?;
+    let count = rows.len();
+    let is_transfer: Vec<bool> = rows.iter().map(|r| r.transfer.is_some()).collect();
 
     // 4a. Bank imports: each transaction is created with its sync record in one
     // DB transaction that locks the connection, skipping rows already linked to a
     // live transaction (#141). Any failed write rolls the whole import back.
     if let Some(metadata) = bank_sync_metadata {
-        let rows: Vec<repositories::bank_sync::LinkedImportRow> = new_transactions
+        let rows: Vec<repositories::bank_sync::LinkedImportRow> = rows
             .into_iter()
-            .zip(other_legs)
             .zip(metadata.external_transaction_ids)
-            .map(|((transaction, transfer), external_id)| {
-                repositories::bank_sync::LinkedImportRow {
-                    external_id,
-                    transaction,
-                    transfer,
-                }
-            })
+            .map(|(row, external_id)| repositories::bank_sync::LinkedImportRow { external_id, row })
             .collect();
 
         let link_ids: Vec<String> = metadata
@@ -1521,9 +1494,9 @@ pub async fn bulk_create_transactions(
         let mut already_imported = Vec::new();
         for (index, outcome) in outcomes.rows.into_iter().enumerate() {
             match outcome {
-                repositories::bank_sync::LinkedImportOutcome::Created(t) => {
+                repositories::bank_sync::LinkedImportOutcome::Created(row) => {
                     created_transfers += usize::from(is_transfer[index]);
-                    created.push(TransactionResponse::from(t))
+                    created.push(row.into())
                 }
                 repositories::bank_sync::LinkedImportOutcome::AlreadyImported => {
                     already_imported.push(index)
@@ -1567,13 +1540,21 @@ pub async fn bulk_create_transactions(
     }
 
     // 4b. Single multi-row INSERT, or row by row in one DB transaction when some
-    // rows are transfers.
+    // rows are transfers or have splits.
     let created_transfers = is_transfer.iter().filter(|t| **t).count();
-    let transactions = if created_transfers == 0 {
-        repositories::transaction::bulk_create_transactions(pool, new_transactions).await?
+    let responses: Vec<TransactionResponse> = if rows.iter().all(ImportRow::is_plain) {
+        let rows = rows.into_iter().map(|r| r.transaction).collect();
+        repositories::transaction::bulk_create_transactions(pool, rows)
+            .await?
+            .into_iter()
+            .map(TransactionResponse::from)
+            .collect()
     } else {
-        let rows = new_transactions.into_iter().zip(other_legs).collect();
-        repositories::transfer::create_rows_with_transfers(pool, user_id, rows).await?
+        repositories::transfer::create_rows(pool, user_id, rows)
+            .await?
+            .into_iter()
+            .map(TransactionResponse::from)
+            .collect()
     };
 
     tracing::info!(
@@ -1583,12 +1564,6 @@ pub async fn bulk_create_transactions(
         account_id
     );
 
-    // 5. Convert to response DTOs
-    let responses: Vec<TransactionResponse> = transactions
-        .into_iter()
-        .map(TransactionResponse::from)
-        .collect();
-
     Ok(BulkCreated {
         transactions: responses,
         transfers: created_transfers,
@@ -1597,17 +1572,17 @@ pub async fn bulk_create_transactions(
 }
 
 /// Everything about a bulk import that can be checked before it is written: field
-/// rules, category ownership and the other account of each transfer row.
-///
-/// Returns the transactions to insert and, parallel to them, their other legs.
+/// rules, category ownership, the other account of each transfer row and the splits.
+/// A refusal over a row's splits names the row by its title.
 async fn check_bulk_rows(
     pool: &DbPool,
     user_id: Uuid,
     account_id: Uuid,
     requests: Vec<CreateTransactionRequest>,
     transfers: Vec<Option<ConvertToTransferRequest>>,
-) -> Result<(Vec<NewTransaction>, Vec<Option<OtherLeg>>), ApiError> {
-    // 1. Validate all requests upfront
+) -> Result<Vec<ImportRow>, ApiError> {
+    // 1. Validate all requests upfront. The splits go first: their refusals name the row.
+    let plans = plan_splits(pool, user_id, &requests, &transfers).await?;
     for (index, request) in requests.iter().enumerate() {
         request.validate().map_err(|e| {
             tracing::warn!(
@@ -1652,14 +1627,80 @@ async fn check_bulk_rows(
                 amount,
                 date: request.date,
                 notes: request.notes.clone(),
-                split_group_id: None,
+                split_group_id: request.split_group_id,
             })
         })
         .collect::<Result<Vec<_>, ApiError>>()?;
 
     // 3b. Work out the other side of each transfer row.
     let other_legs = resolve_transfer_rows(pool, account_id, &new_transactions, transfers).await?;
-    Ok((new_transactions, other_legs))
+    Ok(new_transactions
+        .into_iter()
+        .zip(other_legs)
+        .zip(plans)
+        .map(|((transaction, transfer), splits)| ImportRow {
+            transaction,
+            transfer,
+            splits,
+        })
+        .collect())
+}
+
+/// The splits of each row of an import, parallel to `requests`, after every rule that
+/// can be checked before writing.
+async fn plan_splits(
+    pool: &DbPool,
+    user_id: Uuid,
+    requests: &[CreateTransactionRequest],
+    transfers: &[Option<ConvertToTransferRequest>],
+) -> Result<Vec<SplitPlan>, ApiError> {
+    let mut groups: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    let mut plans = Vec::with_capacity(requests.len());
+    for (request, transfer) in requests.iter().zip(transfers) {
+        if let Some(group_id) = request.split_group_id
+            && !groups.contains_key(&group_id)
+        {
+            let members = rules::resolve_group_members(pool, user_id, group_id)
+                .await
+                .map_err(|e| e.about(&request.title))?;
+            groups.insert(group_id, members);
+        }
+        let plan = SplitPlan::new(
+            user_id,
+            request.splits.clone(),
+            &request.amount,
+            request
+                .split_group_id
+                .and_then(|id| groups.get(&id))
+                .map(Vec::as_slice),
+            request.skip_split_sync,
+        )
+        .map_err(|e| e.about(&request.title))?;
+        if transfer.is_some() && !plan.is_empty() {
+            return Err(ApiError::Validation(
+                "A transaction can't be both a transfer and a split.".to_string(),
+            )
+            .about(&request.title));
+        }
+        plans.push(plan);
+    }
+
+    // Checked again when the row is written. This is so the user hears about it now.
+    let named: Vec<(String, SplitPlan)> = requests
+        .iter()
+        .zip(&plans)
+        .filter(|(_, plan)| !plan.is_empty())
+        .map(|(request, plan)| (request.title.clone(), plan.clone()))
+        .collect();
+    if !named.is_empty() {
+        repositories::in_transaction(pool, "check import splits", move |conn| {
+            named
+                .iter()
+                .try_for_each(|(title, plan)| plan.check(conn).map_err(|e| e.about(title)))
+        })
+        .await?;
+    }
+    Ok(plans)
 }
 
 /// [`check_bulk_rows`] for the rows of a bank import, paired up for
@@ -1672,19 +1713,14 @@ pub async fn check_bank_rows(
 ) -> Result<Vec<repositories::bank_sync::LinkedImportRow>, ApiError> {
     let requests = rows.iter().map(|r| r.to_request(account_id)).collect();
     let transfers = rows.iter().map(|r| r.transfer.clone()).collect();
-    let (transactions, other_legs) =
-        check_bulk_rows(pool, user_id, account_id, requests, transfers).await?;
-    Ok(transactions
+    let checked = check_bulk_rows(pool, user_id, account_id, requests, transfers).await?;
+    Ok(checked
         .into_iter()
-        .zip(other_legs)
         .zip(rows)
-        .map(
-            |((transaction, transfer), row)| repositories::bank_sync::LinkedImportRow {
-                external_id: row.external_transaction_id.clone(),
-                transaction,
-                transfer,
-            },
-        )
+        .map(|(row, source)| repositories::bank_sync::LinkedImportRow {
+            external_id: source.external_transaction_id.clone(),
+            row,
+        })
         .collect())
 }
 

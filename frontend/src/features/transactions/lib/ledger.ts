@@ -115,12 +115,23 @@ export function userShare(amount: number, splitAmounts: readonly (string | numbe
  * (deterministic, unlike v1's random assignment), so the user never pays more
  * than an equal share.
  */
-export function equalSplits(total: number, people: number): string[] {
+export const equalSplits = (total: number, people: number): string[] =>
+  dealCents(total, people, people + 1);
+
+/**
+ * Equal parts of a repayment. All of it came from these people, so nothing is left for the
+ * user: one person paid back the whole amount.
+ */
+export const equalRepayments = (total: number, people: number): string[] =>
+  dealCents(total, people, people);
+
+/** The first `people` of `ways` equal parts, spare pennies going to the first ones. */
+function dealCents(total: number, people: number, ways: number): string[] {
   if (people <= 0) return [];
   if (!(total > 0)) return Array.from({ length: people }, () => '0.00');
   const cents = Math.round(total * 100);
-  const each = Math.floor(cents / (people + 1));
-  let rest = cents - each * (people + 1);
+  const each = Math.floor(cents / ways);
+  let rest = cents - each * ways;
   return Array.from({ length: people }, () => {
     const extra = rest > 0 ? 1 : 0;
     rest -= extra;

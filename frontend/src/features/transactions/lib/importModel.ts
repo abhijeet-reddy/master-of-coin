@@ -6,13 +6,14 @@
  * transaction (both v1 bugs).
  */
 import type { BulkCreateRequest, ImportSummary, ParsedTransaction } from '@/api/types';
-import type { BankImportReport, BankImportRequest } from '@/api/types/bankProvider';
+import type { BankImportItem, BankImportReport, BankImportRequest } from '@/api/types/bankProvider';
 import { toNumber } from '@/lib/format';
 import {
   buildConvertRequest,
   counterpartReady,
   type CounterpartDraft,
 } from '../forms/transferForm';
+import type { RowSplits } from './importSplits';
 import { round2 } from './ledger';
 
 export type RowEdit = Partial<
@@ -152,12 +153,26 @@ export function rowProblem(r: ParsedTransaction): string | null {
   return null;
 }
 
+/** What rows can be besides plain transactions. A row is never in both. */
+export interface RowExtras {
+  transfers?: RowTransfers;
+  splits?: RowSplits;
+}
+
+function splitRequest(draft: RowSplits[string] | undefined) {
+  if (!draft) return {};
+  return {
+    splits: draft.people.map((p) => ({ person_id: p.person_id, amount: Number(p.amount) })),
+    ...(draft.groupId ? { split_group_id: draft.groupId } : {}),
+  };
+}
+
 /** The fields every ticked row is created with, in the original order. */
 const createdRows = (
   original: readonly ParsedTransaction[],
   edits: RowEdits,
   selected: ReadonlySet<string>,
-  transfers: RowTransfers
+  { transfers = {}, splits = {} }: RowExtras
 ) =>
   applyEdits(original, edits)
     .filter((r) => selected.has(r.temp_id))
@@ -170,20 +185,21 @@ const createdRows = (
         ...(r.category_id ? { category_id: r.category_id } : {}),
         ...(r.notes?.trim() ? { notes: r.notes.trim() } : {}),
         ...(transfers[r.temp_id] ? { transfer: buildConvertRequest(transfers[r.temp_id]) } : {}),
+        ...splitRequest(splits[r.temp_id]),
       },
     }));
 
-/** The request for the ticked rows of a file. A transfer row carries its other side. */
+/** The request for the ticked rows of a file. A transfer row carries its other side, a split its people. */
 export function buildBulkRequest(
   accountId: string,
   original: readonly ParsedTransaction[],
   edits: RowEdits,
   selected: ReadonlySet<string>,
-  transfers: RowTransfers = {}
+  extras: RowExtras = {}
 ): BulkCreateRequest {
   return {
     account_id: accountId,
-    transactions: createdRows(original, edits, selected, transfers).map(({ fields }) => ({
+    transactions: createdRows(original, edits, selected, extras).map(({ fields }) => ({
       account_id: accountId,
       ...fields,
     })),
@@ -199,10 +215,10 @@ export function buildBankImport(
   edits: RowEdits,
   selected: ReadonlySet<string>,
   choices: RowChoices = {},
-  transfers: RowTransfers = {}
+  extras: RowExtras = {}
 ): BankImportRequest {
   return {
-    transactions: createdRows(original, edits, selected, transfers).map(({ id, fields }) => ({
+    transactions: createdRows(original, edits, selected, extras).map(({ id, fields }) => ({
       external_transaction_id: id,
       ...fields,
     })),
@@ -222,25 +238,36 @@ export interface ImportProblem {
   reason: string;
 }
 
-/** The rows of a bank import that created or linked nothing, failed ones first. */
+/** The rows of a bank import that did not go as asked: failed, then not sent, then skipped. */
 export function importProblems(
   report: BankImportReport,
   rows: readonly ParsedTransaction[]
 ): ImportProblem[] {
   const place = new Map(rows.map((r, i) => [r.temp_id, i]));
-  const named = (status: 'failed' | 'skipped', reason: string) =>
-    report.items
-      .filter((item) => item.status === status)
-      .map((item) => {
-        const i = place.get(item.external_transaction_id);
-        return {
-          id: item.external_transaction_id,
-          name: i === undefined ? (item.title ?? 'A row') : `Row ${i + 1}, ${rows[i].title.trim()}`,
-          reason: item.error ?? reason,
-        };
-      });
+  const named = (
+    picked: (item: BankImportItem) => boolean,
+    reason: (i: BankImportItem) => string
+  ) =>
+    report.items.filter(picked).map((item) => {
+      const i = place.get(item.external_transaction_id);
+      return {
+        id: item.external_transaction_id,
+        name: i === undefined ? (item.title ?? 'A row') : `Row ${i + 1}, ${rows[i].title.trim()}`,
+        reason: reason(item),
+      };
+    });
   return [
-    ...named('failed', 'Could not be saved.'),
-    ...named('skipped', 'Already imported, skipped.'),
+    ...named(
+      (i) => i.status === 'failed',
+      (i) => i.error ?? 'Could not be saved.'
+    ),
+    ...named(
+      (i) => !!i.sync_error,
+      (i) => `Imported, but its split was not sent. ${i.sync_error}`
+    ),
+    ...named(
+      (i) => i.status === 'skipped',
+      () => 'Already imported, skipped.'
+    ),
   ];
 }

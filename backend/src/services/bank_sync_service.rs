@@ -24,7 +24,9 @@ use crate::models::bank_sync::{
 use crate::models::transaction::NewTransaction;
 use crate::repositories;
 use crate::repositories::bank_sync::{LinkedImportOutcome, LinkedImportRow, RowFailure};
+use crate::repositories::transfer::ImportRow;
 use crate::services::bank_provider::{BankProvider, BankProviderError, BankProviders};
+use crate::services::transaction_rules::SplitPlan;
 use crate::types::BankProviderType;
 use crate::utils::encryption;
 
@@ -689,8 +691,11 @@ pub async fn import_transactions(
 
         rows.push(LinkedImportRow {
             external_id: txn.external_id.clone(),
-            transaction: new_txn,
-            transfer: None,
+            row: ImportRow {
+                transaction: new_txn,
+                transfer: None,
+                splits: SplitPlan::default(),
+            },
         });
     }
 

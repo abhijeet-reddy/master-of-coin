@@ -317,14 +317,15 @@
   overflow-wrap: anywhere;
 }
 .summary {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 1px;
   margin: 0;
   background: var(--line);
   border: 1px solid var(--line);
 }
 .summary > div {
+  flex: 1 1 120px;
   padding: 10px 12px;
   background: var(--panel);
 }
@@ -408,7 +409,7 @@
 }
 /* The category picker reads like the other cells: no box until hover or focus. */
 .category {
-  width: 200px;
+  width: 160px;
   min-width: 150px;
 }
 .preview .category [role='combobox'] {
@@ -554,7 +555,47 @@
 .transferPanel > :first-child:nth-last-child(3) {
   grid-row: 1 / span 2;
 }
+/* Who a row is split with, under it. The line stays; the form fields open below it. */
+.marks {
+  display: inline-flex;
+  gap: 4px;
+}
+.splitPanel {
+  display: grid;
+  gap: 12px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--ink);
+  background: var(--panel-2);
+}
+.splitLine {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.splitLine > button {
+  flex: none;
+}
+.splitText {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.splitProblem {
+  font-size: var(--t-small);
+}
+.bulkSplit {
+  display: grid;
+  grid-template-columns: minmax(0, 300px) minmax(0, 220px) auto;
+  justify-content: start;
+  align-items: end;
+  gap: 6px 12px;
+}
+.bulkSplit > p {
+  grid-column: 1 / -1;
+}
 /* The panel is the box already. */
+.splitPanel .section,
 .transferPanel .section {
   padding: 0;
   border: 0;
@@ -581,12 +622,19 @@
   background: var(--panel);
 }
 
+/* The review is still a table here, but the title and amount need the room. */
+@media (min-width: 761px) and (max-width: 1000px) {
+  .marks {
+    flex-direction: column;
+  }
+}
 @media (max-width: 760px) {
   .two,
   .compare {
     grid-template-columns: minmax(0, 1fr);
   }
   .summary {
+    display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .summary > div:last-child:nth-child(odd) {
@@ -603,6 +651,10 @@
   }
   .bulk > p {
     padding: 0;
+  }
+  .bulkSplit {
+    grid-template-columns: minmax(0, 1fr);
+    justify-content: stretch;
   }
 
   /* Import review: each row becomes a small card, so nothing hides past the right edge. */
@@ -777,6 +829,7 @@
 .partRow {
   animation: global(moc-slide-l) var(--d3) var(--ease-out) backwards;
 }
+.splitPanel,
 .transferPanel {
   animation: global(moc-drop) var(--d2) var(--ease-out) backwards;
 }

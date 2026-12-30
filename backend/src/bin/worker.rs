@@ -57,8 +57,9 @@ pub const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
 /// Default poll interval in seconds
 const DEFAULT_POLL_INTERVAL_SECS: u64 = 30;
 
-/// How often a waiting worker looks for a queued bank import. Somebody is watching it
-/// in the app, so it does not wait out the whole poll interval.
+/// How often a waiting worker looks for a queued bank import, or for the splits of a file
+/// import. Somebody is watching it in the app, so it does not wait out the whole poll
+/// interval.
 const IMPORT_CHECK_SECS: u64 = 2;
 
 /// Default health check server port
@@ -446,7 +447,7 @@ async fn run_poll_loop(
     }
 }
 
-/// Sleep for the poll interval, or until a bank import is queued.
+/// Sleep for the poll interval, or until a bank import or a bulk sync is queued.
 async fn wait_for_next_poll(pool: &DbPool, poll_interval_secs: u64) {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(poll_interval_secs);
     loop {
@@ -456,10 +457,12 @@ async fn wait_for_next_poll(pool: &DbPool, poll_interval_secs: u64) {
             return;
         }
         tokio::time::sleep_until(check).await;
-        match BackgroundJobRepository::has_pending(pool, JobType::BankImport) {
-            Ok(true) => return,
-            Ok(false) => {}
-            Err(e) => tracing::error!("Error checking for queued bank imports: {}", e),
+        for job_type in [JobType::BankImport, JobType::BulkSync] {
+            match BackgroundJobRepository::has_pending(pool, job_type) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(e) => tracing::error!("Error checking for queued {:?} jobs: {}", job_type, e),
+            }
         }
     }
 }
@@ -582,7 +585,9 @@ async fn execute_job(
             execute_portfolio_sync_job(pool, investment_providers, user_id, input).await
         }
         JobType::BankSync => execute_bank_sync_job(pool, &bank_providers, user_id, input).await,
-        JobType::BankImport => bank_import_service::run_job(pool, job_id, user_id, input).await,
+        JobType::BankImport => {
+            bank_import_service::run_job(pool, Some(sync_service), job_id, user_id, input).await
+        }
     };
 
     match result {
@@ -690,8 +695,14 @@ async fn execute_bulk_sync_job(
     let sync_service = guarded.as_ref().unwrap_or(sync_service);
 
     // Call the bulk sync service — always returns a report (never errors)
-    let report =
-        bulk_sync_service::execute_bulk_sync(sync_service, pool, user_id, request.items).await;
+    let report = bulk_sync_service::run_bulk_sync(
+        sync_service,
+        pool,
+        user_id,
+        request.items,
+        request.keep_mismatches,
+    )
+    .await;
 
     tracing::info!(
         "Bulk sync completed: {} succeeded, {} failed out of {} total",

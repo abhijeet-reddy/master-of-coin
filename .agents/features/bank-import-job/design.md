@@ -19,7 +19,8 @@
 }
 ```
 
-A row also takes `category_id`, `notes` and `transfer` (as in `bulk-create`). The account and the
+A row also takes `category_id`, `notes`, `transfer`, `splits` and `split_group_id` (as in
+`bulk-create`; for splits see [import-row-split](../import-row-split/design.md)). The account and the
 connection come from the sync job. Every bank transaction must be part of that sync.
 
 Progress and result are read from `GET /jobs/:id`:
@@ -52,8 +53,8 @@ outcomes its `result`.
   before calling it final.
 - **Retry leaves out rows that were created, linked or skipped.** It works on completed and failed
   imports.
-- **The worker checks for a queued import every 2 seconds** while it waits for the next poll
-  (`wait_for_next_poll`). Other job types keep `WORKER_POLL_INTERVAL_SECS`.
+- **The worker checks for a queued import or bulk sync every 2 seconds** while it waits for the
+  next poll (`wait_for_next_poll`). Other job types keep `WORKER_POLL_INTERVAL_SECS`.
 
 ## Web app
 

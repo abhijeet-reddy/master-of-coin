@@ -13,7 +13,7 @@ import {
   Money,
   SignDisplay,
 } from '@/ui';
-import type { TxFormValues } from '../../forms/transactionForm';
+import type { SplitFormValues } from '../../forms/splitForm';
 import { usePeople } from '../../hooks/useTxQueries';
 import {
   groupOptions,
@@ -26,6 +26,7 @@ import {
 // shared vector asserts against (`splitVector.test.ts`), the same arrangement as
 // `equal_member_shares` on the Rust side -- a function kept because a fixture pins it, with the
 // reason written down so nobody deletes it as dead or re-wires a component to it.
+import { equalShares, type ShareMode } from '../../lib/importSplits';
 import { equalGroupShares, equalSplits, round2 } from '../../lib/ledger';
 import { personOptions } from '../../lib/options';
 import { unlinkedPeople, unlinkedWarning } from '../../lib/splitLinks';
@@ -43,9 +44,37 @@ import styles from './Dialogs.module.css';
  */
 const ways = (n: number) => `${n} way${n === 1 ? '' : 's'}`;
 
+const WORDS = {
+  split: {
+    intro: 'Split this transaction with others. Enter the amount each person owes.',
+    each: 'Owes',
+    others: "Others' share",
+    mine: 'My share',
+    yours: 'Your share is',
+  },
+  /** Money that came in: the people paid it, they don't owe it. */
+  repayment: {
+    intro: 'Money that came in counts as paid back. Enter how much of it came from each person.',
+    each: 'Paid back',
+    others: 'Paid back',
+    mine: 'The rest is yours',
+    yours: 'The rest is yours:',
+  },
+};
+
+interface Props {
+  currency: string;
+  /**
+   * A row of the import review (#367), which keeps the share mode because its amount can
+   * change while this is closed. There, equal shares follow the amount and the number of
+   * people until somebody types one, and money in is worded and divided as a repayment.
+   */
+  row?: { shareMode: ShareMode; onShareMode: (mode: ShareMode) => void };
+}
+
 /** "I paid, others owe me": one row per person with the amount they owe. */
-export function SplitFields({ currency }: { currency: string }) {
-  const { control, register, setValue, formState } = useFormContext<TxFormValues>();
+export function SplitFields({ currency, row }: Props) {
+  const { control, register, setValue, formState } = useFormContext<SplitFormValues>();
   const { fields, append, remove, replace } = useFieldArray({ control, name: 'splits' });
   const people = usePeople();
   const groups = useSplitGroups();
@@ -71,6 +100,7 @@ export function SplitFields({ currency }: { currency: string }) {
   const unlinked = syncs ? unlinkedPeople(personIds, people.data) : [];
   // Of money that came in, each provider gets the parts of its own people (#363).
   const isRepayment = kind === 'income';
+  const words = row && isRepayment ? WORDS.repayment : WORDS.split;
   const othersSync =
     isRepayment && (people.data ?? []).some((p) => !!p.split_config && personIds.includes(p.id));
   // Linked, but not to the provider this group files under. People with no link at all are
@@ -110,11 +140,15 @@ export function SplitFields({ currency }: { currency: string }) {
   // That deletion was justified as "nothing re-derives" -- true of the backend, false of the
   // client the backend now trusts. Guarded by `splitFields.test.tsx`, which MOUNTS this
   // component; no test rendered it when the bug was written.
-  const [shareMode, setShareMode] = useState<'equal' | 'manual'>(() =>
-    fields.length > 0 ? 'manual' : 'equal'
-  );
+  const [ownMode, setOwnMode] = useState<ShareMode>(() => (fields.length > 0 ? 'manual' : 'equal'));
+  const shareMode = row?.shareMode ?? ownMode;
+  const setShareMode = row?.onShareMode ?? setOwnMode;
+  /** Equal shares of the total for this many people. */
+  const divide = (count: number, grouped: boolean) =>
+    row ? equalShares({ kind, amount }, count, grouped) : equalGroupShares(total, count);
 
   const splitEqually = () => {
+    if (row) return setShareMode('equal');
     // ⛔ THIS IS A HAND SET, SO IT MUST SWITCH THE MODE. `setValue` fires no DOM event, so the
     // row inputs' `onInput` never ran and the mode stayed `equal` -- then the next amount
     // edit silently re-derived over the division the owner had just asked for. Click Split
@@ -189,7 +223,7 @@ export function SplitFields({ currency }: { currency: string }) {
       return;
     }
 
-    const shares = equalGroupShares(total, memberIds.length);
+    const shares = divide(memberIds.length, true);
     replace(memberIds.map((person_id, i) => ({ person_id, amount: shares[i] })));
   };
 
@@ -202,14 +236,14 @@ export function SplitFields({ currency }: { currency: string }) {
   //
   // `manual` skips it, which is why the mode has to be explicit: re-deriving over a hand
   // edit would be the opposite defect.
-  const groupSize = splitGroupId ? fields.length : 0;
+  const groupSize = splitGroupId || row ? fields.length : 0;
   useEffect(() => {
     if (shareMode !== 'equal' || groupSize === 0) return;
-    const shares = equalGroupShares(total, groupSize);
+    const shares = divide(groupSize, !!splitGroupId);
     shares.forEach((v, i) => setValue(`splits.${i}.amount`, v, { shouldDirty: true }));
     // `fields` is intentionally absent: this reacts to the TOTAL, not to row identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [total, shareMode, groupSize]);
+  }, [total, kind, shareMode, groupSize]);
 
   return (
     <div className={styles.section}>
@@ -218,7 +252,9 @@ export function SplitFields({ currency }: { currency: string }) {
           label="Split group"
           hint={
             pickedGroup && (pickedGroup.members?.length ?? 0) > 0
-              ? `Splits ${ways(pickedGroup.split_ways)}, including you`
+              ? isRepayment && row
+                ? 'Shared equally by its members'
+                : `Splits ${ways(pickedGroup.split_ways)}, including you`
               : 'Optional: use a saved group instead of picking people'
           }
         >
@@ -279,17 +315,17 @@ export function SplitFields({ currency }: { currency: string }) {
           leaves the "no members" fact to the warning above. */}
       {splitGroupId && fields.length > 0 ? (
         <p className={styles.hint}>
-          Split {ways(fields.length + 1)}
+          Split {ways(fields.length + (words === WORDS.repayment ? 0 : 1))}
           {pickedGroup && (pickedGroup.members?.length ?? 0) === 0
-            ? ', including you'
+            ? words === WORDS.repayment
+              ? ''
+              : ', including you'
             : ` with ${pickedGroup?.name ?? 'the group'}`}
-          . Your share is <Money amount={mine} currency={currency} sign={SignDisplay.Never} />. Edit
+          . {words.yours} <Money amount={mine} currency={currency} sign={SignDisplay.Never} />. Edit
           any row to change it.
         </p>
       ) : (
-        <p className={styles.hint}>
-          Split this transaction with others. Enter the amount each person owes.
-        </p>
+        <p className={styles.hint}>{words.intro}</p>
       )}
       {people.data && people.data.length === 0 ? (
         <p className={styles.hint}>
@@ -313,7 +349,7 @@ export function SplitFields({ currency }: { currency: string }) {
               )}
             />
           </Field>
-          <Field label="Owes" required error={errs?.[i]?.amount?.message}>
+          <Field label={words.each} required error={errs?.[i]?.amount?.message}>
             <Input
               numeric
               inputMode="decimal"
@@ -359,11 +395,11 @@ export function SplitFields({ currency }: { currency: string }) {
           <dd>
             <Money amount={total} currency={currency} sign={SignDisplay.Never} />
           </dd>
-          <dt>Others&apos; share</dt>
+          <dt>{words.others}</dt>
           <dd>
             <Money amount={others} currency={currency} sign={SignDisplay.Never} />
           </dd>
-          <dt>My share</dt>
+          <dt>{words.mine}</dt>
           <dd>
             <Money amount={mine} currency={currency} />
           </dd>

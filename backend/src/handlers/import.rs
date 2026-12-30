@@ -180,6 +180,7 @@ pub async fn bulk_create_transactions(
             errors,
             linked: created_transactions.linked,
             link_errors: created_transactions.link_errors,
+            split_sync_job_id: None,
         },
     }))
 }

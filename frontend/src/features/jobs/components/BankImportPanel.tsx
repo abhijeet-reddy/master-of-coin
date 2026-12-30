@@ -72,6 +72,9 @@ function Row({ item, accountId }: { item: BankImportItem; accountId: string }) {
           {item.date ? <span>{fmt.date(item.date)}</span> : null}
           {item.status === 'skipped' ? <span>Already imported</span> : null}
           {item.error ? <span className={styles.summaryErr}>{item.error}</span> : null}
+          {item.sync_error ? (
+            <span className={styles.summaryErr}>Its split was not sent. {item.sync_error}</span>
+          ) : null}
         </span>
       </div>
       <span className={styles.itemEnd}>

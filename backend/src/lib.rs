@@ -8,7 +8,7 @@
 //! - **Multi-Account Management**: Support for multiple accounts with different types and currencies
 //! - **Transaction Tracking**: Income, expenses, and transfers with optional splits for shared expenses
 //! - **Budget Management**: Flexible budgets with date ranges and category/account filters
-//! - **Debt Tracking**: Track shared expenses and settle debts between people
+//! - **Debt Tracking**: Track shared expenses and who owes whom, per currency
 //! - **Analytics Dashboard**: Net worth calculation, spending trends, and category breakdowns
 //!
 //! ## Architecture

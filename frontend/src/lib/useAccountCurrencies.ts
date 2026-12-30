@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMemo } from 'react';
 import { getAccountsWithArchived } from '@/api/accounts';
 import { keys } from '@/api/keys';
 import type { Account } from '@/api/types';
@@ -21,7 +22,10 @@ export function useAccountCurrencies(): AccountCurrencies {
     queryFn: getAccountsWithArchived,
   });
   // Until the full list is in (or if it fails), the active accounts most pages already hold will do.
-  const accounts = query.data ?? client.getQueryData<Account[]>(keys.accounts.all) ?? [];
-  const byId = new Map(accounts.map((a) => [a.id, String(a.currency)]));
-  return { currencyOf: (id) => byId.get(id), pending: query.isPending };
+  const accounts = query.data ?? client.getQueryData<Account[]>(keys.accounts.all);
+  const pending = query.isPending;
+  return useMemo(() => {
+    const byId = new Map((accounts ?? []).map((a) => [a.id, String(a.currency)]));
+    return { currencyOf: (id) => byId.get(id), pending };
+  }, [accounts, pending]);
 }

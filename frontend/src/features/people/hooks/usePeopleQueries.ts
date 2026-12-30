@@ -1,7 +1,6 @@
 /** Every read the people feature makes. Keys come from `api/keys`. */
 import { useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
-import { getAccounts } from '@/api/accounts';
 import { getProviderFriends, listProviders } from '@/api/integrations';
 import { keys } from '@/api/keys';
 import {
@@ -12,11 +11,11 @@ import {
   getPersonSplitConfig,
 } from '@/api/people';
 import { getTransactions } from '@/api/transactions';
-import type { Person, QueryParams } from '@/api/types';
+import type { QueryParams } from '@/api/types';
 import { balanceOf, type PersonWithBalance } from '@/lib/debtCurrency';
-import { useDebtContext } from '@/lib/useDebtContext';
+import { useDebtRates } from '@/lib/useDebtBalances';
 
-export { usePeopleWithBalances } from '@/lib/useDebtContext';
+export { usePeopleWithBalances } from '@/lib/useDebtBalances';
 
 const MINUTE = 60_000;
 /** The server's page cap. */
@@ -68,10 +67,6 @@ export const useProviderFriends = (providerId: string) =>
     staleTime: 5 * MINUTE,
   });
 
-/** GET /accounts leaves archived accounts out, which is what a picker wants. */
-export const useActiveAccounts = () =>
-  useQuery({ queryKey: keys.accounts.all, queryFn: getAccounts });
-
 /** Every transaction shared with the person, for the debt history. */
 export function usePersonHistory(id: string) {
   const params: QueryParams = { person_id: id, limit: TX_LIMIT, offset: 0 };
@@ -84,17 +79,17 @@ export function usePersonHistory(id: string) {
   return { query, truncated };
 }
 
-/** One person with a converted balance. */
+/** One person with a converted balance, and the rates it was converted with. */
 export function usePersonWithBalance(id: string) {
   const person = usePerson(id);
-  const ctx = useDebtContext();
-  const data = useMemo<PersonWithBalance | undefined>(() => {
-    const p: Person | undefined = person.data;
-    if (!p) return undefined;
-    return {
-      ...p,
-      balance: balanceOf(p.debt_summary?.net, ctx.nets.get(p.id), ctx.base, ctx.rates),
-    };
-  }, [person.data, ctx]);
-  return { ...person, data, ctx };
+  const people = useMemo(() => (person.data ? [person.data] : undefined), [person.data]);
+  const rates = useDebtRates(people);
+  const data = useMemo<PersonWithBalance | undefined>(
+    () =>
+      person.data && rates.ready
+        ? { ...person.data, balance: balanceOf(person.data.debts, rates.base, rates.rates) }
+        : undefined,
+    [person.data, rates]
+  );
+  return { ...person, data, rates };
 }

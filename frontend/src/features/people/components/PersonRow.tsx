@@ -1,4 +1,4 @@
-import { ExternalLink, HandCoins, Link2, MoreHorizontal, Pencil, Trash2 } from 'lucide-react';
+import { ExternalLink, Link2, MoreHorizontal, Pencil, Trash2 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import type { BalanceCheck } from '@/api/types';
 import { usePreferences } from '@/lib/preferences';
@@ -81,11 +81,6 @@ export function PersonRow({
           >
             Open details
           </MenuItem>
-          {d.direction !== DebtDirection.Settled ? (
-            <MenuItem icon={<HandCoins aria-hidden />} onSelect={() => dialogs.openSettle(p)}>
-              Settle up
-            </MenuItem>
-          ) : null}
           <MenuItem icon={<Pencil aria-hidden />} onSelect={() => dialogs.openEdit(p)}>
             Edit
           </MenuItem>

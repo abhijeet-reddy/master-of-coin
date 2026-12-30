@@ -12,7 +12,7 @@ import {
 import { toNumber } from '@/lib/format';
 import { debtTotals } from '@/lib/debtCurrency';
 import { usePreferences } from '@/lib/preferences';
-import { usePeopleWithBalances } from '@/lib/useDebtContext';
+import { usePeopleWithBalances } from '@/lib/useDebtBalances';
 import {
   buildAlerts,
   countBudgets,
@@ -53,7 +53,6 @@ export function useStatusStrip(): StatusStripData {
     refetchInterval: 5 * MINUTE,
   });
   const accounts = useQuery({ queryKey: keys.accounts.all, queryFn: getAccounts });
-  // Converted per split; the server's debt totals add currencies together raw.
   const people = usePeopleWithBalances();
 
   return useMemo(() => {

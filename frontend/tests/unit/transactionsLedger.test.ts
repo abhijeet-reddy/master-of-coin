@@ -116,6 +116,7 @@ describe('ledgerRow', () => {
         debt_metadata: {
           payer_person_id: 'p1',
           payer_person_name: 'Sam',
+          currency: 'EUR',
         } as Transaction['debt_metadata'],
       }),
       ctx

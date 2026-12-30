@@ -104,8 +104,8 @@ function Overview({ list }: { list: PersonWithBalance[] }) {
   const { prefs } = usePreferences();
   const t = useMemo(() => peopleTotals(list), [list]);
   const cur = prefs.default_currency;
-  const missing = [...new Set(list.flatMap((p) => p.balance?.missing ?? []))];
-  const foreign = list.some((p) => p.balance?.foreign);
+  const missing = [...new Set(list.flatMap((p) => p.balance.missing))];
+  const foreign = list.some((p) => p.balance.foreign);
   return (
     <Panel
       title="Debt overview"

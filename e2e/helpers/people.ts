@@ -6,7 +6,7 @@ import { api, tryApi } from "./api";
 export interface PersonData {
   id: string;
   name: string;
-  debt_summary?: { owes_me: string; i_owe: string; net: string };
+  debts?: { currency: string; owes_me: string; i_owe: string; net: string }[];
 }
 
 export interface AccountRow {
@@ -15,6 +15,7 @@ export interface AccountRow {
   account_type: string;
   currency: string;
   archived_at?: string | null;
+  balance?: number | string;
 }
 
 export const getPerson = (page: Page, id: string) =>

@@ -246,78 +246,45 @@ Budgets use flexible JSON filters to match transactions. Wildcards are supported
 ### Debt Calculation
 
 ```rust
-pub struct DebtSummary {
-    pub person_id: Uuid,
-    pub person_name: String,
-    pub total_owed_to_me: Decimal,
-    pub total_i_owe: Decimal,
-    pub net_balance: Decimal,
-}
-
-pub async fn calculate_debt(user_id: Uuid, person_id: Uuid) -> Result<DebtSummary> {
-    // Get all splits where this person is involved
-    let splits = get_splits_for_person(user_id, person_id).await?;
-
-    let mut owed_to_me = Decimal::ZERO;
-    let mut i_owe = Decimal::ZERO;
-
-    for split in splits {
-        if split.paid_by_user {
-            // User paid, person owes user
-            owed_to_me += split.amount;
-        } else {
-            // Person paid for user
-            i_owe += split.amount;
-        }
-    }
-
-    let net = owed_to_me - i_owe;
-
-    Ok(DebtSummary {
-        person_id,
-        person_name: split.person_name,
-        total_owed_to_me: owed_to_me,
-        total_i_owe: i_owe,
-        net_balance: net,
-    })
+/// The debt with a person in one currency.
+pub struct CurrencyDebt {
+    pub currency: CurrencyCode,
+    pub owes_me: String, // sum of the positive splits
+    pub i_owe: String,   // sum of the negative splits, as a positive number
+    pub net: String,     // owes_me - i_owe; positive means they owe the user
 }
 ```
+
+A split is in the currency of its transaction's account. `split_totals_by_currency`
+(`repositories/person.rs`) groups by person and currency in SQL and leaves out trashed
+transactions, so no caller gets amounts it could add across currencies. A single figure is
+always converted first: `GET /dashboard` converts on the server, the web app uses the rates
+from `GET /exchange-rates/into`.
 
 ### Debt Rules
 
 - Debts are derived from transaction splits
 - No separate "debt" entity - calculated on demand
-- "Settle up" creates a new transaction that zeros out the debt
+- Debts are kept per currency; amounts in different currencies are never added as they are
+- A repayment is the bank transaction itself, with a split for the person
 - Debt history is preserved through transaction history
 
-### Settlement Transaction
+### Repayments and Adjustments
 
-```rust
-pub async fn settle_debt(
-    user_id: Uuid,
-    person_id: Uuid,
-    account_id: Uuid,
-) -> Result<Transaction> {
-    let debt = calculate_debt(user_id, person_id).await?;
+There is no separate "settle" action. The sign of a split follows its transaction, so an
+ordinary transaction reduces a debt:
 
-    if debt.net_balance == Decimal::ZERO {
-        return Err(BusinessError::NoDebtToSettle);
-    }
+| What happened | Transaction | Split for the person | Effect |
+| --- | --- | --- | --- |
+| They pay you back | Money in | their share, stored negative | They owe you less |
+| You pay them back | Money out | their share, stored positive | You owe them less |
+| You write off what they owe | Someone else paid, money out | stored negative | They owe you less, no account balance moves |
+| They write off what you owe | Someone else paid, money in | stored positive | You owe them less, no account balance moves |
 
-    // Create settlement transaction
-    let transaction = Transaction {
-        title: format!("Debt settlement with {}", debt.person_name),
-        amount: debt.net_balance,
-        account_id,
-        category_id: None, // Or "Debt Settlement" category
-        date: Utc::now(),
-        notes: Some("Automatic debt settlement".to_string()),
-        ..Default::default()
-    };
-
-    create_transaction(user_id, transaction).await
-}
-```
+"Someone else paid" is `POST /debt-transactions`. Like any split, it is sent to the split
+provider the person is linked to. Transactions titled "Debt settlement with ..." come from
+the old Settle up (removed in #347); they are ordinary transactions whose split has
+`sync_skipped` set.
 
 ## Net Worth Calculation
 
@@ -525,7 +492,7 @@ impl Validator for CreateBudgetRequest {
 
 - ✅ Derived from splits
 - ✅ Bidirectional tracking
-- ✅ Settlement transactions
+- ✅ Repayments as transactions with a split
 - ✅ Historical preservation
 
 ### Analytics

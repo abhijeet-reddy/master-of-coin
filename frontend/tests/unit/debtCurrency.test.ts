@@ -1,52 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import type { Person, Transaction } from '@/api/types';
-import { balanceOf, debtTotals, netsByCurrency, withBalances } from '@/lib/debtCurrency';
+import type { Person } from '@/api/types';
+import { balanceOf, debtTotals, withBalances } from '@/lib/debtCurrency';
 import { debtRows } from '@/features/dashboard/lib/dashboardModel';
 import { peopleTotals, personNet } from '@/features/people/lib/peopleModel';
 
 // 1 GBP buys 1.25 USD and 1.2 EUR.
 const table = { base: 'GBP', rates: { USD: 0.8, EUR: 5 / 6 } };
-const currency: Record<string, string> = { gbp: 'GBP', usd: 'USD', eur: 'EUR' };
-const tx = (account: string, splits: [string, string][]) =>
-  ({
-    account_id: account,
-    splits: splits.map(([person_id, amount]) => ({ person_id, amount })),
-  }) as unknown as Transaction;
-
-describe('netsByCurrency', () => {
-  it('groups split totals by the account currency', () => {
-    const nets = netsByCurrency(
-      [
-        tx('gbp', [['p1', '10']]),
-        tx('usd', [
-          ['p1', '25'],
-          ['p2', '-5'],
-        ]),
-        tx('usd', [['p1', '5']]),
-        tx('unknown', [['p1', '999']]),
-      ],
-      (id) => currency[id]
-    );
-    expect([...nets.get('p1')!]).toEqual([
-      ['GBP', 10],
-      ['USD', 30],
-    ]);
-    expect([...nets.get('p2')!]).toEqual([['USD', -5]]);
-  });
-});
+const debts = (...rows: [string, string][]) => rows.map(([currency, net]) => ({ currency, net }));
 
 describe('balanceOf', () => {
   it('converts each currency instead of adding them raw', () => {
-    // The server says 40: 10 GBP + 30 USD added as if one currency.
-    const b = balanceOf(
-      40,
-      new Map([
-        ['GBP', 10],
-        ['USD', 30],
-      ]),
-      'GBP',
-      table
-    );
+    const b = balanceOf(debts(['GBP', '10.00'], ['USD', '30.00']), 'GBP', table);
     expect(b.net).toBe(34); // 10 + 30 * 0.8
     expect(b.natives).toEqual([
       { currency: 'USD', amount: 30 },
@@ -56,92 +20,50 @@ describe('balanceOf', () => {
     expect(b.missing).toEqual([]);
   });
 
+  it('reads the direction from the converted figure, not the raw one (#347)', () => {
+    // 900 EUR owed to me and 20,000 INR owed by me: raw -19,100, really about +680.
+    const rates = { base: 'EUR', rates: { INR: 0.011 } };
+    expect(balanceOf(debts(['EUR', '900.00'], ['INR', '-20000.00']), 'EUR', rates).net).toBe(680);
+  });
+
   it('gives exactly the server figure when everything is in the default currency', () => {
-    const b = balanceOf('12.34', new Map([['GBP', 12.34]]), 'GBP', null);
-    expect(b).toEqual({
+    expect(balanceOf(debts(['GBP', '12.34']), 'GBP', null)).toEqual({
       net: 12.34,
       natives: [{ currency: 'GBP', amount: 12.34 }],
       missing: [],
       foreign: false,
     });
-    // Splits beyond the loaded page are assumed to be in the default currency.
-    expect(balanceOf(50, new Map([['GBP', 20]]), 'GBP', null).net).toBe(50);
-    expect(balanceOf(-7, undefined, 'GBP', null).net).toBe(-7);
+    expect(balanceOf([], 'GBP', null).net).toBe(0);
+    expect(balanceOf(undefined, 'GBP', null).net).toBe(0);
   });
 
   it('leaves out currencies with no rate and lists them', () => {
-    const b = balanceOf(
-      15,
-      new Map([
-        ['GBP', 5],
-        ['JPY', 10],
-      ]),
-      'GBP',
-      table
-    );
+    const b = balanceOf(debts(['GBP', '5.00'], ['JPY', '10.00']), 'GBP', table);
     expect(b.net).toBe(5);
     expect(b.missing).toEqual(['JPY']);
   });
 
   it('drops currencies that net to zero', () => {
-    const b = balanceOf(
-      0,
-      new Map([
-        ['GBP', 0],
-        ['USD', 0.001],
-      ]),
-      'GBP',
-      table
-    );
+    const b = balanceOf(debts(['GBP', '0.00'], ['USD', '0.00']), 'GBP', table);
     expect(b.natives).toEqual([]);
     expect(b.foreign).toBe(false);
   });
 });
 
-describe('withBalances', () => {
-  it('feeds the converted net into totals and the per-person net', () => {
-    const people = [
-      { id: 'p1', name: 'Ann', debt_summary: { net: '40', owes_me: '40', i_owe: '0' } },
-      { id: 'p2', name: 'Bo', debt_summary: { net: '-6', owes_me: '0', i_owe: '6' } },
-    ] as unknown as Person[];
-    const nets = new Map([
-      [
-        'p1',
-        new Map([
-          ['GBP', 10],
-          ['USD', 30],
-        ]),
-      ],
-      ['p2', new Map([['EUR', -6]])],
-    ]);
-    const list = withBalances(people, nets, 'GBP', table);
-    expect(personNet(list[0]).net).toBe(34);
-    expect(personNet(list[1]).net).toBe(-5);
+describe('totals and rows (people, dashboard, status strip)', () => {
+  const people = [
+    { id: 'p1', name: 'Ann', debts: debts(['GBP', '10.00'], ['USD', '30.00']) },
+    { id: 'p2', name: 'Bo', debts: debts(['EUR', '-6.00']) },
+    { id: 'p3', name: 'Cy', debts: debts(['JPY', '7.00']) },
+  ] as unknown as Person[];
+  const list = withBalances(people, 'GBP', table);
+
+  it('feeds the converted net into the per-person net and the people totals', () => {
+    expect(list.map((p) => personNet(p).net)).toEqual([34, -5, 0]);
     expect(peopleTotals(list)).toMatchObject({ owedToMe: 34, iOwe: 5, net: 29, open: 2 });
   });
-});
 
-describe('debtTotals and debtRows (dashboard, status strip)', () => {
-  const people = [
-    { id: 'p1', name: 'Ann', debt_summary: { net: '40', owes_me: '40', i_owe: '0' } },
-    { id: 'p2', name: 'Bo', debt_summary: { net: '-6', owes_me: '0', i_owe: '6' } },
-    { id: 'p3', name: 'Cy', debt_summary: { net: '7', owes_me: '7', i_owe: '0' } },
-  ] as unknown as Person[];
-  const nets = new Map([
-    [
-      'p1',
-      new Map([
-        ['GBP', 10],
-        ['USD', 30],
-      ]),
-    ],
-    ['p2', new Map([['EUR', -6]])],
-    ['p3', new Map([['JPY', 7]])],
-  ]);
-  const list = withBalances(people, nets, 'GBP', table);
-
-  it('sums converted balances, not the raw server figures', () => {
-    // Raw: 40 + 7 owed to me. Converted: 34, and JPY has no rate so it is left out.
+  it('sums converted balances and names a currency with no rate', () => {
     expect(debtTotals(list.map((p) => p.balance))).toEqual({
       owedToMe: 34,
       iOwe: 5,
@@ -150,8 +72,7 @@ describe('debtTotals and debtRows (dashboard, status strip)', () => {
   });
 
   it('ranks dashboard rows by the converted balance', () => {
-    const rows = debtRows(list);
-    expect(rows.map((r) => [r.id, r.net])).toEqual([
+    expect(debtRows(list).map((r) => [r.id, r.net])).toEqual([
       ['p1', 34],
       ['p2', -5],
     ]);

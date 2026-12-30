@@ -403,11 +403,10 @@ Response: 200 OK
       "id": "uuid",
       "name": "John Smith",
       "email": "john@example.com",
-      "debt_summary": {
-        "owes_me": "125.50",
-        "i_owe": "0.00",
-        "net": "125.50"
-      },
+      "debts": [
+        { "currency": "EUR", "owes_me": "125.50", "i_owe": "0.00", "net": "125.50" },
+        { "currency": "INR", "owes_me": "0.00", "i_owe": "2000.00", "net": "-2000.00" }
+      ],
       "transaction_count": 5
     }
   ]
@@ -421,45 +420,17 @@ Authorization: Bearer <token>
 
 Response: 200 OK
 {
-  "data": {
-    "person": { /* person object */ },
-    "debt_summary": {
-      "owes_me": "125.50",
-      "i_owe": "0.00",
-      "net": "125.50"
-    },
-    "transactions": [
-      {
-        "id": "uuid",
-        "title": "Dinner split",
-        "total_amount": "-120.00",
-        "split_amount": "40.00",
-        "date": "2024-01-15T19:30:00Z"
-      }
-    ]
-  }
+  "person_id": "uuid",
+  "person_name": "John Smith",
+  "debts": [
+    { "currency": "EUR", "owes_me": "125.50", "i_owe": "0.00", "net": "125.50" }
+  ]
 }
 ```
 
-#### Settle Debt
-```http
-POST /people/:id/settle
-Authorization: Bearer <token>
-Content-Type: application/json
-
-{
-  "account_id": "uuid",
-  "notes": "Settled via bank transfer"
-}
-
-Response: 201 Created
-{
-  "data": {
-    "settlement_transaction": { /* transaction object */ },
-    "new_balance": "0.00"
-  }
-}
-```
+One entry per currency the person shares transactions in, empty when there are none.
+Amounts in different currencies are never added together. To record a repayment, create a
+transaction with a split for the person.
 
 ### Categories
 

@@ -89,8 +89,7 @@ This checklist covers comprehensive testing including unit tests, integration te
   - [ ] calculate_budget_status
   - [ ] filter matching logic
 - [ ] Test DebtService
-  - [ ] calculate_debt_for_person
-  - [ ] settle_debt logic
+  - [ ] balances per currency
 - [ ] Test AnalyticsService
   - [ ] calculate_net_worth
   - [ ] get_spending_trend
@@ -234,9 +233,6 @@ This checklist covers comprehensive testing including unit tests, integration te
   - [ ] Creates person
 - [ ] Test GET /api/people/:id/debts
   - [ ] Calculates debts correctly
-- [ ] Test POST /api/people/:id/settle
-  - [ ] Settles debt
-  - [ ] Creates settlement transaction
 
 #### Dashboard Endpoint
 
@@ -499,12 +495,9 @@ This checklist covers comprehensive testing including unit tests, integration te
   - [ ] Verify splits saved
   - [ ] Navigate to people page
   - [ ] Verify debt shown
-- [ ] Test debt settlement
-  - [ ] Click settle up button
-  - [ ] Enter settlement details
-  - [ ] Submit form
+- [ ] Test repayment
+  - [ ] Record the payment as a transaction with a split
   - [ ] Verify debt cleared
-  - [ ] Verify settlement transaction created
 
 ### Dashboard Data Flow
 
@@ -775,7 +768,7 @@ This checklist covers comprehensive testing including unit tests, integration te
 - [ ] User creates person (friend)
 - [ ] User creates transaction with split
 - [ ] User verifies debt shown
-- [ ] User settles debt later
+- [ ] User records the repayment with a split
 - [ ] User verifies debt cleared
 - [ ] Verify intuitive flow
 

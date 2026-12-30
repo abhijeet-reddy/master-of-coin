@@ -514,27 +514,6 @@ async fn test_a_transactions_write_key_can_still_create_a_transaction() {
     assert_status(&response, 403);
 }
 
-/// Settling writes a transaction to an account, so People write alone is not enough.
-#[tokio::test]
-async fn test_settling_a_debt_needs_transactions_write() {
-    let server = create_test_server().await;
-    let user = new_user(&server, "settle").await;
-    let account = create_test_account(&server, user.token(), "Everyday").await;
-    let person = create_test_person(&server, user.token(), "Robin").await;
-    let path = format!("/api/v1/people/{}/settle", person.id);
-    let body = json!({"amount": 10.0, "account_id": account.id});
-
-    let people_only = api_key(&server, user.token(), key_scopes(&[(People, Write)])).await;
-    let response = post_authenticated(&server, &path, &people_only, &body).await;
-    assert_status(&response, 403);
-    assert!(response.text().contains("Write access to Transactions"));
-
-    let both = key_scopes(&[(People, Write), (Transactions, Write)]);
-    let both = api_key(&server, user.token(), both).await;
-    let response = post_authenticated(&server, &path, &both, &body).await;
-    assert_success(&response);
-}
-
 // ----------------------------------------------------------------------------
 // Jobs and schedules: the job type decides the rest
 // ----------------------------------------------------------------------------

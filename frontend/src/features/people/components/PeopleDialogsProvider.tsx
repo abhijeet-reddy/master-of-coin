@@ -10,9 +10,6 @@ import { DeletePersonDialog } from './DeletePersonDialog';
 const PersonFormDialog = lazy(() =>
   import('./PersonFormDialog').then((m) => ({ default: m.PersonFormDialog }))
 );
-const SettleDialog = lazy(() =>
-  import('./SettleDialog').then((m) => ({ default: m.SettleDialog }))
-);
 const SplitLinkDialog = lazy(() =>
   import('./SplitLinkDialog').then((m) => ({ default: m.SplitLinkDialog }))
 );
@@ -27,7 +24,6 @@ export function PeopleDialogsProvider({ children }: { children: ReactNode }) {
       openCreate: () => show({ kind: PersonDialog.Form }),
       openEdit: (person) => show({ kind: PersonDialog.Form, person }),
       confirmDelete: (person, onDone) => show({ kind: PersonDialog.Delete, person, onDone }),
-      openSettle: (person) => show({ kind: PersonDialog.Settle, person }),
       openLink: (person) => show({ kind: PersonDialog.Link, person }),
     };
   }, []);
@@ -43,9 +39,6 @@ export function PeopleDialogsProvider({ children }: { children: ReactNode }) {
       <Suspense fallback={null}>
         {state?.kind === PersonDialog.Form ? (
           <PersonFormDialog key={key} open={state.open} onOpenChange={onOpenChange} person={p} />
-        ) : null}
-        {state?.kind === PersonDialog.Settle && p ? (
-          <SettleDialog key={key} open={state.open} onOpenChange={onOpenChange} person={p} />
         ) : null}
         {state?.kind === PersonDialog.Link && p ? (
           <SplitLinkDialog key={key} open={state.open} onOpenChange={onOpenChange} person={p} />

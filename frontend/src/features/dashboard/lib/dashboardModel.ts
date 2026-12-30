@@ -281,14 +281,10 @@ export interface DebtRow {
   width: number;
 }
 
-/**
- * People with an open balance, largest first. Uses the balance converted into the default
- * currency; the server's `debt_summary.net` adds split amounts across currencies raw, so it
- * is only a fallback for a person with no converted balance.
- */
+/** People with an open balance in the default currency, largest first. */
 export function debtRows(people: readonly PersonWithBalance[], limit = 5): DebtRow[] {
   const rows = people
-    .map((p) => ({ id: p.id, name: p.name, net: p.balance?.net ?? num(p.debt_summary?.net) }))
+    .map((p) => ({ id: p.id, name: p.name, net: p.balance.net }))
     .filter((r) => Math.abs(r.net) >= 0.005)
     .sort((a, b) => Math.abs(b.net) - Math.abs(a.net))
     .slice(0, limit);

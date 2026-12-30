@@ -7,7 +7,6 @@
 //! - PUT /api/v1/people/:id - Update person
 //! - DELETE /api/v1/people/:id - Delete person
 //! - GET /api/v1/people/:id/debts - Get debts for person
-//! - POST /api/v1/people/:id/settle-debt - Settle debt with person
 //!
 //! Tests cover success cases, error cases, authorization, and data isolation.
 
@@ -15,12 +14,21 @@ use crate::common::*;
 use chrono::Utc;
 use diesel::prelude::*;
 use master_of_coin_backend::{
-    models::{NewSplitProvider, PersonResponse, SplitProvider},
+    models::{CurrencyDebt, NewSplitProvider, PersonResponse, SplitProvider},
     schema::split_providers,
-    services::debt_service::PersonDebt,
+    services::debt_service::PersonDebts,
     types::SplitProviderType,
 };
 use serde_json::json;
+
+/// The net debt of someone who shares transactions in one currency at most.
+fn net(debts: &[CurrencyDebt]) -> &str {
+    match debts {
+        [] => "0",
+        [only] => &only.net,
+        many => panic!("expected one currency, got {many:?}"),
+    }
+}
 
 // ============================================================================
 // List People Tests
@@ -1225,10 +1233,10 @@ async fn test_get_person_debts_empty() {
     .await;
     assert_status(&response, 200);
 
-    let debt: PersonDebt = extract_json(response);
+    let debt: PersonDebts = extract_json(response);
     assert_eq!(debt.person_id, person.id);
     assert_eq!(debt.person_name, "Test Person");
-    assert_eq!(debt.debt_amount, "0");
+    assert_eq!(net(&debt.debts), "0");
 }
 
 /// Test that getting debts for person with debts returns correct data.
@@ -1289,10 +1297,10 @@ async fn test_get_person_debts_with_data() {
     .await;
     assert_status(&response, 200);
 
-    let debt: PersonDebt = extract_json(response);
+    let debt: PersonDebts = extract_json(response);
     assert_eq!(debt.person_id, person.id);
     assert_eq!(debt.person_name, "Test Person");
-    assert_eq!(debt.debt_amount, "50.00");
+    assert_eq!(net(&debt.debts), "50.00");
 }
 
 /// Test that getting debts for non-existent person fails.
@@ -1378,210 +1386,6 @@ async fn test_get_person_debts_unauthorized() {
 
     let fake_id = uuid::Uuid::new_v4();
     let response = get_unauthenticated(&server, &format!("/api/v1/people/{}/debts", fake_id)).await;
-    assert_status(&response, 401);
-}
-
-// ============================================================================
-// Settle Debt Tests
-// ============================================================================
-
-/// Test successful debt settlement.
-///
-/// Verifies that:
-/// - Status code is 204 No Content
-/// - Settlement transaction is created
-/// - Debt amount is updated correctly
-#[tokio::test]
-async fn test_settle_debt_success() {
-    let server = create_test_server().await;
-    let timestamp = Utc::now().timestamp_nanos_opt().unwrap();
-
-    let auth = register_test_user(
-        &server,
-        &format!("settleuser_{}", timestamp),
-        &format!("settle_{}@example.com", timestamp),
-        "SecurePass123!",
-        "Settle Test User",
-    )
-    .await;
-
-    // Create account, category, and person
-    let account = create_test_account(&server, &auth.token, "Test Account").await;
-    let category = create_test_category(&server, &auth.token, "Test Category").await;
-    let person = create_test_person(&server, &auth.token, "Test Person").await;
-
-    // Create a transaction with splits to establish debt
-    let transaction_request = json!({
-        "account_id": account.id,
-        "category_id": category.id,
-        "title": "Shared Expense",
-        "amount": -100.0,
-        "date": "2023-01-01T00:00:00Z",
-        "splits": [
-            {
-                "person_id": person.id,
-                "amount": 50.0
-            }
-        ]
-    });
-
-    let response = post_authenticated(
-        &server,
-        "/api/v1/transactions",
-        &auth.token,
-        &transaction_request,
-    )
-    .await;
-    assert_status(&response, 201);
-
-    // Verify initial debt
-    let debt_response = get_authenticated(
-        &server,
-        &format!("/api/v1/people/{}/debts", person.id),
-        &auth.token,
-    )
-    .await;
-    assert_status(&debt_response, 200);
-    let initial_debt: PersonDebt = extract_json(debt_response);
-    assert_eq!(initial_debt.debt_amount, "50.00");
-
-    // Settle the debt
-    let settle_request = json!({
-        "amount": 50.0,
-        "account_id": account.id
-    });
-
-    let settle_response = post_authenticated(
-        &server,
-        &format!("/api/v1/people/{}/settle", person.id),
-        &auth.token,
-        &settle_request,
-    )
-    .await;
-    assert_status(&settle_response, 204);
-
-    // Verify debt is settled
-    let final_debt_response = get_authenticated(
-        &server,
-        &format!("/api/v1/people/{}/debts", person.id),
-        &auth.token,
-    )
-    .await;
-    assert_status(&final_debt_response, 200);
-    let final_debt: PersonDebt = extract_json(final_debt_response);
-    assert_eq!(final_debt.debt_amount, "0");
-}
-
-/// Test that settling debt for non-existent person fails.
-///
-/// Verifies that:
-/// - Status code is 404 Not Found
-/// - Error message indicates person not found
-#[tokio::test]
-async fn test_settle_debt_not_found() {
-    let server = create_test_server().await;
-    let timestamp = Utc::now().timestamp_nanos_opt().unwrap();
-
-    let auth = register_test_user(
-        &server,
-        &format!("settlenotfound_{}", timestamp),
-        &format!("settlenotfound_{}@example.com", timestamp),
-        "SecurePass123!",
-        "Settle Not Found User",
-    )
-    .await;
-
-    let account = create_test_account(&server, &auth.token, "Test Account").await;
-
-    let fake_id = uuid::Uuid::new_v4();
-    let settle_request = json!({
-        "amount": 50.0,
-        "account_id": account.id
-    });
-
-    let response = post_authenticated(
-        &server,
-        &format!("/api/v1/people/{}/settle", fake_id),
-        &auth.token,
-        &settle_request,
-    )
-    .await;
-    assert_status(&response, 404);
-}
-
-/// Test that users cannot settle debt with other users' people.
-///
-/// Verifies that:
-/// - Status code is 403 Forbidden
-/// - User B cannot settle debt with User A's person
-#[tokio::test]
-async fn test_settle_debt_wrong_user() {
-    let server = create_test_server().await;
-    let timestamp = Utc::now().timestamp_nanos_opt().unwrap();
-
-    // Register two users
-    let auth_a = register_test_user(
-        &server,
-        &format!("settlewronga_{}", timestamp),
-        &format!("settlewronga_{}@example.com", timestamp),
-        "SecurePass123!",
-        "Settle Wrong A",
-    )
-    .await;
-
-    let auth_b = register_test_user(
-        &server,
-        &format!("settlewrongb_{}", timestamp),
-        &format!("settlewrongb_{}@example.com", timestamp),
-        "SecurePass123!",
-        "Settle Wrong B",
-    )
-    .await;
-
-    // User A creates a person
-    let person = create_test_person(&server, &auth_a.token, "User A Person").await;
-
-    // User B creates an account
-    let account_b = create_test_account(&server, &auth_b.token, "User B Account").await;
-
-    // User B tries to settle debt with User A's person
-    let settle_request = json!({
-        "amount": 50.0,
-        "account_id": account_b.id
-    });
-
-    let response = post_authenticated(
-        &server,
-        &format!("/api/v1/people/{}/settle", person.id),
-        &auth_b.token,
-        &settle_request,
-    )
-    .await;
-
-    assert_status(&response, 403);
-}
-
-/// Test that settling debt without authentication fails.
-///
-/// Verifies that:
-/// - Status code is 401 Unauthorized
-/// - Error message indicates missing authentication
-#[tokio::test]
-async fn test_settle_debt_unauthorized() {
-    let server = create_test_server().await;
-
-    let fake_id = uuid::Uuid::new_v4();
-    let settle_request = json!({
-        "amount": 50.0,
-        "account_id": uuid::Uuid::new_v4()
-    });
-
-    let response = post_unauthenticated(
-        &server,
-        &format!("/api/v1/people/{}/settle", fake_id),
-        &settle_request,
-    )
-    .await;
     assert_status(&response, 401);
 }
 
@@ -1705,13 +1509,13 @@ async fn test_full_person_crud_flow() {
     assert_eq!(final_people.len(), 0, "All people should be deleted");
 }
 
-/// Test complete debt management flow: Create person → Create debt transaction → Get debts → Settle debt.
+/// Test complete debt management flow: Create person → Create debt transaction → Get debts → Repay.
 ///
 /// Verifies that:
 /// - Person can be created
 /// - Debt transactions can be created with splits
 /// - Debts can be retrieved correctly
-/// - Debts can be settled successfully
+/// - Repayments, recorded as income with a split, bring the debt down to zero
 /// - All debt calculations are accurate
 #[tokio::test]
 async fn test_full_debt_management_flow() {
@@ -1766,11 +1570,11 @@ async fn test_full_debt_management_flow() {
     )
     .await;
     assert_status(&debt_response, 200);
-    let debt: PersonDebt = extract_json(debt_response);
+    let debt: PersonDebts = extract_json(debt_response);
 
     assert_eq!(debt.person_id, person.id);
     assert_eq!(debt.person_name, "Debt Test Person");
-    assert_eq!(debt.debt_amount, "60.00");
+    assert_eq!(net(&debt.debts), "60.00");
 
     // Step 5: Create another debt transaction
     let transaction_request2 = json!({
@@ -1804,25 +1608,23 @@ async fn test_full_debt_management_flow() {
     )
     .await;
     assert_status(&debt_response2, 200);
-    let debt2: PersonDebt = extract_json(debt_response2);
-    assert_eq!(debt2.debt_amount, "100.00"); // 60 + 40
+    let debt2: PersonDebts = extract_json(debt_response2);
+    assert_eq!(net(&debt2.debts), "100.00"); // 60 + 40
 
-    // Step 7: Partially settle debt
-    let settle_request = json!({
+    // Step 7: Repay part of it
+    let repayment = json!({
+        "account_id": account.id,
+        "title": "Paid back",
         "amount": 30.0,
-        "account_id": account.id
+        "date": "2023-01-03T00:00:00Z",
+        "splits": [{"person_id": person.id, "amount": 30.0}]
     });
 
-    let settle_response = post_authenticated(
-        &server,
-        &format!("/api/v1/people/{}/settle", person.id),
-        &auth.token,
-        &settle_request,
-    )
-    .await;
-    assert_status(&settle_response, 204);
+    let repayment_response =
+        post_authenticated(&server, "/api/v1/transactions", &auth.token, &repayment).await;
+    assert_status(&repayment_response, 201);
 
-    // Step 8: Verify partial settlement
+    // Step 8: Verify what is left
     let debt_response3 = get_authenticated(
         &server,
         &format!("/api/v1/people/{}/debts", person.id),
@@ -1830,25 +1632,23 @@ async fn test_full_debt_management_flow() {
     )
     .await;
     assert_status(&debt_response3, 200);
-    let debt3: PersonDebt = extract_json(debt_response3);
-    assert_eq!(debt3.debt_amount, "70.00"); // 100 - 30
+    let debt3: PersonDebts = extract_json(debt_response3);
+    assert_eq!(net(&debt3.debts), "70.00"); // 100 - 30
 
-    // Step 9: Fully settle remaining debt
-    let settle_request2 = json!({
+    // Step 9: Repay the rest
+    let repayment2 = json!({
+        "account_id": account.id,
+        "title": "Paid back",
         "amount": 70.0,
-        "account_id": account.id
+        "date": "2023-01-04T00:00:00Z",
+        "splits": [{"person_id": person.id, "amount": 70.0}]
     });
 
-    let settle_response2 = post_authenticated(
-        &server,
-        &format!("/api/v1/people/{}/settle", person.id),
-        &auth.token,
-        &settle_request2,
-    )
-    .await;
-    assert_status(&settle_response2, 204);
+    let repayment_response2 =
+        post_authenticated(&server, "/api/v1/transactions", &auth.token, &repayment2).await;
+    assert_status(&repayment_response2, 201);
 
-    // Step 10: Verify debt is fully settled
+    // Step 10: Verify nothing is owed
     let final_debt_response = get_authenticated(
         &server,
         &format!("/api/v1/people/{}/debts", person.id),
@@ -1856,8 +1656,8 @@ async fn test_full_debt_management_flow() {
     )
     .await;
     assert_status(&final_debt_response, 200);
-    let final_debt: PersonDebt = extract_json(final_debt_response);
-    assert_eq!(final_debt.debt_amount, "0");
+    let final_debt: PersonDebts = extract_json(final_debt_response);
+    assert_eq!(net(&final_debt.debts), "0.00");
 }
 
 // ============================================================================
@@ -1927,9 +1727,10 @@ async fn test_person_debt_excludes_soft_deleted_transactions() {
     )
     .await;
     assert_status(&debt_response, 200);
-    let debt: PersonDebt = extract_json(debt_response);
+    let debt: PersonDebts = extract_json(debt_response);
     assert_eq!(
-        debt.debt_amount, "50.00",
+        net(&debt.debts),
+        "50.00",
         "Debt should be 50 before deletion"
     );
 
@@ -1950,13 +1751,14 @@ async fn test_person_debt_excludes_soft_deleted_transactions() {
     )
     .await;
     assert_status(&debt_response2, 200);
-    let debt2: PersonDebt = extract_json(debt_response2);
+    let debt2: PersonDebts = extract_json(debt_response2);
     assert_eq!(
-        debt2.debt_amount, "0",
+        net(&debt2.debts),
+        "0",
         "Debt should be 0 after soft-deleting the transaction"
     );
 
-    // Verify debt is also 0 via GET /people (list endpoint with debt_summary)
+    // Verify debt is also 0 via GET /people (list endpoint)
     let list_response = get_authenticated(&server, "/api/v1/people", &auth.token).await;
     assert_status(&list_response, 200);
     let people: Vec<PersonResponse> = extract_json(list_response);
@@ -1964,17 +1766,10 @@ async fn test_person_debt_excludes_soft_deleted_transactions() {
         .iter()
         .find(|p| p.id == person.id)
         .expect("Person should be in list");
-    let summary = found_person
-        .debt_summary
-        .as_ref()
-        .expect("debt_summary should be present");
     assert_eq!(
-        summary.net, "0",
-        "debt_summary.net should be 0 after soft-deleting the transaction"
-    );
-    assert_eq!(
-        summary.owes_me, "0",
-        "debt_summary.owes_me should be 0 after soft-deleting the transaction"
+        found_person.debts.as_deref(),
+        Some(&[][..]),
+        "No debt should be listed after soft-deleting the transaction"
     );
 
     // Verify GET /people/:id also shows zero debt
@@ -1986,13 +1781,10 @@ async fn test_person_debt_excludes_soft_deleted_transactions() {
     .await;
     assert_status(&get_response, 200);
     let single_person: PersonResponse = extract_json(get_response);
-    let single_summary = single_person
-        .debt_summary
-        .as_ref()
-        .expect("debt_summary should be present");
     assert_eq!(
-        single_summary.net, "0",
-        "Single person debt_summary.net should be 0 after soft-delete"
+        single_person.debts.as_deref(),
+        Some(&[][..]),
+        "No debt should be shown for the single person after soft-delete"
     );
     assert_eq!(
         single_person.transaction_count, 0,
@@ -2059,8 +1851,8 @@ async fn test_person_debt_restored_after_transaction_restore() {
     )
     .await;
     assert_status(&debt_response, 200);
-    let debt: PersonDebt = extract_json(debt_response);
-    assert_eq!(debt.debt_amount, "40.00");
+    let debt: PersonDebts = extract_json(debt_response);
+    assert_eq!(net(&debt.debts), "40.00");
 
     // Soft-delete the transaction
     let delete_response = delete_authenticated(
@@ -2079,8 +1871,8 @@ async fn test_person_debt_restored_after_transaction_restore() {
     )
     .await;
     assert_status(&debt_response2, 200);
-    let debt2: PersonDebt = extract_json(debt_response2);
-    assert_eq!(debt2.debt_amount, "0", "Debt should be 0 after soft-delete");
+    let debt2: PersonDebts = extract_json(debt_response2);
+    assert_eq!(net(&debt2.debts), "0", "Debt should be 0 after soft-delete");
 
     // Restore the transaction
     let restore_response = post_authenticated(
@@ -2100,9 +1892,10 @@ async fn test_person_debt_restored_after_transaction_restore() {
     )
     .await;
     assert_status(&debt_response3, 200);
-    let debt3: PersonDebt = extract_json(debt_response3);
+    let debt3: PersonDebts = extract_json(debt_response3);
     assert_eq!(
-        debt3.debt_amount, "40.00",
+        net(&debt3.debts),
+        "40.00",
         "Debt should be restored after transaction restore"
     );
 }
@@ -2177,8 +1970,8 @@ async fn test_person_debt_partial_soft_delete() {
     )
     .await;
     assert_status(&debt_response, 200);
-    let debt: PersonDebt = extract_json(debt_response);
-    assert_eq!(debt.debt_amount, "50.00", "Total debt should be 50 (30+20)");
+    let debt: PersonDebts = extract_json(debt_response);
+    assert_eq!(net(&debt.debts), "50.00", "Total debt should be 50 (30+20)");
 
     // Soft-delete only the first transaction
     let delete_response = delete_authenticated(
@@ -2197,9 +1990,10 @@ async fn test_person_debt_partial_soft_delete() {
     )
     .await;
     assert_status(&debt_response2, 200);
-    let debt2: PersonDebt = extract_json(debt_response2);
+    let debt2: PersonDebts = extract_json(debt_response2);
     assert_eq!(
-        debt2.debt_amount, "20.00",
+        net(&debt2.debts),
+        "20.00",
         "Debt should be 20 after soft-deleting the first transaction (30 removed)"
     );
 
@@ -2211,13 +2005,10 @@ async fn test_person_debt_partial_soft_delete() {
         .iter()
         .find(|p| p.id == person.id)
         .expect("Person should be in list");
-    let summary = found_person
-        .debt_summary
-        .as_ref()
-        .expect("debt_summary should be present");
+    let debts = found_person.debts.as_deref().expect("debts are listed");
     assert_eq!(
-        summary.owes_me, "20.00",
-        "debt_summary.owes_me should be 20 after partial soft-delete"
+        debts[0].owes_me, "20.00",
+        "owes_me should be 20 after partial soft-delete"
     );
     assert_eq!(
         found_person.transaction_count, 1,

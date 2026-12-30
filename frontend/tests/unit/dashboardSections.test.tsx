@@ -10,10 +10,11 @@ import type { ReactNode } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { apiClient } from '@/api/client';
 import { keys } from '@/api/keys';
-import { BudgetHealth, type Budget, type QueryParams } from '@/api/types';
+import { BudgetHealth, type Account, type Budget } from '@/api/types';
 import { DashboardPage } from '@/features/dashboard/pages/DashboardPage';
 import { useDeleteBudget } from '@/features/budgets/hooks/useBudgetMutations';
 import { useSavePerson } from '@/features/people/hooks/usePeopleMutations';
+import { useSaveAccount } from '@/features/accounts/hooks/useAccountMutations';
 import { useDeleteTransaction } from '@/features/transactions/hooks/useTxMutations';
 import { TooltipProvider } from '@/ui';
 
@@ -75,12 +76,8 @@ let requested: string[] = [];
 /** Serves DATA; `held` never answers and `broken` fails. */
 function serve({ held, broken }: { held?: string; broken?: string } = {}) {
   requested = [];
-  vi.spyOn(apiClient, 'get').mockImplementation(((
-    url: string,
-    config?: { params?: QueryParams }
-  ) => {
-    // The debts panel reads every split row from /transactions; that is not this section.
-    if (config?.params?.limit !== 1000) requested.push(url);
+  vi.spyOn(apiClient, 'get').mockImplementation(((url: string) => {
+    requested.push(url);
     if (url === held) return new Promise(() => undefined);
     if (url === broken) return Promise.reject(new Error('down'));
     const data = DATA[url] ?? [];
@@ -185,6 +182,18 @@ describe('a write marks only what it changed as stale (#54)', () => {
       'accounts',
       'people',
     ]);
+  });
+
+  it('account: debts too, since a debt is in its account\u2019s currency (#347)', async () => {
+    const account = { ...DATA['/accounts'][0], notes: null } as unknown as Account;
+    vi.spyOn(apiClient, 'put').mockResolvedValue({ data: { ...account, currency: 'GBP' } });
+    const edited = {
+      name: 'Everyday',
+      account_type: 'CHECKING',
+      currency: 'GBP',
+      notes: '',
+    };
+    expect(await staleAfter(() => useSaveAccount(account), edited)).toContain('people');
   });
 
   it('budget: budgets only', async () => {

@@ -6,7 +6,6 @@ import { apiClient } from '@/api/client';
 import { getAllTransactions } from '@/api/transactions';
 import type { QueryParams, Transaction } from '@/api/types';
 import { usePeriodSpend } from '@/features/budgets/hooks/useBudgetQueries';
-import { useDebtContext } from '@/lib/useDebtContext';
 
 vi.mock('@/lib/preferences', () => ({
   usePreferences: () => ({ prefs: { default_currency: 'EUR' } }),
@@ -91,14 +90,6 @@ describe('getAllTransactions (#160)', () => {
 });
 
 describe('figures past 1000 rows (#160)', () => {
-  it('debt balances count every split transaction', async () => {
-    const calls = serve(() => rows(2300));
-    const { result } = renderHook(() => useDebtContext(), { wrapper });
-    await waitFor(() => expect(result.current.ready).toBe(true));
-    expect(result.current.nets.get('p1')?.get('EUR')).toBe(2300);
-    expect(calls.every((c) => c.has_splits === true)).toBe(true);
-  });
-
   it('budget period spend holds every outgoing row in the window', async () => {
     const calls = serve(() => rows(1200));
     const { result } = renderHook(

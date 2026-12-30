@@ -14,14 +14,14 @@ import {
   buttonClass,
 } from '@/ui';
 import { debtTotals, type DebtTotals } from '@/lib/debtCurrency';
-import { usePeopleWithBalances } from '@/lib/useDebtContext';
+import { usePeopleWithBalances } from '@/lib/useDebtBalances';
 import { debtRows, type DebtRow } from '../lib/dashboardModel';
 import { PanelState } from '@/ui/PanelState';
 import styles from './Dashboard.module.css';
 
 /**
  * Who owes whom: the two totals, then the biggest balances on a diverging bar. Every figure is
- * converted into the default currency per split, never the server's cross-currency raw sum.
+ * converted into the default currency.
  */
 export function DebtsPanel() {
   const query = usePeopleWithBalances();

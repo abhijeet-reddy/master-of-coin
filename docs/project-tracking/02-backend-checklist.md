@@ -319,9 +319,7 @@ This checklist covers the Rust backend implementation using Axum with **Diesel O
 
 ### Debt Service (`src/services/debt_service.rs`)
 
-- [x] Implement `calculate_debt_for_person()`
-- [x] Implement `get_all_debts_for_user()`
-- [x] Implement `settle_debt()`
+- [x] Implement `balances_by_person()` and `balance_with()`, per currency
 - [x] Add unit tests
 
 ### Analytics Service (`src/services/analytics_service.rs`)
@@ -453,7 +451,6 @@ This checklist covers the Rust backend implementation using Axum with **Diesel O
 - [x] Implement `update()` - PUT /people/:id
 - [x] Implement `delete()` - DELETE /people/:id
 - [x] Implement `get_debts()` - GET /people/:id/debts
-- [x] Implement `settle_debt()` - POST /people/:id/settle
 - [x] Add tests
 
 ### Category Handlers (`src/api/handlers/categories.rs`)

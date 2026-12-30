@@ -49,9 +49,6 @@ pub const DASHBOARD_READ: Policy = Policy::Scopes(&[
     (People, Read),
 ]);
 
-/// Settling a debt creates a transaction on an account as well as changing the debt.
-pub const SETTLE_DEBT: Policy = Policy::Scopes(&[(People, Write), (Transactions, Write)]);
-
 /// Comparing a person's balance in detail names the transactions behind a difference.
 pub const COMPARE_BALANCE: Policy = Policy::Scopes(&[(People, Read), (Transactions, Read)]);
 

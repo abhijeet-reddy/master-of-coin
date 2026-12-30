@@ -1204,7 +1204,7 @@ This architecture ensures:
 │  │  • Jan 10: Movie tickets - $25.50                           │   │
 │  │  • Jan 5: Groceries - $60.00                                │   │
 │  │                                                              │   │
-│  │  [Settle Up] [View All Transactions]                        │   │
+│  │  [View All Transactions]                                    │   │
 │  └──────────────────────────────────────────────────────────────┘   │
 │                                                                       │
 │  ┌──────────────────────────────────────────────────────────────┐   │
@@ -1217,7 +1217,7 @@ This architecture ensures:
 │  │  • Jan 12: Restaurant - $67.80                              │   │
 │  │  • Jan 8: Concert tickets - $52.20                          │   │
 │  │                                                              │   │
-│  │  [Settle Up] [View All Transactions]                        │   │
+│  │  [View All Transactions]                                    │   │
 │  └──────────────────────────────────────────────────────────────┘   │
 │                                                                       │
 │  ┌──────────────────────────────────────────────────────────────┐   │
@@ -1230,7 +1230,7 @@ This architecture ensures:
 │  │  • Jan 14: Paid for my lunch - $45.00                       │   │
 │  │  • Jan 9: Uber ride - $75.00                                │   │
 │  │                                                              │   │
-│  │  [Settle Up] [View All Transactions]                        │   │
+│  │  [View All Transactions]                                    │   │
 │  └──────────────────────────────────────────────────────────────┘   │
 │                                                                       │
 └─────────────────────────────────────────────────────────────────────┘

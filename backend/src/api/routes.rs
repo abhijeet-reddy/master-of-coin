@@ -41,7 +41,7 @@ use crate::{
         ACCOUNTS_READ, ACCOUNTS_WRITE, BUDGETS_READ, BUDGETS_WRITE, CATEGORIES_READ,
         CATEGORIES_WRITE, COMPARE_BALANCE, DASHBOARD_READ, PEOPLE_READ, PEOPLE_WRITE,
         Policy::{AnyKey, Public, SessionOnly},
-        SETTLE_DEBT, TRANSACTIONS_READ, TRANSACTIONS_WRITE,
+        TRANSACTIONS_READ, TRANSACTIONS_WRITE,
     },
     errors::ApiError,
     handlers,
@@ -218,7 +218,6 @@ fn api_routes() -> RouteTable {
         .put("/people/:id", PEOPLE_WRITE, handlers::people::update)
         .delete("/people/:id", PEOPLE_WRITE, handlers::people::delete)
         .get("/people/:id/debts", PEOPLE_READ, handlers::people::get_debts)
-        .post("/people/:id/settle", SETTLE_DEBT, handlers::people::settle_debt)
         .get("/people/:id/split-config", PEOPLE_READ, handlers::people::get_split_config)
         .put("/people/:id/split-config", PEOPLE_WRITE, handlers::people::set_split_config)
         .delete("/people/:id/split-config", PEOPLE_WRITE, handlers::people::delete_split_config)
@@ -290,7 +289,7 @@ fn api_routes() -> RouteTable {
 /// Serves the built frontend with an SPA fallback.
 ///
 /// - Existing files under `static_dir` are served as-is.
-/// - Unmatched `/api` paths get a JSON 404 instead of the HTML shell.
+/// - Unmatched `/api` paths get a JSON 404 instead of the HTML shell, whatever the method.
 /// - Missing files that look like assets (`/assets/...`, or a last path segment with an
 ///   extension) get a plain 404, so a stale bundle reference fails loudly.
 /// - Every other path is a client-side route and gets `index.html` with 200.
@@ -325,6 +324,8 @@ fn frontend_service(
 
     ServeDir::new(static_dir)
         .append_index_html_on_directories(true)
+        // Without this a POST to an API path that does not exist gets 405, not 404 (#347).
+        .call_fallback_on_method_not_allowed(true)
         .fallback(spa_fallback)
 }
 

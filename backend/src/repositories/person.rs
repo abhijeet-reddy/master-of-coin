@@ -1,4 +1,6 @@
+use bigdecimal::BigDecimal;
 use diesel::prelude::*;
+use diesel::sql_types::{Array, BigInt, Numeric, Uuid as DieselUuid};
 use uuid::Uuid;
 
 use crate::{
@@ -6,6 +8,7 @@ use crate::{
     errors::ApiError,
     models::person::{NewPerson, Person, UpdatePerson},
     schema::people,
+    types::CurrencyCode,
 };
 
 /// Create a new person
@@ -207,71 +210,59 @@ pub async fn build_person_response_with_config(
     Ok(response)
 }
 
-/// Get all splits for a person, excluding splits on soft-deleted transactions.
-pub async fn list_splits_for_person(
-    pool: &DbPool,
-    person_id: Uuid,
-) -> Result<Vec<crate::models::TransactionSplit>, ApiError> {
-    let mut conn = pool.get().map_err(|e| {
-        tracing::error!("Failed to get DB connection: {}", e);
-        ApiError::Internal
-    })?;
-
-    tokio::task::spawn_blocking(move || {
-        use crate::schema::{transaction_splits, transactions};
-
-        transaction_splits::table
-            .inner_join(
-                transactions::table.on(transactions::id.eq(transaction_splits::transaction_id)),
-            )
-            .filter(transaction_splits::person_id.eq(person_id))
-            .filter(transactions::is_deleted.eq(false))
-            .select(transaction_splits::all_columns)
-            .order(transaction_splits::created_at.asc())
-            .load(&mut conn)
-            .map_err(|e| {
-                tracing::error!("Failed to get splits for person {}: {}", person_id, e);
-                ApiError::from(e)
-            })
-    })
-    .await
-    .map_err(|e| {
-        tracing::error!("Task join error: {}", e);
-        ApiError::Internal
-    })?
+/// What the live splits with a person come to in one currency.
+#[derive(Debug, QueryableByName)]
+pub struct PersonCurrencyTotal {
+    #[diesel(sql_type = DieselUuid)]
+    pub person_id: Uuid,
+    #[diesel(sql_type = crate::schema::sql_types::CurrencyCode)]
+    pub currency: CurrencyCode,
+    /// Sum of the positive splits.
+    #[diesel(sql_type = Numeric)]
+    pub owes_me: BigDecimal,
+    /// Sum of the negative splits, as a positive number.
+    #[diesel(sql_type = Numeric)]
+    pub i_owe: BigDecimal,
+    #[diesel(sql_type = BigInt)]
+    pub transaction_count: i64,
 }
 
-/// Get all splits for multiple people in a single batch query (avoids N+1),
-/// excluding splits on soft-deleted transactions.
-pub async fn list_splits_for_people(
+/// Split totals per person and account currency, leaving out trashed transactions.
+///
+/// A split has no currency of its own: it is in its account's. Grouping by it here means
+/// no caller is handed amounts it could add up across currencies by mistake (#347).
+pub async fn split_totals_by_currency(
     pool: &DbPool,
     person_ids: Vec<Uuid>,
-) -> Result<Vec<crate::models::TransactionSplit>, ApiError> {
+) -> Result<Vec<PersonCurrencyTotal>, ApiError> {
     let mut conn = pool.get().map_err(|e| {
         tracing::error!("Failed to get DB connection: {}", e);
         ApiError::Internal
     })?;
 
     tokio::task::spawn_blocking(move || {
-        use crate::schema::{transaction_splits, transactions};
-
-        transaction_splits::table
-            .inner_join(
-                transactions::table.on(transactions::id.eq(transaction_splits::transaction_id)),
-            )
-            .filter(transaction_splits::person_id.eq_any(&person_ids))
-            .filter(transactions::is_deleted.eq(false))
-            .select(transaction_splits::all_columns)
-            .order(transaction_splits::created_at.asc())
-            .load(&mut conn)
-            .map_err(|e| {
-                tracing::error!(
-                    "Failed to get splits for {} people: {}",
-                    person_ids.len(),
-                    e
-                );
-                ApiError::from(e)
-            })
+        diesel::sql_query(
+            "SELECT s.person_id, a.currency, \
+                    COALESCE(SUM(s.amount) FILTER (WHERE s.amount > 0), 0) AS owes_me, \
+                    COALESCE(SUM(-s.amount) FILTER (WHERE s.amount < 0), 0) AS i_owe, \
+                    COUNT(DISTINCT s.transaction_id) AS transaction_count \
+             FROM transaction_splits s \
+             JOIN transactions t ON t.id = s.transaction_id \
+             JOIN accounts a ON a.id = t.account_id \
+             WHERE s.person_id = ANY($1) AND t.is_deleted = false \
+             GROUP BY s.person_id, a.currency \
+             ORDER BY s.person_id, a.currency",
+        )
+        .bind::<Array<DieselUuid>, _>(&person_ids)
+        .load(&mut conn)
+        .map_err(|e| {
+            tracing::error!(
+                "Failed to total splits for {} people: {}",
+                person_ids.len(),
+                e
+            );
+            ApiError::from(e)
+        })
     })
     .await
     .map_err(|e| {

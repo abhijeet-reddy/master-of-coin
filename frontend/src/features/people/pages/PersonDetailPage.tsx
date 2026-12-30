@@ -1,4 +1,4 @@
-import { HandCoins, Pencil, Trash2 } from 'lucide-react';
+import { Pencil, Trash2 } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { PageActions } from '@/app/shell/PageActions';
 import { useSetPageMeta } from '@/app/shell/routeMeta';
@@ -21,7 +21,6 @@ import { BalancePanel, DebtHistoryPanel, SplitLinkPanel } from '../components/De
 import { PeopleDialogsProvider } from '../components/PeopleDialogsProvider';
 import { usePeopleDialogs } from '../hooks/peopleDialogs';
 import { usePersonWithBalance } from '../hooks/usePeopleQueries';
-import { DebtDirection, personNet } from '../lib/peopleModel';
 import styles from '../components/People.module.css';
 import { cx } from '@/ui/cx';
 
@@ -67,19 +66,10 @@ function PersonDetailView() {
       </div>
     );
   if (!p) return <DetailSkeleton />;
-  const settled = personNet(p).direction === DebtDirection.Settled;
 
   return (
     <div className={styles.page}>
       <PageActions>
-        <Button
-          variant={ButtonVariant.Primary}
-          icon={<HandCoins aria-hidden />}
-          disabled={settled}
-          onClick={() => dialogs.openSettle(p)}
-        >
-          Settle up
-        </Button>
         <Button icon={<Pencil aria-hidden />} onClick={() => dialogs.openEdit(p)}>
           Edit
         </Button>
@@ -98,7 +88,7 @@ function PersonDetailView() {
           </div>
         </GridCell>
         <GridCell span={8} spanMd={12}>
-          <DebtHistoryPanel person={p} ctx={q.ctx} />
+          <DebtHistoryPanel person={p} rates={q.rates} />
         </GridCell>
         <BalanceCheckPanel person={p} />
       </PanelGrid>

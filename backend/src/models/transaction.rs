@@ -504,6 +504,7 @@ impl From<crate::repositories::transaction::TransactionWithDebtInfo> for Transac
             Some(super::debt_transaction_metadata::DebtMetadataResponse {
                 payer_person_id: payer_id,
                 payer_person_name: payer_name,
+                currency: info.currency,
                 total_cost,
                 expense_participants: participants,
             })

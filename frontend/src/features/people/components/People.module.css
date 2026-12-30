@@ -382,12 +382,6 @@
 .textarea {
   min-height: 72px;
 }
-.cap {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  align-items: center;
-}
 .skelRow {
   display: grid;
   grid-template-columns: 36px minmax(0, 1fr) 90px;

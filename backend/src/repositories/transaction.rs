@@ -14,7 +14,10 @@ use crate::{
         },
         transaction_split::{NewTransactionSplit, TransactionSplit},
     },
-    schema::{debt_transaction_metadata, people, transaction_splits, transactions, transfers},
+    schema::{
+        accounts, debt_transaction_metadata, people, transaction_splits, transactions, transfers,
+    },
+    types::CurrencyCode,
 };
 
 /// Apply the shared `TransactionFilter` WHERE clauses to a boxed `transactions`
@@ -139,12 +142,16 @@ macro_rules! apply_transaction_filters {
 }
 
 /// A transaction row joined with optional debt metadata (payer info + expense details).
+/// The fields are in the order the queries select them.
+#[derive(Queryable)]
 pub struct TransactionWithDebtInfo {
     pub transaction: Transaction,
     pub payer_person_id: Option<Uuid>,
     pub payer_person_name: Option<String>,
     pub total_cost: Option<bigdecimal::BigDecimal>,
     pub expense_participants: Option<serde_json::Value>,
+    /// The account's currency, which is the transaction's.
+    pub currency: CurrencyCode,
 }
 
 /// Create a new transaction
@@ -279,6 +286,7 @@ async fn find_by_id_inner(
 
     tokio::task::spawn_blocking(move || {
         let mut query = transactions::table
+            .inner_join(accounts::table.on(accounts::id.eq(transactions::account_id)))
             .left_join(
                 debt_transaction_metadata::table
                     .on(debt_transaction_metadata::transaction_id.eq(transactions::id)),
@@ -296,33 +304,20 @@ async fn find_by_id_inner(
             query = query.filter(transactions::is_deleted.eq(false));
         }
 
-        let (transaction, payer_person_id, payer_person_name, total_cost, expense_participants): (
-            Transaction,
-            Option<Uuid>,
-            Option<String>,
-            Option<bigdecimal::BigDecimal>,
-            Option<serde_json::Value>,
-        ) = query
+        query
             .select((
                 transactions::all_columns,
                 debt_transaction_metadata::payer_person_id.nullable(),
                 people::name.nullable(),
                 debt_transaction_metadata::total_cost.nullable(),
                 debt_transaction_metadata::expense_participants.nullable(),
+                accounts::currency,
             ))
             .first(&mut conn)
             .map_err(|e| {
                 tracing::error!("Failed to find transaction by id {}: {}", transaction_id, e);
                 ApiError::from(e)
-            })?;
-
-        Ok(TransactionWithDebtInfo {
-            transaction,
-            payer_person_id,
-            payer_person_name,
-            total_cost,
-            expense_participants,
-        })
+            })
     })
     .await
     .map_err(|e| {
@@ -344,6 +339,7 @@ pub async fn list_transactions(
 
     tokio::task::spawn_blocking(move || {
         let mut query = transactions::table
+            .inner_join(accounts::table.on(accounts::id.eq(transactions::account_id)))
             .left_join(
                 debt_transaction_metadata::table
                     .on(debt_transaction_metadata::transaction_id.eq(transactions::id)),
@@ -360,6 +356,7 @@ pub async fn list_transactions(
                 people::name.nullable(),
                 debt_transaction_metadata::total_cost.nullable(),
                 debt_transaction_metadata::expense_participants.nullable(),
+                accounts::currency,
             ))
             .into_boxed();
 
@@ -400,41 +397,14 @@ pub async fn list_transactions(
         }
         let offset = filters.offset.unwrap_or(0);
 
-        let results: Vec<(
-            Transaction,
-            Option<Uuid>,
-            Option<String>,
-            Option<bigdecimal::BigDecimal>,
-            Option<serde_json::Value>,
-        )> = query
+        query
             .limit(limit)
             .offset(offset)
             .load(&mut conn)
             .map_err(|e| {
                 tracing::error!("Failed to list transactions for user {}: {}", user_id, e);
                 ApiError::from(e)
-            })?;
-
-        Ok(results
-            .into_iter()
-            .map(
-                |(
-                    transaction,
-                    payer_person_id,
-                    payer_person_name,
-                    total_cost,
-                    expense_participants,
-                )| {
-                    TransactionWithDebtInfo {
-                        transaction,
-                        payer_person_id,
-                        payer_person_name,
-                        total_cost,
-                        expense_participants,
-                    }
-                },
-            )
-            .collect())
+            })
     })
     .await
     .map_err(|e| {

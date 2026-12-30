@@ -104,7 +104,7 @@ pub use debt_transaction_metadata::DebtMetadataResponse;
 pub use exchange_rate::ExchangeRateResponse;
 pub use exchange_rate::{RatesIntoQuery, RatesIntoResponse};
 pub use investment_provider::InvestmentProviderResponse;
-pub use person::{DebtSummaryResponse, PersonResponse, PersonSplitConfigInfo};
+pub use person::{CurrencyDebt, PersonResponse, PersonSplitConfigInfo};
 pub use person_split_config::PersonSplitConfigResponse;
 pub use portfolio_sync::{
     AccountSyncResult, PortfolioSyncJobResponse, PortfolioSyncReport, StartPortfolioSyncResponse,

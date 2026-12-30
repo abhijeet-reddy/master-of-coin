@@ -94,6 +94,35 @@ test.describe("Trash", () => {
     await expect(ledger(page)).toBeVisible();
   });
 
+  test("rows fit the list at every width, with a readable title", async ({
+    authenticatedPage: page,
+  }) => {
+    const tx = await trashed(page, "E2E trash fit ");
+    await openTrash(page);
+    const row = trashRow(page, tx.title);
+
+    // 761 to 800px with the sidebar open is where Delete forever was cut off (#270).
+    for (const width of [320, 390, 760, 761, 768, 800, 900, 1012, 1024, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      // Rows slide in, so measure until they have settled.
+      await expect(async () => {
+        const list = (await trashList(page).boundingBox())!;
+        const title = (await row.getByText(tx.title, { exact: true }).boundingBox())!;
+        for (const name of ["Restore", `Delete ${tx.title} forever`]) {
+          const button = (await row.getByRole("button", { name, exact: true }).boundingBox())!;
+          expect(button.x + button.width, `${name} at ${width}px`).toBeLessThanOrEqual(
+            list.x + list.width,
+          );
+        }
+        expect(title.width, `title at ${width}px`).toBeGreaterThan(110);
+      }).toPass({ timeout: 5000 });
+    }
+
+    await page.setViewportSize({ width: 768, height: 900 });
+    await row.getByRole("button", { name: `Delete ${tx.title} forever` }).click();
+    await expect(page.getByRole("dialog", { name: `Delete ${tx.title} forever?` })).toBeVisible();
+  });
+
   test("an empty trash says so", async ({ authenticatedPage: page }) => {
     // The CORS headers matter when the app talks to an API on another origin.
     await page.route(/\/transactions\?.*is_deleted=true/, (route) =>

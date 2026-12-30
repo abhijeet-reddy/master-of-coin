@@ -174,7 +174,7 @@ export function TransferDialog({ open, onOpenChange, fromAccountId }: Props) {
             )}
           />
         </Field>
-        <Field label="Notes" error={errors.notes?.message}>
+        <Field label="Notes" error={errors.notes?.message} revealError>
           <Textarea rows={2} {...register('notes')} />
         </Field>
         {errors.root?.message ? <FormAlert reveal>{errors.root.message}</FormAlert> : null}

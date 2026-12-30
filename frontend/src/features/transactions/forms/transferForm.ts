@@ -2,6 +2,7 @@
 import { z } from 'zod';
 import type { ConvertToTransferRequest, CreateTransferRequest } from '@/api/types';
 import { isFuture, toApiDateTime } from '../lib/datetime';
+import { notesField } from './notesField';
 
 const positive = (v: string) => Number.isFinite(Number(v)) && Number(v) > 0;
 const blankOrPositive = (v: string) => v.trim() === '' || positive(v);
@@ -21,7 +22,7 @@ export const transferSchema = z
     date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date is required'),
     time: z.string().regex(/^\d{2}:\d{2}$/, 'Time is required'),
     title: z.string().max(255, 'Keep the title under 255 characters'),
-    notes: z.string().max(2000, 'Keep notes under 2000 characters'),
+    notes: notesField,
     category_id: z.string(),
   })
   .superRefine((v, ctx) => {

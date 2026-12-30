@@ -1,4 +1,4 @@
-import { useId, useMemo, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, type ReactNode } from 'react';
 import { CircleAlert } from 'lucide-react';
 import { cx } from './cx';
 import { FieldContext } from './fieldContext';
@@ -16,6 +16,11 @@ export interface FieldProps {
   className?: string;
   /** Hide the "(optional)" marker where every control is optional (filter panels). */
   plain?: boolean;
+  /**
+   * Scroll the error into view when it appears on the focused control, for a field low in
+   * a dialog, where the error would land under the footer (#337).
+   */
+  revealError?: boolean;
 }
 
 /** Label above, control, then hint or error. Child controls pick up the ids from context. */
@@ -28,6 +33,7 @@ export function Field({
   id,
   className,
   plain = false,
+  revealError = false,
 }: FieldProps) {
   const auto = useId();
   const controlId = id ?? `f${auto}`;
@@ -40,6 +46,14 @@ export function Field({
     [controlId, describedBy, error, required]
   );
 
+  const errorRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    const p = errorRef.current;
+    // Only the focused field: an error higher up the form keeps the view.
+    if (revealError && p?.parentElement?.contains(document.activeElement))
+      p.scrollIntoView({ block: 'nearest' });
+  }, [revealError, error]);
+
   return (
     <div className={cx(styles.field, className)}>
       <label htmlFor={controlId} className={styles.label}>
@@ -48,7 +62,7 @@ export function Field({
       </label>
       <FieldContext.Provider value={ctx}>{children}</FieldContext.Provider>
       {error ? (
-        <p id={errorId} className={styles.error} role="alert">
+        <p ref={errorRef} id={errorId} className={styles.error} role="alert">
           <CircleAlert aria-hidden />
           <span>{error}</span>
         </p>

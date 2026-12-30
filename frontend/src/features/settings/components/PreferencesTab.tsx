@@ -6,6 +6,7 @@ import { usePreferences } from '@/lib/preferences';
 import { Button, ButtonVariant, Field, Panel, Select } from '@/ui';
 import { DATE_FORMAT_LABEL, LOCALE_LABEL, WEEK_START_LABEL } from '../forms/accountForms';
 import { usePreferencesForm } from '../hooks/useAccountForms';
+import { DefaultAccountsPanel } from './DefaultAccountsPanel';
 import { Notice } from './Notice';
 import styles from './Settings.module.css';
 
@@ -33,11 +34,12 @@ const currencyOptions = (current: string) =>
     label: c,
   }));
 
-/** Display preferences saved to the server, plus the theme, which stays in this browser. */
+/** Display preferences and default accounts, saved to the server, plus this browser's theme. */
 export function PreferencesTab() {
   return (
     <div className={styles.tabBody}>
       <PreferencesForm />
+      <DefaultAccountsPanel />
       <ThemePanel />
     </div>
   );

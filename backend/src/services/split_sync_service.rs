@@ -27,6 +27,7 @@ use crate::schema::{
     accounts, person_split_configs, split_providers, transaction_splits, transactions,
 };
 use crate::services::http_clients::ProviderClients;
+use crate::services::preferences_service;
 use crate::services::split_provider::{
     CreateExternalExpense, ExpenseUser, ExternalExpenseDetail, ExternalGroup, SplitProvider,
     SplitProviderError, UpdateExternalExpense, all_providers,
@@ -4027,7 +4028,8 @@ impl SplitSyncService {
     /// current user paid.
     ///
     /// This creates:
-    /// 1. A transaction on the user's first non-debt account matching the expense currency
+    /// 1. A transaction on the user's default account for the expense currency, or else on
+    ///    their first non-debt account in it
     /// 2. A `transaction_split` for each participant (excluding the current user)
     /// 3. A `split_sync_record` linking each split to the external expense
     ///
@@ -4049,20 +4051,24 @@ impl SplitSyncService {
             ))
         })?;
 
-        // Find the user's first non-debt account matching the expense currency
-        let accounts =
-            repositories::account::list_by_user_excluding_debt(&self.pool, user_id).await?;
-
-        let account = accounts
-            .into_iter()
-            .find(|a| a.currency == currency)
-            .ok_or_else(|| {
-                ApiError::BadRequest(format!(
-                    "No non-debt account found for currency {:?}. \
-                     Please create an account with this currency first.",
-                    currency
-                ))
-            })?;
+        // The account the user chose for this currency (#42), else their first non-debt
+        // account in it
+        let preferred =
+            preferences_service::default_account_for(&self.pool, user_id, currency).await?;
+        let account = match preferred {
+            Some(account) => account,
+            None => repositories::account::list_by_user_excluding_debt(&self.pool, user_id)
+                .await?
+                .into_iter()
+                .find(|a| a.currency == currency)
+                .ok_or_else(|| {
+                    ApiError::BadRequest(format!(
+                        "No non-debt account found for currency {:?}. \
+                         Please create an account with this currency first.",
+                        currency
+                    ))
+                })?,
+        };
 
         // Parse the expense date
         let expense_date = chrono::DateTime::parse_from_rfc3339(&expense.date)

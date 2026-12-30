@@ -3,6 +3,11 @@ import {
   collectConsoleErrors,
   expectNoConsoleErrors,
 } from "../../helpers/assertions";
+import {
+  createAccount,
+  removeAccount,
+  uniqueName,
+} from "../../helpers/accounts";
 import { api } from "../../helpers/api";
 import { failNextWrite, openSettings } from "../../helpers/settings";
 
@@ -21,6 +26,7 @@ interface Prefs {
   date_format: string;
   number_locale: string;
   week_start: number;
+  default_accounts: Record<string, string>;
 }
 
 test.describe("Settings", () => {
@@ -165,6 +171,45 @@ test.describe("Settings", () => {
     await expect(page.getByText(/for example/)).toContainText(example);
 
     await api(page, "PUT", "/preferences", before);
+  });
+
+  test("a default account is saved and starts a new transaction", async ({
+    authenticatedPage: page,
+  }) => {
+    await openSettings(page, "preferences");
+    const before = await api<Prefs>(page, "GET", "/preferences");
+    const currency = before.default_currency;
+    const account = await createAccount(page, uniqueName("Default"), {
+      type: "CHECKING",
+      currency,
+    });
+    try {
+      await page.reload();
+      const picker = page.getByRole("combobox", { name: `${currency} account` });
+      await picker.click();
+      await page.getByRole("option", { name: account.name }).click();
+      await page.getByRole("button", { name: "Save default accounts" }).click();
+      await expect(
+        page.getByText("Default accounts saved", { exact: true }).first(),
+      ).toBeVisible();
+      expect(
+        (await api<Prefs>(page, "GET", "/preferences")).default_accounts,
+      ).toMatchObject({ [currency]: account.id });
+
+      await page.goto("/transactions");
+      await page
+        .getByRole("button", { name: "Add transaction", exact: true })
+        .first()
+        .click();
+      await expect(
+        page
+          .getByRole("dialog", { name: "Add transaction" })
+          .getByRole("combobox", { name: "Account" }),
+      ).toHaveText(account.name);
+    } finally {
+      await api(page, "PUT", "/preferences", before);
+      await removeAccount(page, account.id);
+    }
   });
 
   test("the theme is a client choice", async ({ authenticatedPage: page }) => {

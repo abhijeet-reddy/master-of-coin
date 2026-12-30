@@ -76,7 +76,7 @@ export function useSaveAccount(before: Account | undefined) {
       return { saved, connectError };
     },
     onSuccess: ({ saved, connectError }) => {
-      refreshAccounts(qc, [keys.investmentProviders]);
+      refreshAccounts(qc, [keys.investmentProviders, keys.preferences]);
       toast.success(before ? 'Account saved' : 'Account created', { description: saved.name });
       if (connectError)
         toast.error("Couldn't connect Trading 212", {
@@ -93,7 +93,8 @@ export function useArchiveAccount() {
     mutationFn: ({ account, archive }: { account: Account; archive: boolean }) =>
       archive ? archiveAccount(account.id) : unarchiveAccount(account.id),
     onSuccess: (_saved, { account, archive }) => {
-      refreshAccounts(qc);
+      // Preferences leave out a default account while it is archived.
+      refreshAccounts(qc, [keys.preferences]);
       toast.success(archive ? 'Account archived' : 'Account restored', {
         description: account.name,
         action: {
@@ -113,7 +114,7 @@ export function useDeleteAccount() {
     mutationFn: (account: Account) => deleteAccount(account.id),
     onSuccess: (_v, account) => {
       qc.removeQueries({ queryKey: keys.accounts.detail(account.id) });
-      refreshAccounts(qc, [keys.bankProviders, keys.investmentProviders]);
+      refreshAccounts(qc, [keys.bankProviders, keys.investmentProviders, keys.preferences]);
       toast.success('Account deleted', { description: account.name });
     },
   });

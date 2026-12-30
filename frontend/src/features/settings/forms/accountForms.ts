@@ -60,7 +60,13 @@ export const preferencesSchema = z.object({
 });
 export type PreferencesValues = z.infer<typeof preferencesSchema>;
 
-export const toPreferences = (v: PreferencesValues): UserPreferences => ({ ...v });
+/** The display fields of the stored preferences; default accounts have their own form. */
+export const displayPreferences = (p: UserPreferences): PreferencesValues => ({
+  default_currency: p.default_currency,
+  date_format: p.date_format,
+  number_locale: p.number_locale,
+  week_start: p.week_start,
+});
 
 export const DATE_FORMAT_LABEL: Record<DateFormat, string> = {
   [DateFormat.DMY]: 'DD/MM/YYYY',

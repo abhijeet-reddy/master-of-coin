@@ -11,6 +11,7 @@ import { providerLinks } from '@/features/dashboard/lib/dashboardModel';
 import { combineQueries } from '@/lib/panelQuery';
 
 export { useSplitProviders } from '@/features/people/hooks/usePeopleQueries';
+export { useAccountList };
 
 export const useApiKeys = () => useQuery({ queryKey: keys.apiKeys, queryFn: listApiKeys });
 

@@ -171,6 +171,7 @@ async fn test_preferences_defaults_upsert_and_merge() {
             date_format: None,
             number_locale: None,
             week_start: Some(1),
+            default_accounts: None,
         },
     )
     .await

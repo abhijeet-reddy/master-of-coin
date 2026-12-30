@@ -31,20 +31,24 @@ export function useTransactionForm(input: TxFormInput, onSaved: () => void) {
   const debtAccount = input.tx?.debt_metadata
     ? accounts.data?.find((a) => a.id === input.tx?.account_id)
     : undefined;
-  // The account a copy would go into, and whether the picker still offers it (#254).
-  const copied =
-    input.mode === TxFormMode.Duplicate && !input.tx?.debt_metadata
-      ? input.tx?.account_id
-      : undefined;
-  const copyAccountId = spendingAccounts(accounts.data).find((a) => a.id === copied)?.id;
+  // The account the form would start on, and whether the picker still offers it (#254): a
+  // copy's source account, or the default account of the default currency for a new one (#42).
+  let wanted: string | undefined;
+  if (input.mode === TxFormMode.Duplicate) {
+    wanted = input.tx?.debt_metadata ? undefined : input.tx?.account_id;
+  } else if (input.mode === TxFormMode.Create && !input.defaultAccountId) {
+    wanted = prefs.default_accounts[prefs.default_currency];
+  }
+  const startAccountId = spendingAccounts(accounts.data).find((a) => a.id === wanted)?.id;
 
   const defaults = useMemo(
     () =>
       txFormDefaults({
         ...input,
+        defaultAccountId: input.defaultAccountId ?? startAccountId,
         baseCurrency: prefs.default_currency,
         sourceCurrency: debtAccount ? String(debtAccount.currency) : undefined,
-        copyAccountId,
+        copyAccountId: startAccountId,
       }),
     // Defaults are read once per opening; the dialog is keyed per opening.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -63,18 +67,18 @@ export function useTransactionForm(input: TxFormInput, onSaved: () => void) {
       form.setValue('payer_currency', debtCurrency);
   }, [debtCurrency, form]);
 
-  // Accounts can load or change after the copy opens: fill in the source's account once it
+  // Accounts can load or change after the form opens: fill in the wanted account once it
   // is known to be offered, and drop it if it no longer is. A picked account is left alone.
   useEffect(() => {
-    if (!copied) return;
+    if (!wanted) return;
     const current = form.getValues('account_id');
-    if (copyAccountId && !current) {
-      form.setValue('account_id', copyAccountId);
+    if (startAccountId && !current) {
+      form.setValue('account_id', startAccountId);
       form.clearErrors('account_id');
-    } else if (!copyAccountId && current === copied) {
+    } else if (!startAccountId && current === wanted) {
       form.setValue('account_id', '');
     }
-  }, [copied, copyAccountId, form]);
+  }, [wanted, startAccountId, form]);
 
   const submit = form.handleSubmit(async (values) => {
     try {

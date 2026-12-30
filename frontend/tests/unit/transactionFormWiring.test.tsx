@@ -21,7 +21,7 @@ import { useFieldArray } from 'react-hook-form';
 const saved: unknown[] = [];
 
 vi.mock('@/lib/preferences', () => ({
-  usePreferences: () => ({ prefs: { default_currency: 'EUR' } }),
+  usePreferences: () => ({ prefs: { default_currency: 'EUR', default_accounts: {} } }),
 }));
 
 vi.mock('@/features/transactions/hooks/useTxQueries', () => ({

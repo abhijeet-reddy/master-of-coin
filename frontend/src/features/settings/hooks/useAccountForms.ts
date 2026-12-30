@@ -4,7 +4,7 @@
  */
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { changePassword, updateMe } from '@/api/auth';
 import { ApiErrorKind, toApiError } from '@/api/client';
@@ -14,13 +14,13 @@ import { useAuth } from '@/app/auth/authContext';
 import { usePreferences } from '@/lib/preferences';
 import { toast } from '@/ui';
 import {
+  displayPreferences,
   PASSWORD_DEFAULTS,
   passwordSchema,
   preferencesSchema,
   profileDefaults,
   profilePatch,
   profileSchema,
-  toPreferences,
   type PasswordValues,
   type PreferencesValues,
   type ProfileValues,
@@ -89,12 +89,17 @@ export function usePreferencesForm() {
   const { prefs } = usePreferences();
   const form = useForm<PreferencesValues>({
     resolver: zodResolver(preferencesSchema),
-    defaultValues: prefs,
+    defaultValues: displayPreferences(prefs),
   });
   const { reset } = form;
-  useEffect(() => reset(prefs), [prefs, reset]);
+  // By value, so saving the default accounts keeps unsaved changes in this form.
+  const { default_currency, date_format, number_locale, week_start } = prefs;
+  useEffect(
+    () => reset({ default_currency, date_format, number_locale, week_start }),
+    [default_currency, date_format, number_locale, week_start, reset]
+  );
   const save = useMutation({
-    mutationFn: (v: PreferencesValues) => updatePreferences(toPreferences(v)),
+    mutationFn: (v: PreferencesValues) => updatePreferences(v),
     onSuccess: (saved) => {
       qc.setQueryData(keys.preferences, saved);
       void qc.invalidateQueries({
@@ -111,4 +116,25 @@ export function usePreferencesForm() {
     }
   });
   return { form, submit, saving: save.isPending };
+}
+
+/** Saves the whole currency to account map. Nothing else on screen depends on it. */
+export function useSaveDefaultAccounts() {
+  const qc = useQueryClient();
+  const [error, setError] = useState<string | null>(null);
+  const save = useMutation({
+    mutationFn: (default_accounts: Record<string, string>) =>
+      updatePreferences({ default_accounts }),
+  });
+  const submit = async (accounts: Record<string, string>, onSaved: () => void) => {
+    setError(null);
+    try {
+      qc.setQueryData(keys.preferences, await save.mutateAsync(accounts));
+      onSaved();
+      toast.success('Default accounts saved');
+    } catch (err) {
+      setError(writeErrorMessage(toApiError(err)));
+    }
+  };
+  return { submit, saving: save.isPending, error };
 }

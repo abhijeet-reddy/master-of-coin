@@ -56,6 +56,7 @@ use uuid::Uuid;
 
 mod balance_check;
 mod create_group;
+mod debt_own_share;
 mod default_account;
 mod drift;
 mod external_writes;

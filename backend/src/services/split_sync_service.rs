@@ -2844,7 +2844,8 @@ impl SplitSyncService {
             if is_debt
                 && let Ok(Some(expense)) = self.fetch_linked_expense(provider_id, &expense_id).await
             {
-                self.update_debt_metadata_from_expense(transaction.id, &expense)
+                let owner_id = self.get_payer_info(provider_id)?.0;
+                self.update_debt_metadata_from_expense(transaction.id, &expense, &owner_id)
                     .await;
             }
             return Ok(serde_json::json!({
@@ -2880,8 +2881,12 @@ impl SplitSyncService {
 
                     if splits_match {
                         // In sync — update metadata from Splitwise (backfill)
-                        self.update_debt_metadata_from_expense(transaction.id, expense)
-                            .await;
+                        self.update_debt_metadata_from_expense(
+                            transaction.id,
+                            expense,
+                            current_user_external_id,
+                        )
+                        .await;
 
                         for (split, _config) in &splits_group {
                             self.upsert_sync_record(
@@ -2998,8 +3003,12 @@ impl SplitSyncService {
                         );
                     }
                     // Update local metadata with full expense details
-                    self.update_debt_metadata_from_expense(transaction.id, matched_expense)
-                        .await;
+                    self.update_debt_metadata_from_expense(
+                        transaction.id,
+                        matched_expense,
+                        current_user_external_id,
+                    )
+                    .await;
 
                     return Ok(serde_json::json!({
                         "status": "linked",
@@ -3025,8 +3034,12 @@ impl SplitSyncService {
                 if let Ok(Some(ref created_expense)) =
                     self.fetch_linked_expense(provider_id, ext_id).await
                 {
-                    self.update_debt_metadata_from_expense(transaction.id, created_expense)
-                        .await;
+                    self.update_debt_metadata_from_expense(
+                        transaction.id,
+                        created_expense,
+                        current_user_external_id,
+                    )
+                    .await;
                 }
             }
 
@@ -4577,11 +4590,16 @@ impl SplitSyncService {
     /// 2. Update the transaction amount to match the user's owed share from Splitwise
     /// 3. Update the split amount to match
     ///
+    /// The user's share is found by `owner_external_id`, their own id on the provider: they
+    /// can have paid a part themselves and be listed anywhere (#342). When they have no
+    /// share in the expense, the amounts stay as they are.
+    ///
     /// All updates are atomic — either all succeed or none are applied.
     async fn update_debt_metadata_from_expense(
         &self,
         transaction_id: Uuid,
         expense: &ExternalExpenseDetail,
+        owner_external_id: &str,
     ) {
         // Build participants JSON from the expense users
         let participants_json: Vec<serde_json::Value> = expense
@@ -4602,29 +4620,12 @@ impl SplitSyncService {
             .parse::<BigDecimal>()
             .unwrap_or_else(|_| BigDecimal::from(0));
 
-        // Find payer IDs and the current user's owed share
-        let payer_ids: Vec<String> = expense
-            .users
-            .iter()
-            .filter(|u| {
-                u.paid_share
-                    .parse::<BigDecimal>()
-                    .map(|p| p > BigDecimal::from(0))
-                    .unwrap_or(false)
-            })
-            .map(|u| u.external_user_id.clone())
-            .collect();
-
         let user_owed_share: Option<BigDecimal> = expense
             .users
             .iter()
-            .filter(|u| !payer_ids.contains(&u.external_user_id))
-            .find_map(|u| {
-                u.owed_share
-                    .parse::<BigDecimal>()
-                    .ok()
-                    .filter(|v| *v > BigDecimal::from(0))
-            });
+            .find(|u| u.external_user_id == owner_external_id)
+            .and_then(|u| u.owed_share.parse::<BigDecimal>().ok())
+            .filter(|owed| *owed > BigDecimal::from(0));
 
         let participants_value = serde_json::Value::Array(participants_json);
         let pool = self.pool.clone();

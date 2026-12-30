@@ -59,7 +59,7 @@ fn paid_back(
     (cost.to_string(), shares)
 }
 
-fn amount_of(fx: &GroupFixture, transaction_id: Uuid) -> BigDecimal {
+pub(super) fn amount_of(fx: &GroupFixture, transaction_id: Uuid) -> BigDecimal {
     transactions::table
         .find(transaction_id)
         .select(transactions::amount)

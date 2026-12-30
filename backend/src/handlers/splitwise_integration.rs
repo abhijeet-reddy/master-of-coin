@@ -2,6 +2,7 @@ use crate::{
     AppState,
     auth::context::AuthContext,
     errors::ApiError,
+    handlers::split_providers::{SplitwiseFriendResponse, fetch_splitwise_friends},
     models::NewSplitProvider,
     repositories,
     services::splitwise_oauth::{SplitwiseOAuth, SplitwiseOAuthError},
@@ -27,15 +28,6 @@ pub struct AuthUrlResponse {
 pub struct OAuthCallbackQuery {
     pub code: String,
     pub state: String,
-}
-
-/// Splitwise friend from API
-#[derive(Debug, Serialize, Deserialize)]
-pub struct SplitwiseFriend {
-    pub id: i64,
-    pub first_name: String,
-    pub last_name: String,
-    pub email: String,
 }
 
 /// Get Splitwise OAuth authorization URL
@@ -147,7 +139,7 @@ pub async fn oauth_callback(
 pub async fn list_splitwise_friends(
     State(state): State<AppState>,
     Extension(auth_context): Extension<AuthContext>,
-) -> Result<Json<Vec<SplitwiseFriend>>, ApiError> {
+) -> Result<Json<Vec<SplitwiseFriendResponse>>, ApiError> {
     let user_id = auth_context.user_id();
     tracing::info!("Fetching Splitwise friends for user {}", user_id);
 
@@ -183,60 +175,7 @@ pub async fn list_splitwise_friends(
         .and_then(|v| v.as_str())
         .ok_or_else(|| ApiError::InternalWithMessage("Missing access_token".to_string()))?;
 
-    // Fetch friends from Splitwise API
-    let response = state
-        .provider_clients
-        .splitwise
-        .get("https://secure.splitwise.com/api/v3.0/get_friends")
-        .bearer_auth(access_token)
-        .send()
-        .await
-        .map_err(|e| ApiError::External(format!("Splitwise API error: {}", e)))?;
-
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        return Err(ApiError::External(format!(
-            "Splitwise API error: HTTP {}: {}",
-            status, body
-        )));
-    }
-
-    // Parse response
-    let body = response
-        .text()
-        .await
-        .map_err(|e| ApiError::External(format!("Failed to read response: {}", e)))?;
-
-    let json_response: serde_json::Value = serde_json::from_str(&body)
-        .map_err(|e| ApiError::External(format!("Invalid JSON response: {}", e)))?;
-
-    // Extract friends array
-    let friends_array = json_response
-        .get("friends")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| ApiError::External("Missing 'friends' array in response".to_string()))?;
-
-    // Parse each friend
-    let friends: Vec<SplitwiseFriend> = friends_array
-        .iter()
-        .filter_map(|friend| {
-            Some(SplitwiseFriend {
-                id: friend.get("id")?.as_i64()?,
-                first_name: friend.get("first_name")?.as_str()?.to_string(),
-                last_name: friend.get("last_name")?.as_str()?.to_string(),
-                email: friend.get("email")?.as_str()?.to_string(),
-            })
-        })
-        .collect();
-
-    tracing::info!(
-        "Found {} Splitwise friends for user {}",
-        friends.len(),
-        user_id
-    );
-
-    Ok(Json(friends))
+    fetch_splitwise_friends(&state.provider_clients.splitwise, access_token).await
 }
 
 /// Map SplitwiseOAuthError to ApiError

@@ -121,7 +121,7 @@ pub async fn get_provider_friends(
 }
 
 /// Fetch friends from Splitwise API
-async fn fetch_splitwise_friends(
+pub(crate) async fn fetch_splitwise_friends(
     http_client: &reqwest::Client,
     access_token: &str,
 ) -> Result<Json<Vec<SplitwiseFriendResponse>>, ApiError> {
@@ -150,57 +150,52 @@ async fn fetch_splitwise_friends(
     let json_response: serde_json::Value = serde_json::from_str(&body)
         .map_err(|e| ApiError::External(format!("Invalid JSON response: {}", e)))?;
 
-    // Extract friends array
-    let friends_array = json_response
+    Ok(Json(read_splitwise_friends(&json_response)?))
+}
+
+/// Read the friends in Splitwise's `get_friends` answer.
+///
+/// Only the id is required, because a person is linked by it. Splitwise sends `null` for a
+/// last name or an email it doesn't have, and those come back empty. Entries without an id
+/// are left out and counted in a warning.
+pub fn read_splitwise_friends(
+    answer: &serde_json::Value,
+) -> Result<Vec<SplitwiseFriendResponse>, ApiError> {
+    let listed = answer
         .get("friends")
         .and_then(|v| v.as_array())
         .ok_or_else(|| ApiError::External("Missing 'friends' array in response".to_string()))?;
 
-    // Parse each friend
-    let friends: Vec<SplitwiseFriendResponse> = friends_array
+    let friends: Vec<SplitwiseFriendResponse> = listed
         .iter()
         .filter_map(|friend| {
-            // Only `id` is required (it's the mapping key to person_split_configs).
-            // Splitwise legitimately returns null for first_name/last_name/email
-            // (e.g. a friend added with only a first name, or no registered email),
-            // so tolerate missing/null values instead of silently dropping the friend.
-            let Some(id) = friend.get("id").and_then(|v| v.as_i64()) else {
-                tracing::warn!(
-                    friend = ?friend,
-                    "Skipping Splitwise friend with missing or invalid id"
-                );
-                return None;
+            let text = |key: &str| {
+                let value = friend.get(key).and_then(|v| v.as_str());
+                value.unwrap_or_default().trim().to_string()
             };
-            let first_name = friend
-                .get("first_name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let last_name = friend
-                .get("last_name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let email = friend
-                .get("email")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let full_name = format!("{} {}", first_name, last_name).trim().to_string();
-
+            let id = friend.get("id")?.as_i64()?;
+            let (first_name, last_name) = (text("first_name"), text("last_name"));
             Some(SplitwiseFriendResponse {
                 id,
+                full_name: format!("{first_name} {last_name}").trim().to_string(),
                 first_name,
                 last_name,
-                email,
-                full_name,
+                email: text("email"),
             })
         })
         .collect();
 
+    let unreadable = listed.len() - friends.len();
+    if unreadable > 0 {
+        tracing::warn!(
+            "Left out {} of {} Splitwise friends: no usable id",
+            unreadable,
+            listed.len()
+        );
+    }
     tracing::info!("Found {} Splitwise friends", friends.len());
 
-    Ok(Json(friends))
+    Ok(friends)
 }
 
 /// Fetch friends from SplitPro via tRPC

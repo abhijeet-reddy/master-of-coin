@@ -1,7 +1,7 @@
 // Domain model types
 
 import type { CurrencyCode } from './currency';
-import type { SplitProviderType } from './splitIntegration';
+import type { SplitProviderType, SplitSyncStatus } from './splitIntegration';
 
 // Account types
 export enum AccountType {
@@ -129,6 +129,8 @@ export interface Transaction {
   updated_at: string;
   /** The split group this transaction was split by, or null for a free-form split. */
   split_group_id?: string | null;
+  /** Trash only: expenses a split provider still has, or may have. Absent when there are none. */
+  remaining_expenses?: SplitSyncStatus[];
 }
 
 // Transfer metadata attached to transactions that are part of a transfer

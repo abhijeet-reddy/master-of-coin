@@ -103,6 +103,64 @@ impl SplitSyncRecordRepository {
         Ok(records)
     }
 
+    /// Expenses that trashed transactions still have, or may have, on a provider, as
+    /// `(transaction, record)` with one record per expense.
+    ///
+    /// A record that isn't `deleted` counts when it names an expense or its create got no
+    /// answer (#240). A push that was refused before anything was sent left nothing there.
+    /// Released records (#109) count too: the split is gone, their expense may not be.
+    pub fn find_remaining_expenses(
+        pool: &DbPool,
+        transaction_ids: &[Uuid],
+    ) -> ApiResult<Vec<(Uuid, SplitSyncRecord)>> {
+        use crate::schema::transaction_splits;
+
+        let mut conn = pool.get().map_err(|e| {
+            tracing::error!("Failed to get DB connection: {}", e);
+            ApiError::Internal
+        })?;
+
+        let mut found = split_sync_records::table
+            .inner_join(transaction_splits::table)
+            .filter(transaction_splits::transaction_id.eq_any(transaction_ids))
+            .filter(split_sync_records::sync_status.ne(SyncStatus::Deleted.as_str()))
+            .filter(
+                split_sync_records::external_expense_id
+                    .is_not_null()
+                    .or(split_sync_records::create_unconfirmed),
+            )
+            .order((split_sync_records::created_at, split_sync_records::id))
+            .select((
+                transaction_splits::transaction_id,
+                SplitSyncRecord::as_select(),
+            ))
+            .load::<(Uuid, SplitSyncRecord)>(&mut conn)?;
+
+        let released = split_sync_records::table
+            .filter(split_sync_records::released_transaction_id.eq_any(transaction_ids))
+            .filter(split_sync_records::sync_status.ne(SyncStatus::Deleted.as_str()))
+            .filter(split_sync_records::external_expense_id.is_not_null())
+            .order((split_sync_records::created_at, split_sync_records::id))
+            .select(SplitSyncRecord::as_select())
+            .load::<SplitSyncRecord>(&mut conn)?;
+        found.extend(
+            released
+                .into_iter()
+                .filter_map(|record| Some((record.released_transaction_id?, record))),
+        );
+
+        // Every split of one expense has its own record.
+        let mut seen = HashSet::new();
+        found.retain(|(transaction_id, record)| {
+            seen.insert((
+                *transaction_id,
+                record.split_provider_id,
+                record.external_expense_id.clone(),
+            ))
+        });
+        Ok(found)
+    }
+
     /// Find sync record by ID
     pub fn find_by_id(pool: &DbPool, id: Uuid) -> ApiResult<Option<SplitSyncRecord>> {
         let mut conn = pool.get().map_err(|e| {

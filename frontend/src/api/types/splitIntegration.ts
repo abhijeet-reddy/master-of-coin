@@ -67,15 +67,16 @@ export type SyncStatusType = 'pending' | 'synced' | 'failed' | 'deleted';
 /** Sync status for a transaction split */
 export interface SplitSyncStatus {
   id: string;
-  transaction_split_id: string;
+  /** Null when the transaction stopped being split and its expense is still to be deleted. */
+  transaction_split_id: string | null;
   split_provider_id: string;
   provider_type: SplitProviderType;
-  external_expense_id?: string;
+  external_expense_id?: string | null;
   sync_status: SyncStatusType;
   last_sync_at?: string;
-  last_error?: string;
+  last_error?: string | null;
   retry_count: number;
-  external_url?: string;
+  external_url?: string | null;
 }
 
 /** Result status from the sync-split endpoint */

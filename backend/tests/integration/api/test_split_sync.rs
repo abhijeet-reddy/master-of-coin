@@ -2819,3 +2819,55 @@ async fn test_delete_with_nothing_left_on_the_provider() {
         .await
         .expect("No create was sent, so nothing is owed");
 }
+
+/// The trash shows an expense that may be a leftover (#262): "Delete forever" is not
+/// refused for it, so this is the only place that says so. A sync that never sent a create
+/// left nothing behind, although its record is `failed` too.
+#[tokio::test]
+async fn test_trash_names_an_expense_that_may_be_a_leftover() {
+    let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
+    let unsure = fx.trash_after_lost_create().await;
+    fx.stub.take_expense("stub-expense-1");
+    fx.seed_lookalike("by-hand", "Dinner out", "2026-10-03T12:00:00Z");
+    fx.service
+        .on_transaction_soft_deleted(unsure)
+        .await
+        .expect("Unsure is not a failure");
+
+    fx.stub.fail_searches(Some("HTTP 503"));
+    let never_sent = fx.add_transaction("Taxi", "-12.40", "6.20", "2026-10-03T12:00:00Z");
+    fx.service
+        .sync_transaction(never_sent)
+        .await
+        .expect_err("The sync cannot search, so it creates nothing");
+    fx.stub.fail_searches(None);
+    fx.set_trashed(never_sent, true);
+    assert_eq!(fx.records(never_sent)[0].sync_status, "failed");
+
+    let remaining =
+        SplitSyncRecordRepository::find_remaining_expenses(&fx.pool, &[unsure, never_sent])
+            .expect("The lookup works");
+    assert_eq!(remaining.len(), 1, "{:?}", remaining);
+    let (transaction, record) = &remaining[0];
+    assert_eq!(*transaction, unsure);
+    assert_eq!(record.external_expense_id, None);
+    assert!(
+        record
+            .last_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("\"Dinner out\"")
+    );
+
+    // Removed on the provider by hand: the retry finds nothing and settles it.
+    fx.stub.take_expense("by-hand");
+    fx.service
+        .retry_failed_sync(record.id)
+        .await
+        .expect("Nothing is left to delete");
+    assert!(
+        SplitSyncRecordRepository::find_remaining_expenses(&fx.pool, &[unsure])
+            .expect("The lookup works")
+            .is_empty()
+    );
+}

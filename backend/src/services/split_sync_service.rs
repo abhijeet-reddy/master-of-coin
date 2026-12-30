@@ -4029,7 +4029,7 @@ impl SplitSyncService {
     ///
     /// This creates:
     /// 1. A transaction on the user's default account for the expense currency, or else on
-    ///    their first non-debt account in it
+    ///    their newest active non-debt account in it
     /// 2. A `transaction_split` for each participant (excluding the current user)
     /// 3. A `split_sync_record` linking each split to the external expense
     ///
@@ -4051,21 +4051,21 @@ impl SplitSyncService {
             ))
         })?;
 
-        // The account the user chose for this currency (#42), else their first non-debt
-        // account in it
+        // The account the user chose for this currency (#42), else their newest non-debt
+        // account in it. Never an archived one, which the pickers no longer show (#319).
         let preferred =
             preferences_service::default_account_for(&self.pool, user_id, currency).await?;
         let account = match preferred {
             Some(account) => account,
-            None => repositories::account::list_by_user_excluding_debt(&self.pool, user_id)
+            None => repositories::account::list_visible_by_user(&self.pool, user_id, false)
                 .await?
                 .into_iter()
                 .find(|a| a.currency == currency)
                 .ok_or_else(|| {
                     ApiError::BadRequest(format!(
-                        "No non-debt account found for currency {:?}. \
-                         Please create an account with this currency first.",
-                        currency
+                        "No active account found for currency {}. \
+                         Please create or unarchive an account with this currency first.",
+                        currency.as_str()
                     ))
                 })?,
         };

@@ -5,6 +5,7 @@ import { getPreferences } from '@/api/preferences';
 import { keys } from '@/api/keys';
 import { PreferencesProvider } from '@/lib/preferences';
 import { Toaster, TooltipProvider } from '@/ui';
+import { ConfirmExternalWrites } from './ConfirmExternalWrites';
 import { AuthProvider } from './auth/AuthProvider';
 import { useAuth } from './auth/authContext';
 import { GlobalErrorBoundary } from './errors/GlobalErrorBoundary';
@@ -39,6 +40,7 @@ export function AppProviders({ children }: { children: ReactNode }) {
           <PreferencesBridge>
             <TooltipProvider>
               {children}
+              <ConfirmExternalWrites />
               <Toaster />
             </TooltipProvider>
           </PreferencesBridge>

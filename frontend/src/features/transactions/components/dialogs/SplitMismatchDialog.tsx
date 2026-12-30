@@ -98,7 +98,9 @@ export function SplitMismatchDialog({ result, onClose, onResolve, resolving, err
               </dl>
             </section>
           </div>
-          {error ? <FormAlert>{toApiError(error).message}</FormAlert> : null}
+          {error && !toApiError(error).isDeclined ? (
+            <FormAlert>{toApiError(error).message}</FormAlert>
+          ) : null}
         </div>
       ) : null}
     </Dialog>

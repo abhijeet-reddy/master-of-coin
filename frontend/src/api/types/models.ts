@@ -317,6 +317,8 @@ export interface UpdateTransactionRequest {
   notes?: string;
   /** Absent leaves the group alone; `null` clears it; a value sets it. */
   split_group_id?: string | null;
+  /** New expense details of a paid-by-others transaction, saved with the rest. */
+  expense_details?: UpdateExpenseDetailsRequest;
   splits?: {
     person_id: string;
     amount: number; // Backend expects f64 (number)

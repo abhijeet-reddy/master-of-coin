@@ -16,3 +16,4 @@ export * from './portfolioSync';
 export * from './preferences';
 export * from './analytics';
 export * from './apiKey';
+export * from './externalWrites';

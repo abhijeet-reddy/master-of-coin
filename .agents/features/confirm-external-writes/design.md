@@ -63,6 +63,17 @@ A rehearsal takes no sync lock. It holds row locks that the sync it would wait f
 
 `PUT /transactions/:id` accepts `expense_details`. With the separate `PUT /debt-transactions/:id/metadata` first, declining the confirmation would keep half of the edit.
 
+## Frontend
+
+| Piece | Role |
+| --- | --- |
+| `api/client.ts` | Sends `ask` on every write. On a 428 it waits for the answer, then resends the same request with `confirm_with`. |
+| `api/externalWrites.ts` | Holds the lists waiting for an answer. Requests sent together share one dialog. |
+| `app/ConfirmExternalWrites.tsx` | The dialog, mounted once. It shows the server's list and works nothing out. |
+| `lib/toastFailure.ts` | An error toast that stays silent for a declined write. |
+
+Features do nothing to take part. A declined write rejects with `ApiError.isDeclined`; a form that can write elsewhere stays open without an error. Never add a second HTTP client: a unit test fails if one appears.
+
 ## Database
 
 No change.

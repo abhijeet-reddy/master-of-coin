@@ -16,6 +16,7 @@ import {
 } from '@/api/schedules';
 import type { CreateScheduleRequest, JobType, Schedule, UpdateScheduleRequest } from '@/api/types';
 import { JOB_ROUTE } from '@/features/jobs';
+import { toastFailure } from '@/lib/toastFailure';
 import { toast } from '@/ui';
 
 export const useSchedules = () =>
@@ -87,8 +88,7 @@ export function useRunScheduleNow() {
       toast.success('Job queued', { description: `${s.name}, opened the new job.` });
       void navigate(`/jobs/${route}/${jobId}`);
     },
-    onError: (e) =>
-      toast.error('Could not run the schedule', { description: toApiError(e).message }),
+    onError: (e) => toastFailure('Could not run the schedule', e),
   });
 }
 

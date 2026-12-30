@@ -1,0 +1,144 @@
+.list {
+  display: grid;
+  gap: var(--s-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.write {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s-3);
+}
+.write + .write {
+  padding-top: var(--s-4);
+  border-top: 1px solid var(--line);
+}
+.summary {
+  margin: 0;
+  font: 600 var(--t-body) / 1.4 var(--sans);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.changes {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+.changes > div {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  gap: var(--s-3);
+  align-items: baseline;
+}
+.changes dt {
+  font: 600 var(--t-micro) / 1.4 var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.changes dd {
+  margin: 0;
+  font: 400 var(--t-data) / 1.4 var(--sans);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.move {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--s-2);
+}
+.move s {
+  color: var(--ink-3);
+}
+.move svg {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--ink-3);
+}
+
+.people {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+.people th,
+.people td {
+  padding: 8px 10px;
+  text-align: right;
+  font: 400 var(--t-data) / 1.35 var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+.people thead th {
+  font: 600 var(--t-micro) / 1.2 var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.people tbody tr {
+  border-top: 1px solid var(--line);
+}
+.people th:first-child {
+  text-align: left;
+}
+.people tbody th {
+  font-weight: 500;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.owed {
+  color: var(--ink-2);
+}
+/* More or less to pay is neither good nor bad here, so the sign alone says it. */
+.change data {
+  color: var(--ink);
+}
+
+.note {
+  display: flex;
+  gap: var(--s-2);
+  margin: 0;
+  font: 400 var(--t-data) / 1.45 var(--sans);
+  color: var(--ink-2);
+}
+.note svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  color: var(--warn);
+}
+.link {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 6px;
+  min-height: 24px;
+  font: 500 var(--t-small) / 1.4 var(--mono);
+  color: var(--ink-2);
+  text-underline-offset: 3px;
+}
+.link svg {
+  width: 12px;
+  height: 12px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .link:hover {
+    color: var(--ink);
+  }
+}
+
+@media (max-width: 760px) {
+  .people th,
+  .people td {
+    padding: 8px 6px;
+  }
+  .link {
+    min-height: 44px;
+  }
+}

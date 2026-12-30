@@ -84,6 +84,7 @@ export function useTransactionForm(input: TxFormInput, onSaved: () => void) {
       onSaved();
     } catch (err) {
       const e = toApiError(err);
+      if (e.isDeclined) return;
       for (const [field, message] of Object.entries(e.fieldErrors)) {
         if (FIELDS.has(field)) form.setError(field as keyof TxFormValues, { message });
       }

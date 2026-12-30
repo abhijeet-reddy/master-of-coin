@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { toApiError } from '@/api/client';
 
 /** Runs an async confirm; exposes pending state and the error message, never throws. */
 export function useConfirmAction(onConfirm: () => unknown, onDone: () => void) {
@@ -14,10 +15,10 @@ export function useConfirmAction(onConfirm: () => unknown, onDone: () => void) {
       setState({ pending: false, error: null });
       onDone();
     } catch (err) {
-      setState({
-        pending: false,
-        error: err instanceof Error ? err.message : 'That did not work.',
-      });
+      // Declining the list of outside changes leaves this dialog as it was.
+      const declined = toApiError(err).isDeclined;
+      const message = err instanceof Error ? err.message : 'That did not work.';
+      setState({ pending: false, error: declined ? null : message });
     }
   };
 

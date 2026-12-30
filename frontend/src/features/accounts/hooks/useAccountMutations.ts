@@ -29,6 +29,7 @@ import {
 import { keys } from '@/api/keys';
 import { AccountType, InvestmentProviderType, JobStatus, type Account } from '@/api/types';
 import { DEFAULT_SYNC_RANGE, syncRange, syncRangeLabel } from '@/lib/syncRange';
+import { toastFailure } from '@/lib/toastFailure';
 import { toast } from '@/ui';
 import {
   buildConnectRequest,
@@ -50,8 +51,7 @@ function refreshAccounts(qc: QueryClient, extra: readonly (readonly unknown[])[]
   for (const k of [...ACCOUNT_ROOTS, ...extra]) void qc.invalidateQueries({ queryKey: k });
 }
 
-const fail = (title: string) => (err: unknown) =>
-  toast.error(title, { description: toApiError(err).message });
+const fail = (title: string) => (err: unknown) => toastFailure(title, err);
 
 /** Create (then optionally connect Trading 212) or edit. Resolves to the saved account. */
 export function useSaveAccount(before: Account | undefined) {

@@ -811,6 +811,11 @@ pub async fn update_transaction(
             ),
             ApiError,
         > {
+            // A sync that is creating an expense records it under the same lock, so the
+            // records read below are complete (#272). An edit of only the splits would
+            // not lock the row by itself.
+            repositories::transfer::lock_transactions_conn(conn, user_id, &[transaction_id])?;
+
             let updated =
                 repositories::transaction::update_transaction_conn(conn, transaction_id, updates)?;
 

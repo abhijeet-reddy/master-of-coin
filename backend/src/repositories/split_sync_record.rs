@@ -41,6 +41,20 @@ fn owned_by(
     Box::new(through_split.or(through_release))
 }
 
+/// How a create on the provider ended, for [`SplitSyncRecordRepository::record_create`].
+pub enum CreateOutcome {
+    Created {
+        external_expense_id: String,
+        /// The provider group it was filed in. `None` = no group.
+        external_group_id: Option<String>,
+    },
+    Failed {
+        reason: String,
+        /// What was sent, when the provider may have saved it all the same (#240, #261).
+        unconfirmed: Option<serde_json::Value>,
+    },
+}
+
 /// Repository for split sync record database operations
 pub struct SplitSyncRecordRepository;
 
@@ -497,29 +511,118 @@ impl SplitSyncRecordRepository {
         )
     }
 
-    /// Record that a create for these splits may have reached the provider without its
-    /// expense id coming back (#240), and what it sent (#261).
-    pub fn set_create_unconfirmed(
+    /// Record how a create for these splits ended, on the splits that still exist.
+    ///
+    /// An edit does not wait for a running create, so it can remove all of them meanwhile
+    /// (#272). It saw no record and released nothing. If the provider has the expense, or
+    /// may have it, it is then recorded as released by the transaction. That record is
+    /// returned and its expense must be deleted.
+    ///
+    /// Holds the transaction's row lock, as an edit does, so the edit either sees these
+    /// records or has already removed the splits.
+    pub fn record_create(
         pool: &DbPool,
+        transaction_id: Uuid,
         split_ids: &[Uuid],
         split_provider_id: Uuid,
-        request: serde_json::Value,
-    ) -> ApiResult<usize> {
+        outcome: CreateOutcome,
+        retry_count: i32,
+    ) -> ApiResult<Option<SplitSyncRecord>> {
+        use crate::schema::{transaction_splits, transactions};
+
         let mut conn = pool.get().map_err(|e| {
             tracing::error!("Failed to get DB connection: {}", e);
             ApiError::Internal
         })?;
 
-        Ok(diesel::update(
-            split_sync_records::table
-                .filter(split_sync_records::transaction_split_id.eq_any(split_ids))
-                .filter(split_sync_records::split_provider_id.eq(split_provider_id)),
-        )
-        .set((
-            split_sync_records::create_unconfirmed.eq(true),
-            split_sync_records::unconfirmed_create.eq(Some(request)),
-        ))
-        .execute(&mut conn)?)
+        // `None` in the outer option leaves what an existing record has.
+        let (status, expense_id, group_id, last_error, unconfirmed) = match outcome {
+            CreateOutcome::Created {
+                external_expense_id,
+                external_group_id,
+            } => (
+                SyncStatus::Synced,
+                Some(external_expense_id),
+                Some(external_group_id),
+                None,
+                None,
+            ),
+            CreateOutcome::Failed {
+                reason,
+                unconfirmed,
+            } => (SyncStatus::Failed, None, None, Some(reason), unconfirmed),
+        };
+
+        conn.transaction(|conn| {
+            transactions::table
+                .find(transaction_id)
+                .select(transactions::id)
+                .for_update()
+                .first::<Uuid>(conn)?;
+            let remaining = transaction_splits::table
+                .filter(transaction_splits::id.eq_any(split_ids))
+                .select(transaction_splits::id)
+                .load::<Uuid>(conn)?;
+
+            let values = (
+                split_sync_records::split_provider_id.eq(split_provider_id),
+                split_sync_records::external_expense_id.eq(&expense_id),
+                split_sync_records::external_group_id.eq(group_id.clone().flatten()),
+                split_sync_records::sync_status.eq(status.as_str()),
+                split_sync_records::last_sync_at.eq(diesel::dsl::now),
+                split_sync_records::last_error.eq(&last_error),
+                split_sync_records::retry_count.eq(retry_count),
+                split_sync_records::create_unconfirmed.eq(unconfirmed.is_some()),
+                split_sync_records::unconfirmed_create.eq(&unconfirmed),
+            );
+
+            if remaining.is_empty() {
+                if expense_id.is_none() && unconfirmed.is_none() {
+                    return Ok(None);
+                }
+                let released = diesel::insert_into(split_sync_records::table)
+                    .values((
+                        split_sync_records::released_transaction_id.eq(transaction_id),
+                        values,
+                    ))
+                    .get_result::<SplitSyncRecord>(conn)?;
+                return Ok(Some(released));
+            }
+
+            for split_id in remaining {
+                diesel::insert_into(split_sync_records::table)
+                    .values((
+                        split_sync_records::transaction_split_id.eq(split_id),
+                        values.clone(),
+                    ))
+                    .on_conflict((
+                        split_sync_records::transaction_split_id,
+                        split_sync_records::split_provider_id,
+                    ))
+                    .do_update()
+                    .set((
+                        expense_id
+                            .as_ref()
+                            .map(|id| split_sync_records::external_expense_id.eq(id)),
+                        group_id
+                            .clone()
+                            .map(|id| split_sync_records::external_group_id.eq(id)),
+                        split_sync_records::sync_status.eq(status.as_str()),
+                        split_sync_records::last_sync_at.eq(diesel::dsl::now),
+                        split_sync_records::last_error.eq(&last_error),
+                        split_sync_records::retry_count.eq(retry_count),
+                        unconfirmed.as_ref().map(|request| {
+                            (
+                                split_sync_records::create_unconfirmed.eq(true),
+                                split_sync_records::unconfirmed_create.eq(Some(request)),
+                            )
+                        }),
+                        split_sync_records::updated_at.eq(diesel::dsl::now),
+                    ))
+                    .execute(conn)?;
+            }
+            Ok(None)
+        })
     }
 
     /// The provider was searched and has no expense from the create without an answer.

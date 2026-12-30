@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { AlertTone, buildAlerts, countBudgets, latestSync } from '@/app/shell/alerts';
+import {
+  AlertTone,
+  buildAlerts,
+  countBudgets,
+  latestSync,
+  SYNC_JOB_TYPES,
+} from '@/app/shell/alerts';
 import { JobStatus, JobType, type BackgroundJobSummary } from '@/api/types/jobs';
 import type { Budget, Transaction } from '@/api/types';
+import { jobTypeFromRoute } from '@/features/jobs/lib/jobModel';
 import { createFormatters, MINUS } from '@/lib/format';
 
 const fmt = createFormatters();
@@ -103,8 +110,17 @@ describe('buildAlerts', () => {
       AlertTone.Info,
       AlertTone.Pos,
     ]);
-    expect(alerts[0]).toMatchObject({ value: 'Bank sync', href: '/jobs/BANK_SYNC/j' });
+    expect(alerts[0]).toMatchObject({ value: 'Bank sync', href: '/jobs/bank-sync/j' });
     expect(alerts[3].value).toBe('€42.00');
+  });
+
+  it.each(SYNC_JOB_TYPES)('links a failed %s to a route the job page knows', (type) => {
+    const [alert] = buildAlerts({
+      fmt,
+      lastSync: job('j', type, JobStatus.FAILED, '2026-09-27T08:00:00Z'),
+    });
+    const [, root, segment, id] = alert.href.split('/');
+    expect([root, jobTypeFromRoute(segment), id]).toEqual(['jobs', type, 'j']);
   });
 
   it('never uses arrow or dash glyphs in its copy', () => {

@@ -4,6 +4,7 @@
  */
 import { BudgetHealth as ServerHealth, type Budget, type Transaction } from '@/api/types';
 import { JobStatus, JobType, type BackgroundJobSummary } from '@/api/types/jobs';
+import { jobPath } from '@/features/jobs/lib/jobModel';
 import { toNumber, type Formatters } from '@/lib/format';
 
 export enum AlertTone {
@@ -75,7 +76,7 @@ export function buildAlerts(input: AlertInputs): StripAlert[] {
       tone: AlertTone.Crit,
       lead: 'Last sync failed:',
       value: jobLabel(input.lastSync.job_type),
-      href: `/jobs/${input.lastSync.job_type}/${input.lastSync.id}`,
+      href: jobPath(input.lastSync),
     });
   }
 

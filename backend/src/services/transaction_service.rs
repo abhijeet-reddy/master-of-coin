@@ -658,7 +658,7 @@ pub async fn update_transaction(
     }
 
     // If updating category, verify new category ownership
-    if let Some(category_id) = request.category_id {
+    if let Some(category_id) = request.category_id.flatten() {
         let category = repositories::category::find_by_id(pool, category_id).await?;
         if category.user_id != user_id {
             return Err(ApiError::Unauthorized(

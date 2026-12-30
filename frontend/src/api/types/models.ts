@@ -251,7 +251,8 @@ export interface CreateTransactionRequest {
   amount: number; // Backend expects f64 (number)
   date: string;
   account_id: string;
-  category_id?: string;
+  /** `null` only on UPDATE, where it removes the category. */
+  category_id?: string | null;
   notes?: string;
   /**
    * The saved split group this transaction is split by.
@@ -313,7 +314,9 @@ export interface UpdateTransactionRequest {
   amount?: number; // Backend expects f64 (number)
   date?: string;
   account_id?: string;
-  category_id?: string;
+  /** Absent leaves the category alone; `null` removes it; a value sets it. */
+  category_id?: string | null;
+  /** Absent leaves the notes alone; `''` empties them. */
   notes?: string;
   /** Absent leaves the group alone; `null` clears it; a value sets it. */
   split_group_id?: string | null;

@@ -1213,6 +1213,67 @@ async fn test_update_transaction_partial() {
     );
 }
 
+/// #324: a field left out is left alone, `""` empties the notes and `null` removes the category.
+#[tokio::test]
+async fn test_update_transaction_clears_notes_and_category() {
+    let server = create_test_server().await;
+    let timestamp = Utc::now().timestamp_nanos_opt().unwrap();
+    let auth = register_test_user(
+        &server,
+        &format!("clearfields_{}", timestamp),
+        &format!("clearfields_{}@example.com", timestamp),
+        "SecurePass123!",
+        "Clear Fields User",
+    )
+    .await;
+    let account = create_test_account(&server, &auth.token, "Test Account").await;
+    let category = create_test_category(&server, &auth.token, "Test Category").await;
+    let response = post_authenticated(
+        &server,
+        "/api/v1/transactions",
+        &auth.token,
+        &json!({
+            "account_id": account.id,
+            "category_id": category.id,
+            "title": "Dinner",
+            "amount": -20.00,
+            "date": Utc::now().to_rfc3339(),
+            "notes": "Table by the window"
+        }),
+    )
+    .await;
+    assert_status(&response, 201);
+    let created: TransactionResponse = extract_json(response);
+    let path = format!("/api/v1/transactions/{}", created.id);
+
+    let window = Some("Table by the window");
+    let steps = [
+        (json!({"title": "Late dinner"}), window, Some(category.id)),
+        (json!({"category_id": null}), window, None),
+        (
+            json!({"category_id": category.id}),
+            window,
+            Some(category.id),
+        ),
+        (json!({"notes": ""}), Some(""), Some(category.id)),
+        (
+            json!({"title": "Dinner again"}),
+            Some(""),
+            Some(category.id),
+        ),
+    ];
+    for (body, notes, category_id) in steps {
+        assert_status(
+            &put_authenticated(&server, &path, &auth.token, &body).await,
+            200,
+        );
+        let stored: TransactionResponse =
+            extract_json(get_authenticated(&server, &path, &auth.token).await);
+        assert_eq!(stored.notes.as_deref(), notes, "notes after {body}");
+        assert_eq!(stored.category_id, category_id, "category after {body}");
+    }
+}
+
 /// Test that updating a non-existent transaction fails.
 ///
 /// Verifies that:

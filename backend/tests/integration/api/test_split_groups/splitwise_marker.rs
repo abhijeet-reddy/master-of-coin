@@ -265,6 +265,19 @@ async fn test_updates_with_notes_keep_exactly_one_marker() {
     }
 }
 
+/// Emptied notes (#324) go to Splitwise too, and leave the marker alone.
+#[tokio::test]
+async fn test_an_update_with_emptied_notes_leaves_only_the_marker() {
+    let scene = Scene::new(Some("Table by the window")).await;
+    scene.create().await;
+    scene.set_notes(Some(""));
+
+    let sent = scene.update().await;
+
+    assert_eq!(sent["details"], MARKER);
+    scene.assert_notes(Some(""));
+}
+
 /// An expense a friend typed in, which MOC only linked, is not MOC's.
 #[tokio::test]
 async fn test_an_update_of_a_linked_expense_does_not_add_the_marker() {

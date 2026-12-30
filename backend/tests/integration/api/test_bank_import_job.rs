@@ -5,6 +5,8 @@
 //! - the job itself: created, linked, skipped and failed rows, transfers, progress, and
 //!   an import that stops halfway
 //! - POST /api/v1/bank-providers/imports/:job_id/retry: only the rows that did not go through
+//! - POST /api/v1/bank-providers/sync/:job_id/import (no job): long titles are cut at a
+//!   character (#307)
 
 use super::test_bank_links::{Bank, DAY};
 use super::v2_helpers::{create_account, create_category, new_user};
@@ -399,4 +401,53 @@ async fn test_a_bank_import_cannot_be_scheduled() {
     assert_status(&resp, 400);
     let error = extract_json::<Value>(resp)["error"].to_string();
     assert!(error.contains("review"), "{error}");
+}
+
+#[tokio::test]
+async fn test_direct_import_cuts_a_long_title_at_a_character() {
+    let b = Bank::new("bi307").await;
+    // (id, merchant, description, saved title). In the cut titles, byte 255 falls
+    // inside a character.
+    let cases = [
+        ("accents", None, "é".repeat(300), "é".repeat(255)),
+        ("emoji", None, "💶".repeat(300), "💶".repeat(255)),
+        (
+            "merchant",
+            Some("Café"),
+            "ü".repeat(300),
+            format!("Café - {}", "ü".repeat(248)),
+        ),
+        ("plain", None, "x".repeat(300), "x".repeat(255)),
+        // More than 255 bytes, but it fits.
+        ("fits", None, "é".repeat(255), "é".repeat(255)),
+    ];
+    let rows = cases
+        .iter()
+        .map(|(id, merchant, description, _)| {
+            json!({
+                "external_id": id, "description": description, "amount": "-1.00",
+                "currency": "USD", "date": DAY, "transaction_type": "DEBIT",
+                "merchant_name": merchant, "category": null, "already_imported": false,
+            })
+        })
+        .collect();
+    let sync = b.job_with(rows);
+
+    let path = format!("/api/v1/bank-providers/sync/{sync}/import");
+    let body = json!({ "transaction_ids": cases.each_ref().map(|c| c.0) });
+    let resp = post_authenticated(&b.server, &path, &b.token, &body).await;
+    assert_status(&resp, 200);
+    let result: Value = extract_json(resp);
+    assert_eq!(
+        result,
+        json!({ "imported_count": 5, "skipped_count": 0, "errors": [] })
+    );
+
+    let links = b.links();
+    let saved = b.transactions().await;
+    for (id, _, _, title) in &cases {
+        let (_, txn) = links.iter().find(|(ext, _)| ext == id).unwrap();
+        let txn = saved.iter().find(|t| t["id"] == json!(txn)).unwrap();
+        assert_eq!(txn["title"], json!(title), "{id}");
+    }
 }

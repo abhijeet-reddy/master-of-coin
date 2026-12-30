@@ -670,11 +670,8 @@ pub async fn import_transactions(
             txn.description.clone()
         };
 
-        let title = if title.len() > 255 {
-            title[..255].to_string()
-        } else {
-            title
-        };
+        // The column holds 255 characters, not bytes.
+        let title: String = title.chars().take(255).collect();
 
         let new_txn = NewTransaction {
             user_id,

@@ -1,5 +1,6 @@
 /** Pure helpers for background jobs: route types, labels, status, timing, summaries, paging. */
 import { JobStatus, JobType, type BackgroundJobSummary } from '@/api/types';
+import { importCounts, importProgress } from '@/lib/bankImportJobs';
 import { Tone } from '@/ui/types';
 
 /** The `:type` segment of `/jobs/:type/:id` for each job type. */
@@ -8,6 +9,7 @@ export const JOB_ROUTE: Record<JobType, string> = {
   [JobType.BULK_SYNC]: 'sync',
   [JobType.PORTFOLIO_SYNC]: 'portfolio-sync',
   [JobType.BANK_SYNC]: 'bank-sync',
+  [JobType.BANK_IMPORT]: 'bank-import',
 };
 
 export const JOB_TYPE_LABEL: Record<JobType, string> = {
@@ -15,6 +17,7 @@ export const JOB_TYPE_LABEL: Record<JobType, string> = {
   [JobType.BULK_SYNC]: 'Bulk Sync',
   [JobType.PORTFOLIO_SYNC]: 'Portfolio Sync',
   [JobType.BANK_SYNC]: 'Bank Sync',
+  [JobType.BANK_IMPORT]: 'Bank Import',
 };
 
 export const JOB_TYPES = Object.values(JobType);
@@ -82,6 +85,10 @@ export function jobSummaryText(
       return `${num(s.succeeded)}/${num(s.total)} ok`;
     case JobType.BANK_SYNC:
       return `${num(s.total_fetched)} fetched, ${num(s.new_transactions)} new`;
+    case JobType.BANK_IMPORT:
+      return isJobActive(job.status)
+        ? importProgress({ processed: num(s.processed), total: num(s.total) })
+        : importCounts(s);
     default:
       return '';
   }
@@ -177,6 +184,9 @@ export interface InputEntry {
 const LABELS: Record<string, string> = {
   schedule_id: 'Schedule',
   bank_provider_id: 'Bank connection',
+  sync_job_id: 'Bank sync',
+  transactions: 'To import',
+  links: 'To link',
   account_id: 'Account',
   start_date: 'From',
   end_date: 'To',

@@ -44,8 +44,8 @@ export function JobsPage() {
   return (
     <div className={styles.page}>
       <p className={styles.intro}>
-        Drift checks, split syncs, portfolio and bank syncs run in the background. Open one to see
-        its input, its result and any error.
+        Drift checks, split syncs, portfolio and bank syncs, and bank imports run in the background.
+        Open one to see its input, its result and any error.
       </p>
       <Panel
         title="Job history"

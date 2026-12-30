@@ -24,14 +24,14 @@ export function BankReportPanel({ jobId, report }: { jobId: string; report: Bank
   const [seq, setSeq] = useState(0);
   // Frozen at open: the report refetches after the import and would otherwise unmount the dialog.
   const [snapshot, setSnapshot] = useState<BankImportPreload | null>(null);
-  const preload = bankImportPreload(report);
+  const preload = bankImportPreload(jobId, report);
   const matches = useBankMatches(jobId);
   const s = report.summary;
 
   const openImport = () =>
     matches.mutate(undefined, {
       onSuccess: (found) => {
-        setSnapshot(bankImportPreload(report, found));
+        setSnapshot(bankImportPreload(jobId, report, found));
         setSeq((n) => n + 1);
         setOpen(true);
       },

@@ -4,7 +4,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { apiClient } from '@/api/client';
-import type { BulkCreateRequest, ParsedTransaction } from '@/api/types';
+import type { ParsedTransaction } from '@/api/types';
+import type { BankImportRequest } from '@/api/types/bankProvider';
 import { useImport } from '@/features/transactions/hooks/useImport';
 import { takenCounterparts } from '@/features/transactions/lib/importModel';
 
@@ -29,22 +30,17 @@ const TRANSFER = 'cat-transfer';
 
 function review() {
   const rows = [row('out', '-250.00'), row('in', '40.00', 'cat-own'), row('x', '-9.50')];
-  const sent: BulkCreateRequest[] = [];
+  const sent: BankImportRequest[] = [];
   apiClient.defaults.adapter = async (config) => {
-    sent.push(JSON.parse(config.data as string) as BulkCreateRequest);
-    const data = { success: true, data: { created: 3, failed: 0, transactions: [], linked: 0 } };
+    if (config.method === 'post') sent.push(JSON.parse(config.data as string) as BankImportRequest);
+    const data = { job_id: 'job-1', status: 'COMPLETED', total_items: 3 };
     return { data, status: 200, statusText: 'OK', headers: {}, config };
   };
   const client = new QueryClient();
   const wrapper = ({ children }: { children: React.ReactNode }) =>
     React.createElement(QueryClientProvider, { client }, children);
-  const metadata = {
-    bank_provider_id: 'bp',
-    external_transaction_ids: rows.map((r) => `ext-${r.temp_id}`),
-  };
-  const { result } = renderHook(() => useImport('', { rows, accountId: 'acc', metadata }), {
-    wrapper,
-  });
+  const preload = { rows, accountId: 'acc', syncJobId: 'sync-1' };
+  const { result } = renderHook(() => useImport('', preload), { wrapper });
   const mark = (id: string, on = true) => act(() => result.current.markTransfer(id, on, TRANSFER));
   const set = (id: string, patch: Parameters<typeof result.current.setCounterpart>[1]) =>
     act(() => result.current.setCounterpart(id, patch));
@@ -71,11 +67,7 @@ describe('marking an import row as a transfer (#184)', () => {
       { account_id: 'pounds', counterpart_amount: 34.2 },
       undefined,
     ]);
-    expect(body.bank_sync_metadata?.external_transaction_ids).toEqual([
-      'ext-out',
-      'ext-in',
-      'ext-x',
-    ]);
+    expect(body.transactions.map((t) => t.external_transaction_id)).toEqual(['out', 'in', 'x']);
   });
 
   it('gives an uncategorised row the Transfer category and takes it back', () => {

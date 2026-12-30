@@ -8,6 +8,8 @@ import type {
   StartBankSyncResponse,
   BankSyncJobResponse,
   BankMatchesResponse,
+  BankImportRequest,
+  StartBankImportResponse,
   BankBalanceResponse,
   ExternalBankAccount,
   LinkExternalAccountRequest,
@@ -77,6 +79,35 @@ export async function getSyncJob(jobId: string): Promise<BankSyncJobResponse> {
 export async function getSyncMatches(jobId: string): Promise<BankMatchesResponse> {
   const response = await apiClient.get<BankMatchesResponse>(
     `/bank-providers/sync/${jobId}/matches`
+  );
+  return response.data;
+}
+
+/**
+ * Import reviewed rows of a bank sync in the background
+ * @param syncJobId - The bank sync the rows came from
+ * @param request - Rows to create and rows to link
+ * @returns The import job; read its progress with `getJob`
+ */
+export async function startBankImport(
+  syncJobId: string,
+  request: BankImportRequest
+): Promise<StartBankImportResponse> {
+  const response = await apiClient.post<StartBankImportResponse>(
+    `/bank-providers/sync/${syncJobId}/imports`,
+    request
+  );
+  return response.data;
+}
+
+/**
+ * Import the rows a finished import did not get through
+ * @param jobId - The finished import job
+ * @returns The new import job
+ */
+export async function retryBankImport(jobId: string): Promise<StartBankImportResponse> {
+  const response = await apiClient.post<StartBankImportResponse>(
+    `/bank-providers/imports/${jobId}/retry`
   );
   return response.data;
 }

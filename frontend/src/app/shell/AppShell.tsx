@@ -18,6 +18,7 @@ import { useDocumentTitleSync } from './useDocumentTitleSync';
 import { useOnline } from './useOnline';
 import { useSidebarCollapsed } from './useSidebarCollapsed';
 import { RouteErrorBoundary } from '../errors/RouteErrorBoundary';
+import { BankImportWatcher } from '../BankImportWatcher';
 import { BootSplash } from './BootSplash';
 import styles from './Shell.module.css';
 
@@ -61,6 +62,7 @@ function ShellLayout() {
         </div>
       </div>
       <BottomBar />
+      <BankImportWatcher />
       <BootSplash />
     </>
   );

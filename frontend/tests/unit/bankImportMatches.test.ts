@@ -4,8 +4,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { apiClient } from '@/api/client';
-import type { BankMatchCandidate, BulkCreateRequest } from '@/api/types';
-import type { BankSyncReport } from '@/api/types/bankProvider';
+import type { BankMatchCandidate } from '@/api/types';
+import type { BankImportRequest, BankSyncReport } from '@/api/types/bankProvider';
 import { bankImportPreload } from '@/features/jobs/lib/bankImport';
 import { useImport } from '@/features/transactions/hooks/useImport';
 import {
@@ -56,18 +56,24 @@ const SKIP: RowChoice = { action: MatchAction.Skip };
 
 /** The review as the bank report opens it, recording what it submits. */
 function review() {
-  const sent: BulkCreateRequest[] = [];
+  const sent: BankImportRequest[] = [];
   apiClient.defaults.adapter = async (config) => {
-    sent.push(JSON.parse(config.data as string) as BulkCreateRequest);
-    const data = { success: true, data: { created: 1, failed: 0, transactions: [], linked: 1 } };
+    if (config.method === 'post') {
+      expect(config.url).toBe('/bank-providers/sync/sync-1/imports');
+      sent.push(JSON.parse(config.data as string) as BankImportRequest);
+    }
+    const data = { job_id: 'job-1', status: 'COMPLETED', total_items: 1 };
     return { data, status: 200, statusText: 'OK', headers: {}, config };
   };
   const client = new QueryClient();
   const wrapper = ({ children }: { children: React.ReactNode }) =>
     React.createElement(QueryClientProvider, { client }, children);
-  const { result } = renderHook(() => useImport('', bankImportPreload(report, matches)!), {
-    wrapper,
-  });
+  const { result } = renderHook(
+    () => useImport('', bankImportPreload('sync-1', report, matches)!),
+    {
+      wrapper,
+    }
+  );
   return {
     result,
     choose: (id: string, c: RowChoice) => act(() => result.current.choose(id, c)),
@@ -86,10 +92,8 @@ describe('bank rows with a match (#183)', () => {
     expect([...r.result.current.state.selected]).toEqual(['plain']);
     const req = await r.submit();
     expect(req.transactions.map((t) => t.title)).toEqual(['BANK plain']);
-    expect(req.bank_sync_metadata).toEqual({
-      bank_provider_id: 'bp',
-      external_transaction_ids: ['plain'],
-    });
+    expect(req.transactions.map((t) => t.external_transaction_id)).toEqual(['plain']);
+    expect(req.links).toEqual([]);
   });
 
   it('links one twin and imports the other, each with its own bank id', async () => {
@@ -97,12 +101,11 @@ describe('bank rows with a match (#183)', () => {
     r.choose('twin-1', LINK);
     r.choose('twin-2', NEW);
     const req = await r.submit();
-    expect(req.bank_sync_metadata).toEqual({
-      bank_provider_id: 'bp',
-      external_transaction_ids: ['twin-2', 'plain'],
-      links: [{ external_transaction_id: 'twin-1', transaction_id: 'tx-1' }],
-    });
-    expect(req.transactions.map((t) => t.title)).toEqual(['BANK twin-2', 'BANK plain']);
+    expect(req.links).toEqual([{ external_transaction_id: 'twin-1', transaction_id: 'tx-1' }]);
+    expect(req.transactions.map((t) => [t.external_transaction_id, t.title])).toEqual([
+      ['twin-2', 'BANK twin-2'],
+      ['plain', 'BANK plain'],
+    ]);
   });
 
   it('uses the last choice made', () => {

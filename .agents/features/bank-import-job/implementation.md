@@ -13,7 +13,7 @@
 
 ## Phase 2: Web app (#57)
 
-- [ ] The review queues the job and shows its progress
-- [ ] A message and fresh data when an import finishes, on any page
-- [ ] Jobs list and job page
-- [ ] Unit and e2e tests
+- [x] The review queues the job and shows its progress
+- [x] A message and fresh data when an import finishes, on any page
+- [x] Jobs list and job page
+- [x] Unit and e2e tests

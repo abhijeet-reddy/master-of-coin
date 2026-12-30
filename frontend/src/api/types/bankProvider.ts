@@ -1,4 +1,5 @@
 // Bank provider types matching backend DTOs
+import type { ConvertToTransferRequest } from './models';
 import type { BankMatchCandidate } from './statementImport';
 
 /** Supported bank provider types */
@@ -100,16 +101,58 @@ export interface BankMatchesResponse {
   matches: Array<{ external_id: string; candidates: BankMatchCandidate[] }>;
 }
 
-/** Request for POST /bank-providers/sync/:job_id/import */
-export interface BankSyncImportRequest {
-  transaction_ids: string[];
+/** Request for POST /bank-providers/sync/:job_id/imports: the reviewed rows of that sync */
+export interface BankImportRequest {
+  transactions: Array<{
+    external_transaction_id: string;
+    title: string;
+    amount: number;
+    date: string;
+    category_id?: string;
+    notes?: string;
+    /** Makes the row one side of a transfer; same fields as convert-to-transfer. */
+    transfer?: ConvertToTransferRequest;
+  }>;
+  /** Bank rows to attach to transactions that already exist; nothing is created for these. */
+  links: Array<{ external_transaction_id: string; transaction_id: string }>;
 }
 
-/** Response for POST /bank-providers/sync/:job_id/import */
-export interface BankImportResult {
-  imported_count: number;
-  skipped_count: number;
-  errors: string[];
+/** Response of the routes that queue an import (202 Accepted) */
+export interface StartBankImportResponse {
+  job_id: string;
+  status: string;
+  total_items: number;
+}
+
+/** `skipped` means the row was already imported before. */
+export type BankImportStatus = 'created' | 'linked' | 'skipped' | 'failed';
+
+export interface BankImportItem {
+  external_transaction_id: string;
+  status: BankImportStatus;
+  title?: string;
+  amount?: string;
+  date?: string;
+  /** The transaction created or linked. */
+  transaction_id?: string;
+  error?: string;
+}
+
+export interface BankImportSummary {
+  total: number;
+  processed: number;
+  created: number;
+  /** How many of the created rows are one side of a transfer. */
+  transfers: number;
+  linked: number;
+  skipped: number;
+  failed: number;
+}
+
+/** The result of a BANK_IMPORT job. Partial while the job runs, and when it failed. */
+export interface BankImportReport {
+  summary: BankImportSummary;
+  items: BankImportItem[];
 }
 
 /** Response for GET /bank-providers/:id/balance */

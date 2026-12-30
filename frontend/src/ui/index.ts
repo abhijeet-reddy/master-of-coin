@@ -18,6 +18,7 @@ export { Tooltip, TooltipProvider } from './Tooltip';
 export { Table, Th, Td, Tr } from './Table';
 export { Badge, Chip, type BadgeProps, type ChipProps } from './Badge';
 export { Meter, type MeterProps } from './Meter';
+export { Progress, type ProgressProps } from './Progress';
 export { meterTone } from './meterTone';
 export { AccountMoney, type AccountMoneyProps } from './AccountMoney';
 export { Money, type MoneyProps } from './Money';

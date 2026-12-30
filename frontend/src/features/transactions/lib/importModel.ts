@@ -1,16 +1,12 @@
 /**
  * CSV and bank-sync import, pure parts. Rows are keyed by `temp_id` end to
- * end: edits, selection, the summary and the bank sync metadata all follow
- * the id, so editing a row's title or amount neither drops it from the
- * summary nor unlinks it from its bank transaction (both v1 bugs).
+ * end: edits, selection and the summary all follow the id. A bank row's
+ * `temp_id` is the bank's own id for it, so editing its title or amount
+ * neither drops it from the summary nor unlinks it from its bank
+ * transaction (both v1 bugs).
  */
-import type {
-  BankSyncMetadata,
-  BulkCreateRequest,
-  BulkCreateResponse,
-  ImportSummary,
-  ParsedTransaction,
-} from '@/api/types';
+import type { BulkCreateRequest, ImportSummary, ParsedTransaction } from '@/api/types';
+import type { BankImportReport, BankImportRequest } from '@/api/types/bankProvider';
 import { toNumber } from '@/lib/format';
 import {
   buildConvertRequest,
@@ -156,86 +152,95 @@ export function rowProblem(r: ParsedTransaction): string | null {
   return null;
 }
 
-/** The rows the request creates, in the order it sends them. */
-const submittedRows = (rows: readonly ParsedTransaction[], selected: ReadonlySet<string>) =>
-  rows.filter((r) => selected.has(r.temp_id));
-
-/**
- * Names a row the server answered about. `index` counts the submitted rows only, so it is not
- * the row's place in the review once a row was left out (#189).
- */
-export function submittedRowName(
-  rows: readonly ParsedTransaction[],
+/** The fields every ticked row is created with, in the original order. */
+const createdRows = (
+  original: readonly ParsedTransaction[],
+  edits: RowEdits,
   selected: ReadonlySet<string>,
-  index: number
-): string {
-  const row = submittedRows(rows, selected)[index];
-  return row ? `Row ${rows.indexOf(row) + 1}, ${row.title.trim()}` : 'A row';
-}
+  transfers: RowTransfers
+) =>
+  applyEdits(original, edits)
+    .filter((r) => selected.has(r.temp_id))
+    .map((r) => ({
+      id: r.temp_id,
+      fields: {
+        title: r.title.trim(),
+        amount: Number(r.amount),
+        date: r.date,
+        ...(r.category_id ? { category_id: r.category_id } : {}),
+        ...(r.notes?.trim() ? { notes: r.notes.trim() } : {}),
+        ...(transfers[r.temp_id] ? { transfer: buildConvertRequest(transfers[r.temp_id]) } : {}),
+      },
+    }));
 
-/**
- * Rows the server left out because they were already imported. It lists them in `errors` and
- * never counts them in `failed` (#215).
- */
-export const skippedCount = (result: BulkCreateResponse['data']): number =>
-  result.errors?.length ?? 0;
-
-/**
- * The bulk-create request for the selected rows, in their original order.
- * `bank_sync_metadata.external_transaction_ids` must stay parallel to
- * `transactions`, so each selected row's external id is looked up by its
- * temp_id (the metadata list is parallel to the ORIGINAL rows). Rows linked to
- * an existing transaction go in `bank_sync_metadata.links` and create nothing.
- * A transfer row carries its other side in `transfer`.
- */
+/** The request for the ticked rows of a file. A transfer row carries its other side. */
 export function buildBulkRequest(
   accountId: string,
   original: readonly ParsedTransaction[],
   edits: RowEdits,
   selected: ReadonlySet<string>,
-  metadata?: BankSyncMetadata,
-  choices: RowChoices = {},
   transfers: RowTransfers = {}
 ): BulkCreateRequest {
-  const externalByTemp = new Map<string, string>();
-  if (metadata) {
-    original.forEach((r, i) => {
-      const ext = metadata.external_transaction_ids[i];
-      if (ext) externalByTemp.set(r.temp_id, ext);
-    });
-  }
-  const chosen = submittedRows(applyEdits(original, edits), selected);
-  const request: BulkCreateRequest = {
+  return {
     account_id: accountId,
-    transactions: chosen.map((r) => ({
+    transactions: createdRows(original, edits, selected, transfers).map(({ fields }) => ({
       account_id: accountId,
-      title: r.title.trim(),
-      amount: Number(r.amount),
-      date: r.date,
-      ...(r.category_id ? { category_id: r.category_id } : {}),
-      ...(r.notes?.trim() ? { notes: r.notes.trim() } : {}),
-      ...(transfers[r.temp_id] ? { transfer: buildConvertRequest(transfers[r.temp_id]) } : {}),
+      ...fields,
     })),
   };
-  if (metadata) {
-    // A bank row sent without its external id would import unlinked and come
-    // back as new on the next sync (#70), so refuse rather than drop the link.
-    const externalId = (r: ParsedTransaction) => {
-      const ext = externalByTemp.get(r.temp_id);
-      if (!ext) throw new Error(`"${r.title.trim()}" lost its bank link. Run the sync again.`);
-      return ext;
-    };
-    const links = original.flatMap((r) => {
+}
+
+/**
+ * The request for the reviewed rows of a bank sync. Every row goes with the bank's id, so the
+ * next sync knows it (#70). Rows linked to an existing transaction create nothing.
+ */
+export function buildBankImport(
+  original: readonly ParsedTransaction[],
+  edits: RowEdits,
+  selected: ReadonlySet<string>,
+  choices: RowChoices = {},
+  transfers: RowTransfers = {}
+): BankImportRequest {
+  return {
+    transactions: createdRows(original, edits, selected, transfers).map(({ id, fields }) => ({
+      external_transaction_id: id,
+      ...fields,
+    })),
+    links: original.flatMap((r) => {
       const c = choices[r.temp_id];
       return c?.action === MatchAction.Link
-        ? [{ external_transaction_id: externalId(r), transaction_id: c.transactionId }]
+        ? [{ external_transaction_id: r.temp_id, transaction_id: c.transactionId }]
         : [];
-    });
-    request.bank_sync_metadata = {
-      bank_provider_id: metadata.bank_provider_id,
-      external_transaction_ids: chosen.map(externalId),
-      ...(links.length ? { links } : {}),
-    };
-  }
-  return request;
+    }),
+  };
+}
+
+export interface ImportProblem {
+  id: string;
+  /** The row as the review showed it: "Row 4, Netflix". */
+  name: string;
+  reason: string;
+}
+
+/** The rows of a bank import that created or linked nothing, failed ones first. */
+export function importProblems(
+  report: BankImportReport,
+  rows: readonly ParsedTransaction[]
+): ImportProblem[] {
+  const place = new Map(rows.map((r, i) => [r.temp_id, i]));
+  const named = (status: 'failed' | 'skipped', reason: string) =>
+    report.items
+      .filter((item) => item.status === status)
+      .map((item) => {
+        const i = place.get(item.external_transaction_id);
+        return {
+          id: item.external_transaction_id,
+          name: i === undefined ? (item.title ?? 'A row') : `Row ${i + 1}, ${rows[i].title.trim()}`,
+          reason: item.error ?? reason,
+        };
+      });
+  return [
+    ...named('failed', 'Could not be saved.'),
+    ...named('skipped', 'Already imported, skipped.'),
+  ];
 }

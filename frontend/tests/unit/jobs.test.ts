@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { JobStatus, JobType, SyncAction, type DriftedItem, type DriftReport } from '@/api/types';
 import type { BankSyncReport, FetchedBankTransaction } from '@/api/types/bankProvider';
 import { bankImportPreload, bankTitle, bankTxnToParsed } from '@/features/jobs/lib/bankImport';
+import { canRetry } from '@/features/jobs/hooks/useJobQueries';
 import {
   buildSplitDiffs,
   compareTotals,
@@ -125,6 +126,21 @@ describe('jobModel', () => {
     expect(text.startsWith('Error: ')).toBe(true);
     expect(text.endsWith('...')).toBe(true);
     expect(text.length).toBeLessThan(80);
+  });
+
+  it('summarises a bank import: progress while it runs, then only what happened (#57)', () => {
+    const summary = { total: 340, processed: 120, created: 118, linked: 0, skipped: 2, failed: 0 };
+    const job = { job_type: JobType.BANK_IMPORT, summary };
+    expect(jobSummaryText({ ...job, status: JobStatus.RUNNING })).toBe('120 of 340 rows');
+    expect(jobSummaryText({ ...job, status: JobStatus.COMPLETED })).toBe('118 imported, 2 skipped');
+    expect(jobPath({ id: 'j1', job_type: JobType.BANK_IMPORT })).toBe('/jobs/bank-import/j1');
+  });
+
+  it('offers a retry of a bank import only when rows are left (#57)', () => {
+    const job = (status: JobStatus, failed: number) => ({ status, summary: { failed } });
+    expect(canRetry(JobType.BANK_IMPORT, job(JobStatus.COMPLETED, 0))).toBe(false);
+    expect(canRetry(JobType.BANK_IMPORT, job(JobStatus.COMPLETED, 1))).toBe(true);
+    expect(canRetry(JobType.BANK_IMPORT, job(JobStatus.FAILED, 0))).toBe(true);
   });
 
   it('pages with one extra row', () => {
@@ -282,21 +298,18 @@ describe('bankImport', () => {
     });
   });
 
-  it('keeps only new rows, with metadata parallel to them', () => {
+  it('keeps only new rows, each under the id the bank gave it', () => {
     const rep = {
       account_id: 'a1',
       bank_provider_id: 'b1',
       transactions: [txn('x1'), txn('x2', { already_imported: true }), txn('x3')],
     } as unknown as BankSyncReport;
-    const pre = bankImportPreload(rep);
+    const pre = bankImportPreload('s1', rep);
     expect(pre?.rows.map((r) => r.temp_id)).toEqual(['x1', 'x3']);
-    expect(pre?.metadata).toEqual({
-      bank_provider_id: 'b1',
-      external_transaction_ids: ['x1', 'x3'],
-    });
+    expect(pre?.syncJobId).toBe('s1');
     expect(pre?.accountId).toBe('a1');
     expect(
-      bankImportPreload({ ...rep, transactions: [txn('x2', { already_imported: true })] })
+      bankImportPreload('s1', { ...rep, transactions: [txn('x2', { already_imported: true })] })
     ).toBeNull();
   });
 });

@@ -172,6 +172,8 @@ export function jobLabel(type: JobType): string {
   switch (type) {
     case JobType.BANK_SYNC:
       return 'Bank sync';
+    case JobType.BANK_IMPORT:
+      return 'Bank import';
     case JobType.PORTFOLIO_SYNC:
       return 'Portfolio sync';
     case JobType.BULK_SYNC:

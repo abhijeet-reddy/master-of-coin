@@ -2,7 +2,7 @@
 
 **GitHub Issue**: [#57 - Bank sync: Improve transaction import with background job and duplicate handling](https://github.com/abhijeet-reddy/master-of-coin/issues/57)
 **Date**: 2026-12-30
-**Status**: In Progress
+**Status**: Complete
 
 ## Summary
 
@@ -18,8 +18,8 @@ the job keeps those rules.
 - [x] A row that can't be saved fails alone, with its reason
 - [x] Retry sends only the rows that did not go through
 - [x] A queued import starts within seconds
-- [ ] The review shows progress and can be closed while the import runs
-- [ ] The Jobs pages show the import's progress and the outcome of every row
+- [x] The review shows progress and can be closed while the import runs
+- [x] The Jobs pages show the import's progress and the outcome of every row
 
 ## Out of Scope
 

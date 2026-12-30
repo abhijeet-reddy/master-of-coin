@@ -1,7 +1,7 @@
 /** Job reads and writes. The detail polls while the job is queued or running. */
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { getSyncJob, getSyncMatches, startSync } from '@/api/bankProviders';
+import { getSyncJob, getSyncMatches, retryBankImport, startSync } from '@/api/bankProviders';
 import { syncRange, syncRangeDaysOf } from '@/lib/syncRange';
 import { getBulkSyncJob, retryBulkSync, startBulkSync } from '@/api/bulkSync';
 import { toApiError } from '@/api/client';
@@ -11,12 +11,15 @@ import { getJob, listJobs } from '@/api/jobs';
 import { keys } from '@/api/keys';
 import {
   JobType,
+  JobStatus,
+  type BackgroundJobDetail,
   type BulkSyncReport,
   type DriftReport,
   type PortfolioSyncReport,
   type SyncItem,
 } from '@/api/types';
-import type { BankSyncReport } from '@/api/types/bankProvider';
+import type { BankImportReport, BankSyncReport } from '@/api/types/bankProvider';
+import { trackBankImport } from '@/lib/bankImportJobs';
 import { toastFailure } from '@/lib/toastFailure';
 import { toast } from '@/ui';
 import { isJobActive, jobListParams, JOB_ROUTE } from '../lib/jobModel';
@@ -49,6 +52,7 @@ export interface JobReports {
   [JobType.BULK_SYNC]: BulkSyncReport;
   [JobType.PORTFOLIO_SYNC]: PortfolioSyncReport;
   [JobType.BANK_SYNC]: BankSyncReport;
+  [JobType.BANK_IMPORT]: BankImportReport;
 }
 
 async function fetchReport(type: JobType, id: string): Promise<unknown> {
@@ -62,6 +66,8 @@ async function fetchReport(type: JobType, id: string): Promise<unknown> {
     case JobType.BANK_SYNC:
       // The bank endpoint re-checks which rows are already imported on every read.
       return (await getSyncJob(id)).result ?? null;
+    case JobType.BANK_IMPORT:
+      return (await getJob(id)).result ?? null;
   }
 }
 
@@ -91,9 +97,16 @@ export function useBankMatches(jobId: string) {
   });
 }
 
-/** Retry for the types that have it; bank sync starts a fresh sync of the same connection. */
-export function canRetry(type: JobType, input: Record<string, unknown> | null | undefined) {
-  if (type === JobType.BANK_SYNC) return typeof input?.bank_provider_id === 'string';
+/**
+ * Retry for the types that have it. Bank sync starts a fresh sync of the same connection; a bank
+ * import sends the rows that did not go through, so there must be some.
+ */
+export function canRetry(
+  type: JobType,
+  job: Pick<BackgroundJobDetail, 'status' | 'input' | 'summary'>
+) {
+  if (type === JobType.BANK_SYNC) return typeof job.input?.bank_provider_id === 'string';
+  if (type === JobType.BANK_IMPORT) return job.status === JobStatus.FAILED || !!job.summary?.failed;
   return true;
 }
 
@@ -115,6 +128,11 @@ export function useRetryJob(type: JobType) {
           return (await retryBulkSync(id)).job_id;
         case JobType.PORTFOLIO_SYNC:
           return (await retryPortfolioSync(id)).job_id;
+        case JobType.BANK_IMPORT: {
+          const { job_id } = await retryBankImport(id);
+          trackBankImport(job_id);
+          return job_id;
+        }
         case JobType.BANK_SYNC: {
           const provider = input?.bank_provider_id;
           if (typeof provider !== 'string') throw new Error('This job has no bank connection.');

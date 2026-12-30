@@ -438,9 +438,14 @@ fn created(row: &BankImportRow, transaction: Transaction) -> BankImportItem {
 
 fn failed(row: &BankImportRow, error: &ApiError) -> BankImportItem {
     let reason = match error {
-        ApiError::Database(diesel::result::Error::NotFound) => {
-            "Its category or the other account no longer exists.".to_string()
-        }
+        // Gone before the check, or between the check and the write.
+        ApiError::Database(
+            diesel::result::Error::NotFound
+            | diesel::result::Error::DatabaseError(
+                diesel::result::DatabaseErrorKind::ForeignKeyViolation,
+                _,
+            ),
+        ) => "Its category or the other account no longer exists.".to_string(),
         other => other.reason_or(ROW_FAULT),
     };
     // Batch errors start with the row's title, which the item already shows.

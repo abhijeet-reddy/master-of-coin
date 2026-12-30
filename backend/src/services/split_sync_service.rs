@@ -36,6 +36,7 @@ use crate::services::split_provider::{
     ExternalGroupMember, SplitProvider, SplitProviderError, UpdateExternalExpense, all_providers,
 };
 use crate::services::split_sync_lock::SplitSyncLocks;
+use crate::services::transaction_rules as rules;
 use crate::types::{CurrencyCode, SplitProviderType};
 use crate::utils::encryption;
 
@@ -3501,6 +3502,7 @@ impl SplitSyncService {
         let (transaction, splits_with_configs) =
             self.fetch_transaction_and_splits(transaction_id).await?;
         Self::refuse_trashed(&transaction)?;
+        let all_splits = amounts_by_split(splits_with_configs.iter().map(|(split, _)| split));
 
         let grouped = self.group_splits_by_provider(splits_with_configs);
 
@@ -3563,103 +3565,23 @@ impl SplitSyncService {
                     )));
                 }
 
-                // Fetch the external expense to get its split data
-                let mut conn = self.pool.get().map_err(|e| {
-                    tracing::error!("Failed to get DB connection: {}", e);
-                    ApiError::Internal
-                })?;
-                let provider_model = split_providers::table
-                    .find(provider_id)
-                    .first::<SplitProviderModel>(&mut conn)?;
-
-                let provider = self
-                    .providers
-                    .get(&provider_model.provider_type)
+                let expense = self
+                    .fetch_linked_expense(provider_id, external_expense_id)
+                    .await?
                     .ok_or_else(|| {
-                        ApiError::BadRequest(format!(
-                            "Unknown provider type: {}",
-                            provider_model.provider_type
+                        ApiError::NotFound(format!(
+                            "Expense {} no longer exists on the split provider",
+                            external_expense_id
                         ))
                     })?;
-
-                let encrypted = provider_model
-                    .credentials
-                    .get("encrypted")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| {
-                        ApiError::InternalWithMessage("Invalid credentials format".to_string())
-                    })?;
-
-                let credentials = encryption::decrypt_credentials(encrypted).map_err(|e| {
-                    ApiError::InternalWithMessage(format!("Failed to decrypt credentials: {}", e))
-                })?;
-
-                // Get the specific external expense by ID
-                let external_expense = provider
-                    .get_expense_by_id(&credentials, external_expense_id)
-                    .await
-                    .map_err(|e| {
-                        ApiError::External(format!(
-                            "Failed to fetch expense {}: {}",
-                            external_expense_id, e
-                        ))
-                    })?;
-
-                // Update local transaction and splits from external data
-                if let Some(ext) = &external_expense {
-                    // Update the transaction's total amount from external cost
-                    if let Ok(ext_cost) = ext.cost.parse::<BigDecimal>() {
-                        // Expenses are stored as negative amounts
-                        let neg_cost = -ext_cost.abs();
-                        diesel::update(transactions::table.find(transaction_id))
-                            .set(transactions::amount.eq(&neg_cost))
-                            .execute(&mut conn)?;
-                    }
-
-                    // Update each local split amount from the external user's owed_share
-                    for (split, config) in &splits_group {
-                        if let Some(ext_user) = ext
-                            .users
-                            .iter()
-                            .find(|u| u.external_user_id == config.external_user_id)
-                        {
-                            if let Ok(new_amount) = ext_user.owed_share.parse::<BigDecimal>() {
-                                // Splits are stored as positive amounts (what others owe)
-                                let abs_amount = new_amount.abs();
-                                diesel::update(transaction_splits::table.find(split.id))
-                                    .set(transaction_splits::amount.eq(&abs_amount))
-                                    .execute(&mut conn)?;
-                            }
-                        }
-                    }
-                }
-
-                // Only update debt metadata for DEBT account transactions —
-                // this method overwrites the transaction amount with the user's
-                // owed share, which is wrong for regular (paid-by-user) transactions.
-                if let Some(ref ext) = external_expense {
-                    let account = accounts::table
-                        .find(transaction.account_id)
-                        .first::<Account>(&mut conn)?;
-                    drop(conn);
-
-                    if account.account_type == crate::types::AccountType::Debt {
-                        self.update_debt_metadata_from_expense(transaction_id, ext)
-                            .await;
-                    }
-                }
-
-                // Link the sync records
-                for (split, _config) in &splits_group {
-                    self.upsert_sync_record(
-                        split.id,
-                        provider_id,
-                        Some(external_expense_id.to_string()),
-                        SyncStatus::Synced,
-                        None,
-                        0,
-                    );
-                }
+                self.store_pulled_expense(
+                    transaction,
+                    all_splits,
+                    provider_id,
+                    splits_group,
+                    expense,
+                )
+                .await?;
 
                 Ok(serde_json::json!({
                     "status": "pulled",
@@ -3671,6 +3593,124 @@ impl SplitSyncService {
                 action
             ))),
         }
+    }
+
+    /// Give a transaction the figures of its expense and mark it synced (#339).
+    ///
+    /// The amount, the splits, the debt details and the sync records are written together
+    /// or not at all. An expense the transaction can't represent is refused.
+    ///
+    /// `all_splits` are the splits as they were before the expense was read. An edit does
+    /// not wait for the provider, so one made meanwhile is refused, not overwritten.
+    async fn store_pulled_expense(
+        &self,
+        transaction: Transaction,
+        all_splits: BTreeMap<Uuid, BigDecimal>,
+        provider_id: Uuid,
+        splits_group: Vec<(TransactionSplit, PersonSplitConfig)>,
+        expense: ExternalExpenseDetail,
+    ) -> ApiResult<()> {
+        let (owner_external_id, _) = self.get_payer_info(provider_id)?;
+        let refused = |reason: String| {
+            ApiError::Validation(format!("This expense can't be pulled: {reason}"))
+        };
+
+        repositories::in_transaction(&self.pool, "pull_expense", move |conn| {
+            let current = transactions::table
+                .find(transaction.id)
+                .for_update()
+                .first::<Transaction>(conn)?;
+            Self::refuse_trashed(&current)?;
+            let stored =
+                repositories::transaction::list_splits_for_transaction_conn(conn, transaction.id)?;
+            if current.amount != transaction.amount
+                || current.account_id != transaction.account_id
+                || amounts_by_split(&stored) != all_splits
+            {
+                return Err(ApiError::Conflict(
+                    "The transaction was edited during the pull, so nothing was changed. \
+                     Try again."
+                        .to_string(),
+                ));
+            }
+
+            let account = accounts::table
+                .find(transaction.account_id)
+                .first::<Account>(conn)?;
+            let debt = if account.account_type == crate::types::AccountType::Debt {
+                use crate::schema::debt_transaction_metadata as metadata;
+                let stored = metadata::table
+                    .filter(metadata::transaction_id.eq(transaction.id))
+                    .select((metadata::total_cost, metadata::expense_participants))
+                    .first::<(BigDecimal, Option<serde_json::Value>)>(conn)
+                    .optional()?;
+                Some(DebtDetails::from_stored(stored))
+            } else {
+                None
+            };
+            let local = LocalExpense {
+                amount: &transaction.amount,
+                currency: account.currency,
+                splits: splits_group
+                    .iter()
+                    .map(|(split, config)| (config.external_user_id.as_str(), &split.amount))
+                    .collect(),
+                debt: debt.as_ref(),
+            };
+            let unchanged = local.agrees_with(&expense, &owner_external_id);
+            let figures = local
+                .figures_from(&expense, &owner_external_id)
+                .map_err(refused)?;
+
+            // The rows this expense doesn't cover, shared on another provider, keep their
+            // amounts, so the new total has to leave room for them.
+            let mut splits_after = all_splits.clone();
+            for ((split, _), amount) in splits_group.iter().zip(&figures.splits) {
+                splits_after.insert(split.id, amount.clone());
+            }
+            let shares: Vec<BigDecimal> = splits_after.values().map(|s| s.abs()).collect();
+            rules::check_split_sum(&shares, &figures.amount)?;
+            let turned = (figures.amount > 0) != (transaction.amount > 0);
+            if turned && splits_after.len() > splits_group.len() {
+                return Err(refused(
+                    "the money goes the other way in it, and the transaction is also \
+                     shared on another provider"
+                        .to_string(),
+                ));
+            }
+
+            if figures.amount != transaction.amount {
+                diesel::update(transactions::table.find(transaction.id))
+                    .set(transactions::amount.eq(&figures.amount))
+                    .execute(conn)?;
+            }
+            for ((split, _), amount) in splits_group.iter().zip(figures.splits) {
+                if amount != split.amount {
+                    repositories::transaction::update_split_amount_conn(conn, split.id, amount)?;
+                }
+            }
+            if debt.is_some() && !unchanged {
+                let details = DebtDetails::from_expense(&expense);
+                repositories::debt_transaction_metadata::update_expense_details_conn(
+                    conn,
+                    transaction.id,
+                    details.total_cost,
+                    details
+                        .participants
+                        .and_then(|people| serde_json::to_value(people).ok()),
+                )?;
+            }
+            for (split, _) in &splits_group {
+                Self::link_imported_split(
+                    conn,
+                    split.id,
+                    provider_id,
+                    &expense.external_expense_id,
+                )?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// Whether an expense says the same as a transaction on a regular account, by the rule
@@ -4272,8 +4312,8 @@ impl SplitSyncService {
         .await
     }
 
-    /// Record that an imported split IS the external expense (status synced), on the
-    /// import's own connection, so a failure rolls the import back (#116).
+    /// Record that an imported or pulled split IS the external expense (status synced), on
+    /// the caller's own connection, so a failure rolls all of it back (#116).
     fn link_imported_split(
         conn: &mut diesel::PgConnection,
         split_id: Uuid,
@@ -4659,6 +4699,16 @@ impl SplitSyncService {
             None
         }
     }
+}
+
+/// Each split's amount by its id, to tell whether an edit changed them.
+fn amounts_by_split<'a>(
+    splits: impl IntoIterator<Item = &'a TransactionSplit>,
+) -> BTreeMap<Uuid, BigDecimal> {
+    splits
+        .into_iter()
+        .map(|split| (split.id, split.amount.clone()))
+        .collect()
 }
 
 /// Group a transaction's sync records by the remote expense they point at, keeping

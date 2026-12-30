@@ -18,7 +18,7 @@ use diesel::prelude::*;
 use diesel::r2d2::{self, ConnectionManager};
 use master_of_coin_backend::DbPool;
 use master_of_coin_backend::models::{NewUser, User};
-use master_of_coin_backend::schema::{accounts, users};
+use master_of_coin_backend::schema::users;
 use uuid::Uuid;
 
 /// Helper function to get a test database URL
@@ -122,6 +122,10 @@ pub fn cleanup_test_user(pool: &DbPool, user_id: Uuid) {
 /// RAII guard that hard-deletes a test user on drop. Keeps the per-test call
 /// site to one line and ensures cleanup survives assertion panics, preventing
 /// leaked rows from blocking the worker queue (issue #56).
+///
+/// This is the only way to clean up. Tests run in parallel on one shared database, so
+/// never delete rows a test did not create: a helper that emptied `users` made random
+/// other tests fail (#156). `database::test_cleanup` keeps it that way.
 pub struct UserCleanup {
     pub pool: DbPool,
     pub user_id: Uuid,
@@ -152,13 +156,6 @@ pub fn create_test_user(
     diesel::insert_into(users::table)
         .values(&new_user)
         .get_result(conn)
-}
-
-/// Helper function to clean up test data
-pub fn cleanup_test_data(conn: &mut PgConnection) {
-    // Delete in reverse order of dependencies
-    let _ = diesel::delete(accounts::table).execute(conn);
-    let _ = diesel::delete(users::table).execute(conn);
 }
 
 /// Fault injection for atomicity tests (#116): while this guard lives, one kind of

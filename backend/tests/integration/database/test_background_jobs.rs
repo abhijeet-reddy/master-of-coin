@@ -5,7 +5,7 @@
 
 use super::common;
 
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use diesel::prelude::*;
 use master_of_coin_backend::{
     db::{create_pool, run_migrations},
@@ -45,6 +45,17 @@ fn create_test_job(
     BackgroundJobRepository::create_job(pool, new_job).expect("Failed to create test job")
 }
 
+/// Move a job to the front of the queue. The queue is shared with every test running in
+/// parallel, so a test that needs to know which job is oldest dates its own jobs before
+/// anyone else's instead of deleting the others (#156).
+fn queue_first(conn: &mut PgConnection, job_id: uuid::Uuid, position: i64) {
+    let created_at = DateTime::<Utc>::UNIX_EPOCH + Duration::seconds(position);
+    diesel::update(background_jobs::table.find(job_id))
+        .set(background_jobs::created_at.eq(created_at))
+        .execute(conn)
+        .expect("Failed to backdate job");
+}
+
 // ============================================================================
 // CRUD Tests
 // ============================================================================
@@ -56,6 +67,10 @@ fn test_create_and_find_job() {
     let pool = setup_pool();
     let mut conn = pool.get().expect("Failed to get connection");
     let user = common::create_test_user(&mut conn, "bg_create").expect("Failed to create user");
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
 
     let input = json!({
         "start_date": "2026-01-01T00:00:00Z",
@@ -99,6 +114,10 @@ fn test_update_running() {
     let pool = setup_pool();
     let mut conn = pool.get().expect("Failed to get connection");
     let user = common::create_test_user(&mut conn, "bg_running").expect("Failed to create user");
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
 
     let job = create_test_job(&pool, user.id, JobStatus::Pending, None);
     assert!(job.started_at.is_none());
@@ -119,6 +138,10 @@ fn test_update_completed() {
     let pool = setup_pool();
     let mut conn = pool.get().expect("Failed to get connection");
     let user = common::create_test_user(&mut conn, "bg_completed").expect("Failed to create user");
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
 
     let job = create_test_job(&pool, user.id, JobStatus::Pending, None);
 
@@ -153,6 +176,10 @@ fn test_update_failed() {
     let pool = setup_pool();
     let mut conn = pool.get().expect("Failed to get connection");
     let user = common::create_test_user(&mut conn, "bg_failed").expect("Failed to create user");
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
 
     let job = create_test_job(&pool, user.id, JobStatus::Pending, None);
 
@@ -178,6 +205,10 @@ fn test_find_stale_jobs() {
     let pool = setup_pool();
     let mut conn = pool.get().expect("Failed to get connection");
     let user = common::create_test_user(&mut conn, "bg_stale").expect("Failed to create user");
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
 
     // Create a PENDING job — should NOT be returned
     let _pending_job = create_test_job(&pool, user.id, JobStatus::Pending, None);
@@ -203,37 +234,23 @@ fn test_find_stale_jobs() {
 
 /// Test find_next_pending returns a PENDING job (oldest first ordering).
 ///
-/// Since the database may contain PENDING jobs from other tests, we verify
-/// that the returned job is PENDING and that when we process it, the next
-/// call returns a different one — proving FIFO ordering works.
+/// The jobs are created newest first, so insertion order can't pass for FIFO.
 #[test]
 #[serial]
 fn test_find_next_pending() {
     let pool = setup_pool();
     let mut conn = pool.get().expect("Failed to get connection");
 
-    // Clean up any leftover PENDING jobs from other tests to get a clean slate
-    diesel::delete(background_jobs::table.filter(background_jobs::status.eq(JobStatus::Pending)))
-        .execute(&mut conn)
-        .expect("Failed to clean up pending jobs");
-
     let user = common::create_test_user(&mut conn, "bg_next").expect("Failed to create user");
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
 
-    // Create two PENDING jobs — the first one created should be returned (oldest)
-    let first_job = create_test_job(
-        &pool,
-        user.id,
-        JobStatus::Pending,
-        Some(json!({"start_date": "2026-01-01T00:00:00Z", "end_date": "2026-01-31T23:59:59Z"})),
-    );
-    // Small delay to ensure different created_at timestamps
-    std::thread::sleep(std::time::Duration::from_millis(10));
-    let second_job = create_test_job(
-        &pool,
-        user.id,
-        JobStatus::Pending,
-        Some(json!({"start_date": "2026-02-01T00:00:00Z", "end_date": "2026-02-28T23:59:59Z"})),
-    );
+    let second_job = create_test_job(&pool, user.id, JobStatus::Pending, None);
+    queue_first(&mut conn, second_job.id, 1);
+    let first_job = create_test_job(&pool, user.id, JobStatus::Pending, None);
+    queue_first(&mut conn, first_job.id, 0);
 
     // First call should return the oldest PENDING job
     let next = BackgroundJobRepository::find_next_pending(&pool, &[])
@@ -266,23 +283,29 @@ fn test_find_next_pending_excludes_types() {
     let pool = setup_pool();
     let mut conn = pool.get().expect("Failed to get connection");
 
-    // Clean up any leftover PENDING jobs from other tests to get a clean slate
-    diesel::delete(background_jobs::table.filter(background_jobs::status.eq(JobStatus::Pending)))
-        .execute(&mut conn)
-        .expect("Failed to clean up pending jobs");
-
     let user = common::create_test_user(&mut conn, "bg_exclude").expect("Failed to create user");
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
 
     // Create a PENDING DRIFT_DETECTION job
-    let _dd_job = create_test_job(&pool, user.id, JobStatus::Pending, None);
+    let dd_job = create_test_job(&pool, user.id, JobStatus::Pending, None);
+    queue_first(&mut conn, dd_job.id, 0);
 
-    // Exclude DRIFT_DETECTION — should return None (only type available)
+    // It is next in the queue...
+    let next = BackgroundJobRepository::find_next_pending(&pool, &[])
+        .expect("find_next_pending failed")
+        .expect("Should find a pending job");
+    assert_eq!(next.id, dd_job.id);
+
+    // ...until its type is excluded. Another test may have a job of a different type
+    // waiting, so the answer is "no drift job", not "no job".
     let next = BackgroundJobRepository::find_next_pending(&pool, &[JobType::DriftDetection])
         .expect("find_next_pending failed");
-
     assert!(
-        next.is_none(),
-        "Should return None when all pending jobs are of excluded types"
+        next.is_none_or(|job| job.job_type != JobType::DriftDetection),
+        "Should skip pending jobs of excluded types"
     );
 }
 
@@ -297,6 +320,10 @@ fn test_cleanup_old_jobs() {
     let pool = setup_pool();
     let mut conn = pool.get().expect("Failed to get connection");
     let user = common::create_test_user(&mut conn, "bg_cleanup").expect("Failed to create user");
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
 
     // Create a COMPLETED job
     let completed_job = create_test_job(&pool, user.id, JobStatus::Pending, None);

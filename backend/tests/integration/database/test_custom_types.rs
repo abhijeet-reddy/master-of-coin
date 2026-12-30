@@ -17,6 +17,10 @@ fn test_account_type_enum() {
     run_migrations(&mut conn).expect("Failed to run migrations");
 
     let user = common::create_test_user(&mut conn, "account_type").expect("Failed to create user");
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
 
     let account_types = vec![
         AccountType::Checking,
@@ -50,8 +54,6 @@ fn test_account_type_enum() {
 
         assert_eq!(found_account.account_type, *account_type);
     }
-
-    common::cleanup_test_data(&mut conn);
 }
 
 #[test]
@@ -64,6 +66,10 @@ fn test_currency_code_enum() {
     run_migrations(&mut conn).expect("Failed to run migrations");
 
     let user = common::create_test_user(&mut conn, "currency").expect("Failed to create user");
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
 
     let currencies = vec![
         CurrencyCode::Usd,
@@ -99,8 +105,6 @@ fn test_currency_code_enum() {
 
         assert_eq!(found_account.currency, *currency);
     }
-
-    common::cleanup_test_data(&mut conn);
 }
 
 #[test]
@@ -133,6 +137,10 @@ fn test_account_with_all_custom_types() {
     run_migrations(&mut conn).expect("Failed to run migrations");
 
     let user = common::create_test_user(&mut conn, "all_types").expect("Failed to create user");
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
 
     // Create an account with custom enum types
     let new_account = NewAccount {
@@ -166,6 +174,4 @@ fn test_account_with_all_custom_types() {
 
     assert_eq!(found_account.account_type, AccountType::Savings);
     assert_eq!(found_account.currency, CurrencyCode::Eur);
-
-    common::cleanup_test_data(&mut conn);
 }

@@ -14,17 +14,18 @@ fn test_user_create() {
     let mut conn = pool.get().expect("Failed to get connection");
 
     run_migrations(&mut conn).expect("Failed to run migrations");
-    common::cleanup_test_data(&mut conn);
 
     let created_user =
         common::create_test_user(&mut conn, "create").expect("Failed to create user");
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: created_user.id,
+    };
 
     assert!(created_user.username.starts_with("testuser_create_"));
     assert!(created_user.email.starts_with("test_create_"));
     assert_eq!(created_user.name, "Test User create");
     assert!(!created_user.id.is_nil(), "User ID should not be nil");
-
-    common::cleanup_test_data(&mut conn);
 }
 
 #[test]
@@ -35,9 +36,12 @@ fn test_user_read() {
     let mut conn = pool.get().expect("Failed to get connection");
 
     run_migrations(&mut conn).expect("Failed to run migrations");
-    common::cleanup_test_data(&mut conn);
 
     let created_user = common::create_test_user(&mut conn, "read").expect("Failed to create user");
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: created_user.id,
+    };
 
     // Query by ID
     let found_user: User = users::table
@@ -55,8 +59,6 @@ fn test_user_read() {
         .expect("Failed to find user by email");
 
     assert_eq!(found_by_email.id, created_user.id);
-
-    common::cleanup_test_data(&mut conn);
 }
 
 #[test]
@@ -67,10 +69,13 @@ fn test_user_update() {
     let mut conn = pool.get().expect("Failed to get connection");
 
     run_migrations(&mut conn).expect("Failed to run migrations");
-    common::cleanup_test_data(&mut conn);
 
     let created_user =
         common::create_test_user(&mut conn, "update").expect("Failed to create user");
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: created_user.id,
+    };
 
     let updated_user: User = diesel::update(users::table.filter(users::id.eq(created_user.id)))
         .set(users::name.eq("Updated Test User"))
@@ -79,8 +84,6 @@ fn test_user_update() {
 
     assert_eq!(updated_user.name, "Updated Test User");
     assert_eq!(updated_user.id, created_user.id);
-
-    common::cleanup_test_data(&mut conn);
 }
 
 #[test]
@@ -91,10 +94,13 @@ fn test_user_delete() {
     let mut conn = pool.get().expect("Failed to get connection");
 
     run_migrations(&mut conn).expect("Failed to run migrations");
-    common::cleanup_test_data(&mut conn);
 
     let created_user =
         common::create_test_user(&mut conn, "delete").expect("Failed to create user");
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: created_user.id,
+    };
 
     let deleted_count = diesel::delete(users::table.filter(users::id.eq(created_user.id)))
         .execute(&mut conn)
@@ -108,8 +114,6 @@ fn test_user_delete() {
         .first(&mut conn);
 
     assert!(find_result.is_err(), "User should not exist after deletion");
-
-    common::cleanup_test_data(&mut conn);
 }
 
 #[test]
@@ -120,17 +124,26 @@ fn test_user_list() {
     let mut conn = pool.get().expect("Failed to get connection");
 
     run_migrations(&mut conn).expect("Failed to run migrations");
-    common::cleanup_test_data(&mut conn);
 
     // Create multiple users
-    let _user1 = common::create_test_user(&mut conn, "list1").expect("Failed to create user1");
-    let _user2 = common::create_test_user(&mut conn, "list2").expect("Failed to create user2");
-    let _user3 = common::create_test_user(&mut conn, "list3").expect("Failed to create user3");
+    let user1 = common::create_test_user(&mut conn, "list1").expect("Failed to create user1");
+    let _cleanup1 = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user1.id,
+    };
+    let user2 = common::create_test_user(&mut conn, "list2").expect("Failed to create user2");
+    let _cleanup2 = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user2.id,
+    };
+    let user3 = common::create_test_user(&mut conn, "list3").expect("Failed to create user3");
+    let _cleanup3 = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user3.id,
+    };
 
     // Query all users
     let all_users: Vec<User> = users::table.load(&mut conn).expect("Failed to load users");
 
     assert!(all_users.len() >= 3, "Should have at least 3 users");
-
-    common::cleanup_test_data(&mut conn);
 }

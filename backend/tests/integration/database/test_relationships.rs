@@ -17,6 +17,10 @@ fn test_user_has_many_accounts() {
     run_migrations(&mut conn).expect("Failed to run migrations");
 
     let user = common::create_test_user(&mut conn, "has_accounts").expect("Failed to create user");
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
 
     // Create multiple accounts for the user
     let account1 = NewAccount {
@@ -54,8 +58,6 @@ fn test_user_has_many_accounts() {
     assert_eq!(user_accounts.len(), 2);
     assert!(user_accounts.iter().any(|a| a.name == "Checking Account"));
     assert!(user_accounts.iter().any(|a| a.name == "Savings Account"));
-
-    common::cleanup_test_data(&mut conn);
 }
 
 #[test]
@@ -70,9 +72,17 @@ fn test_multiple_users_with_accounts() {
     // Create two users
     let created_user1 =
         common::create_test_user(&mut conn, "multi_user1").expect("Failed to create user1");
+    let _cleanup1 = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: created_user1.id,
+    };
 
     let created_user2 =
         common::create_test_user(&mut conn, "multi_user2").expect("Failed to create user2");
+    let _cleanup2 = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: created_user2.id,
+    };
 
     // Create accounts for each user
     let account1 = NewAccount {
@@ -120,8 +130,6 @@ fn test_multiple_users_with_accounts() {
     assert_eq!(user2_accounts.len(), 1);
     assert_eq!(user2_accounts[0].name, "User2 Savings");
     assert_eq!(user2_accounts[0].account_type, AccountType::Savings);
-
-    common::cleanup_test_data(&mut conn);
 }
 
 #[test]
@@ -134,6 +142,10 @@ fn test_account_belongs_to_user() {
     run_migrations(&mut conn).expect("Failed to run migrations");
 
     let user = common::create_test_user(&mut conn, "belongs_to").expect("Failed to create user");
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
 
     let new_account = NewAccount {
         user_id: user.id,
@@ -156,6 +168,4 @@ fn test_account_belongs_to_user() {
 
     assert_eq!(found_user.id, user.id);
     assert_eq!(found_user.username, user.username);
-
-    common::cleanup_test_data(&mut conn);
 }

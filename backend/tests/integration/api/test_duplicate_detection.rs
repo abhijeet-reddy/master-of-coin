@@ -54,10 +54,13 @@ fn test_duplicate_detection_high_confidence() {
     let mut conn = pool.get().expect("Failed to get connection");
 
     run_migrations(&mut conn).expect("Failed to run migrations");
-    common::cleanup_test_data(&mut conn);
 
     // Create test user and account
     let user = common::create_test_user(&mut conn, "duplicate_test_high").unwrap();
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
     let account = common::AccountFactory::new(user.id).build(&mut conn);
 
     // Create existing transaction in DB. Truncated to microseconds, the
@@ -102,8 +105,6 @@ fn test_duplicate_detection_high_confidence() {
     let duplicate_match = parsed_transactions[0].duplicate_match.as_ref().unwrap();
     assert_eq!(duplicate_match.confidence, ConfidenceLevel::High);
     assert_eq!(duplicate_match.matched_on, vec!["date", "time", "amount"]);
-
-    common::cleanup_test_data(&mut conn);
 }
 
 #[test]
@@ -114,9 +115,12 @@ fn test_duplicate_detection_medium_confidence() {
     let mut conn = pool.get().expect("Failed to get connection");
 
     run_migrations(&mut conn).expect("Failed to run migrations");
-    common::cleanup_test_data(&mut conn);
 
     let user = common::create_test_user(&mut conn, "duplicate_test_medium").unwrap();
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
     let account = common::AccountFactory::new(user.id).build(&mut conn);
 
     // Create existing transaction at noon to avoid midnight boundary issues
@@ -177,8 +181,6 @@ fn test_duplicate_detection_medium_confidence() {
     let duplicate_match = parsed_transactions[0].duplicate_match.as_ref().unwrap();
     assert_eq!(duplicate_match.confidence, ConfidenceLevel::Medium);
     assert_eq!(duplicate_match.matched_on, vec!["date", "amount"]);
-
-    common::cleanup_test_data(&mut conn);
 }
 
 #[test]
@@ -189,9 +191,12 @@ fn test_duplicate_detection_low_confidence_not_flagged() {
     let mut conn = pool.get().expect("Failed to get connection");
 
     run_migrations(&mut conn).expect("Failed to run migrations");
-    common::cleanup_test_data(&mut conn);
 
     let user = common::create_test_user(&mut conn, "duplicate_test_low").unwrap();
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
     let account = common::AccountFactory::new(user.id).build(&mut conn);
 
     // Create existing transaction
@@ -233,8 +238,6 @@ fn test_duplicate_detection_low_confidence_not_flagged() {
 
     // LOW confidence should NOT be flagged as duplicate (is_duplicate() returns false)
     assert!(!parsed_transactions[0].is_potential_duplicate);
-
-    common::cleanup_test_data(&mut conn);
 }
 
 #[test]
@@ -245,9 +248,12 @@ fn test_no_duplicate_two_days_apart() {
     let mut conn = pool.get().expect("Failed to get connection");
 
     run_migrations(&mut conn).expect("Failed to run migrations");
-    common::cleanup_test_data(&mut conn);
 
     let user = common::create_test_user(&mut conn, "duplicate_test_2days").unwrap();
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
     let account = common::AccountFactory::new(user.id).build(&mut conn);
 
     // Create existing transaction
@@ -289,8 +295,6 @@ fn test_no_duplicate_two_days_apart() {
 
     // Should NOT be flagged as duplicate (2 days apart)
     assert!(!parsed_transactions[0].is_potential_duplicate);
-
-    common::cleanup_test_data(&mut conn);
 }
 
 #[test]
@@ -301,9 +305,12 @@ fn test_timezone_same_date_different_timezone() {
     let mut conn = pool.get().expect("Failed to get connection");
 
     run_migrations(&mut conn).expect("Failed to run migrations");
-    common::cleanup_test_data(&mut conn);
 
     let user = common::create_test_user(&mut conn, "duplicate_test_tz").unwrap();
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
     let account = common::AccountFactory::new(user.id).build(&mut conn);
 
     // Create existing transaction at 23:30 UTC
@@ -358,8 +365,6 @@ fn test_timezone_same_date_different_timezone() {
     // Should be flagged as LOW confidence (1 day apart, same amount)
     // Note: In UTC these are different dates, so it's a LOW confidence match
     assert!(!parsed_transactions[0].is_potential_duplicate); // LOW is not flagged
-
-    common::cleanup_test_data(&mut conn);
 }
 
 #[test]
@@ -370,9 +375,12 @@ fn test_midnight_boundary_same_day() {
     let mut conn = pool.get().expect("Failed to get connection");
 
     run_migrations(&mut conn).expect("Failed to run migrations");
-    common::cleanup_test_data(&mut conn);
 
     let user = common::create_test_user(&mut conn, "duplicate_test_midnight").unwrap();
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
     let account = common::AccountFactory::new(user.id).build(&mut conn);
 
     // Create transaction at 23:59:59
@@ -426,8 +434,6 @@ fn test_midnight_boundary_same_day() {
     // Should be flagged as LOW confidence (1 day apart in date, but only 2 seconds in time)
     // Our logic uses date_naive() so this will be 1 day difference
     assert!(!parsed_transactions[0].is_potential_duplicate); // LOW is not flagged
-
-    common::cleanup_test_data(&mut conn);
 }
 
 #[test]
@@ -438,9 +444,12 @@ fn test_no_duplicate_different_amount() {
     let mut conn = pool.get().expect("Failed to get connection");
 
     run_migrations(&mut conn).expect("Failed to run migrations");
-    common::cleanup_test_data(&mut conn);
 
     let user = common::create_test_user(&mut conn, "duplicate_test_diff_amount").unwrap();
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
     let account = common::AccountFactory::new(user.id).build(&mut conn);
 
     // Create existing transaction
@@ -476,8 +485,6 @@ fn test_no_duplicate_different_amount() {
 
     // Should NOT be flagged as duplicate
     assert!(!parsed_transactions[0].is_potential_duplicate);
-
-    common::cleanup_test_data(&mut conn);
 }
 
 /// An older exact duplicate is still flagged when the import's date range holds
@@ -493,9 +500,12 @@ fn test_duplicate_detection_sees_rows_beyond_one_page() {
     let mut conn = pool.get().expect("Failed to get connection");
 
     run_migrations(&mut conn).expect("Failed to run migrations");
-    common::cleanup_test_data(&mut conn);
 
     let user = common::create_test_user(&mut conn, "duplicate_test_paging").unwrap();
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
     let account = common::AccountFactory::new(user.id).build(&mut conn);
 
     // The old duplicate, then 1050 newer rows in the same window.
@@ -562,6 +572,4 @@ fn test_duplicate_detection_sees_rows_beyond_one_page() {
         ConfidenceLevel::High
     );
     assert!(!parsed_transactions[1].is_potential_duplicate);
-
-    common::cleanup_test_data(&mut conn);
 }

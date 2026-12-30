@@ -365,7 +365,7 @@ The following improvements were made during the integration test implementation:
 
 1. **Use Test Utilities**: Leverage existing helpers and factories
 2. **Test Isolation**: Each test should be independent and not affect others
-3. **Proper Cleanup**: Tests clean up after themselves (handled by test utilities)
+3. **Proper Cleanup**: Hold a `UserCleanup` guard for each user a test creates directly. Never delete rows the test did not create: tests run in parallel on one shared database
 4. **Clear Naming**: Use descriptive test names that explain what is being tested
 5. **Arrange-Act-Assert**: Follow the AAA pattern for test structure
 

@@ -17,10 +17,13 @@ fn test_api_key_create() {
     let mut conn = pool.get().expect("Failed to get connection");
 
     run_migrations(&mut conn).expect("Failed to run migrations");
-    common::cleanup_test_data(&mut conn);
 
     // Create a test user first
     let user = common::create_test_user(&mut conn, "apikey").expect("Failed to create user");
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
 
     // Generate and hash an API key
     let plain_key = generate_api_key();
@@ -58,8 +61,6 @@ fn test_api_key_create() {
     assert_eq!(created_key.key_prefix, key_prefix);
     assert_eq!(created_key.status, ApiKeyStatus::Active);
     assert!(!created_key.id.is_nil());
-
-    common::cleanup_test_data(&mut conn);
 }
 
 #[test]
@@ -70,9 +71,12 @@ fn test_api_key_find_by_prefix() {
     let mut conn = pool.get().expect("Failed to get connection");
 
     run_migrations(&mut conn).expect("Failed to run migrations");
-    common::cleanup_test_data(&mut conn);
 
     let user = common::create_test_user(&mut conn, "prefix").expect("Failed to create user");
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
 
     // Create API key
     let plain_key = generate_api_key();
@@ -102,8 +106,6 @@ fn test_api_key_find_by_prefix() {
 
     assert_eq!(found_keys.len(), 1);
     assert_eq!(found_keys[0].key_prefix, key_prefix);
-
-    common::cleanup_test_data(&mut conn);
 }
 
 #[test]
@@ -114,9 +116,12 @@ fn test_api_key_update_status() {
     let mut conn = pool.get().expect("Failed to get connection");
 
     run_migrations(&mut conn).expect("Failed to run migrations");
-    common::cleanup_test_data(&mut conn);
 
     let user = common::create_test_user(&mut conn, "status").expect("Failed to create user");
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
 
     // Create API key
     let plain_key = generate_api_key();
@@ -148,8 +153,6 @@ fn test_api_key_update_status() {
             .expect("Failed to update status");
 
     assert_eq!(updated_key.status, ApiKeyStatus::Revoked);
-
-    common::cleanup_test_data(&mut conn);
 }
 
 #[test]
@@ -160,9 +163,12 @@ fn test_api_key_list_by_user() {
     let mut conn = pool.get().expect("Failed to get connection");
 
     run_migrations(&mut conn).expect("Failed to run migrations");
-    common::cleanup_test_data(&mut conn);
 
     let user = common::create_test_user(&mut conn, "list").expect("Failed to create user");
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
 
     // Create multiple API keys
     for i in 1..=3 {
@@ -193,8 +199,6 @@ fn test_api_key_list_by_user() {
         .expect("Failed to load user's API keys");
 
     assert_eq!(user_keys.len(), 3);
-
-    common::cleanup_test_data(&mut conn);
 }
 
 #[test]
@@ -205,9 +209,12 @@ fn test_api_key_cascade_delete() {
     let mut conn = pool.get().expect("Failed to get connection");
 
     run_migrations(&mut conn).expect("Failed to run migrations");
-    common::cleanup_test_data(&mut conn);
 
     let user = common::create_test_user(&mut conn, "cascade").expect("Failed to create user");
+    let _cleanup = common::UserCleanup {
+        pool: pool.clone(),
+        user_id: user.id,
+    };
 
     // Create API key
     let plain_key = generate_api_key();
@@ -244,6 +251,4 @@ fn test_api_key_cascade_delete() {
         find_result.is_err(),
         "API key should be deleted when user is deleted"
     );
-
-    common::cleanup_test_data(&mut conn);
 }

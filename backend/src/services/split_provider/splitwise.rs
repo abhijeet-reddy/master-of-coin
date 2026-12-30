@@ -419,6 +419,9 @@ impl SplitProvider for SplitwiseProvider {
         if let Some(cost) = request.cost {
             params.push(("cost".to_string(), cost));
         }
+        if let Some(currency_code) = request.currency_code {
+            params.push(("currency_code".to_string(), currency_code));
+        }
         if let Some(date) = request.date {
             params.push((
                 "date".to_string(),

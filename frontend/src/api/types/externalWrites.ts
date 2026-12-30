@@ -23,6 +23,7 @@ export interface PersonEffect {
   /** Null when the expense as it is now could not be read. */
   owes_before: string | null;
   owes_after: string;
+  /** Null also when before and after are in different currencies. */
   change: string | null;
 }
 
@@ -33,6 +34,8 @@ export interface ExternalWrite {
   transaction_id?: string;
   expense_url?: string;
   currency?: string;
+  /** Set when the currency changes: the one the "before" amounts are in. */
+  currency_before?: string;
   changes: ExternalFieldChange[];
   people: PersonEffect[];
   note?: string;

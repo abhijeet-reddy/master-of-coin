@@ -159,6 +159,26 @@ describe('confirming', () => {
     expect((await all).map((r) => (r.data as { ok: string }).ok)).toEqual(['/1', '/quiet', '/2']);
   });
 
+  // The same figures in another currency are a change, with no difference to show (#343).
+  it('shows each amount in its own currency when the currency changes', async () => {
+    const people = [{ name: 'Arya', owes_before: '50.00', owes_after: '50.00', change: null }];
+    const changes: ExternalWrite['changes'] = [
+      { field: 'total', before: '100.00', after: '100.00' },
+    ];
+    lists = {
+      '/1': [write({ action: 'update', currency: 'EUR', currency_before: 'USD', changes, people })],
+    };
+    const saving = apiClient.post('/1').catch(() => undefined);
+    const box = within(await dialog());
+    expect(box.getByRole('definition').textContent).toBe('from $100.00to €100.00');
+    expect(box.getAllByRole('row').map((r) => r.textContent)).toEqual([
+      'PersonOwes nowAfter',
+      'Arya$50.00€50.00',
+    ]);
+    press('Cancel');
+    await saving;
+  });
+
   it('says so when nobody owes more or less', async () => {
     const people = [{ name: 'Arya', owes_before: '5.00', owes_after: '5.00', change: '0' }];
     lists = { '/1': [write({ action: 'update', people })] };

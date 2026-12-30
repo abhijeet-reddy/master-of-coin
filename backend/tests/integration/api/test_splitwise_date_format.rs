@@ -125,6 +125,7 @@ async fn test_update_expense_sends_utc_date() {
             UpdateExternalExpense {
                 description: None,
                 cost: None,
+                currency_code: None,
                 date: Some(early_morning_utc()),
                 group_id: None,
                 remove_from_group: false,
@@ -146,12 +147,35 @@ fn update_request(group_id: Option<i64>, remove_from_group: bool) -> UpdateExter
     UpdateExternalExpense {
         description: None,
         cost: None,
+        currency_code: None,
         date: None,
         group_id,
         remove_from_group,
         users: None,
         notes: None,
     }
+}
+
+/// A push puts the expense in the account's currency (#343).
+#[tokio::test]
+async fn test_update_expense_sends_the_currency_when_there_is_one() {
+    let (base_url, captured) = start_fake_splitwise().await;
+    let provider = SplitwiseProvider::with_base_url(base_url);
+
+    for currency_code in [Some("EUR".to_string()), None] {
+        let request = UpdateExternalExpense {
+            currency_code,
+            ..update_request(None, false)
+        };
+        provider
+            .update_expense(&credentials(), "4790879355", request)
+            .await
+            .expect("update_expense against fake splitwise");
+    }
+
+    let requests = captured.lock().unwrap().clone();
+    let sent = |i: usize| requests[i].1.get("currency_code").map(String::as_str);
+    assert_eq!([sent(0), sent(1)], [Some("EUR"), None]);
 }
 
 /// Leaving a group MOC put the expense in sends `group_id=0`, Splitwise's

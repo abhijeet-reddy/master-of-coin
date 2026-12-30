@@ -97,6 +97,7 @@ export function ConfirmExternalWrites() {
 
 function Write({ write }: { write: ExternalWrite }) {
   const { summary, expense_url, changes, people, currency, note, action } = write;
+  const currencyBefore = write.currency_before ?? currency;
   return (
     <li className={styles.write} data-action={action}>
       <h3 className={styles.summary}>{summary}</h3>
@@ -106,13 +107,20 @@ function Write({ write }: { write: ExternalWrite }) {
             <div key={c.field}>
               <dt>{FIELD[c.field]}</dt>
               <dd>
-                <Change change={c} currency={currency} />
+                <Change change={c} currency={currency} currencyBefore={currencyBefore} />
               </dd>
             </div>
           ))}
         </dl>
       ) : null}
-      {people.length ? <People people={people} currency={currency} action={action} /> : null}
+      {people.length ? (
+        <People
+          people={people}
+          currency={currency}
+          currencyBefore={currencyBefore}
+          action={action}
+        />
+      ) : null}
       {note ? (
         <p className={styles.note}>
           {action === 'unknown' ? <CircleAlert aria-hidden /> : null}
@@ -129,10 +137,18 @@ function Write({ write }: { write: ExternalWrite }) {
   );
 }
 
-function Change({ change, currency }: { change: ExternalFieldChange; currency?: string }) {
+function Change({
+  change,
+  currency,
+  currencyBefore,
+}: {
+  change: ExternalFieldChange;
+  currency?: string;
+  currencyBefore?: string;
+}) {
   const { fmt } = usePreferences();
-  const show = (value: string) => {
-    if (change.field === 'total') return <Figure amount={value} currency={currency} />;
+  const show = (value: string, inCurrency = currency) => {
+    if (change.field === 'total') return <Figure amount={value} currency={inCurrency} />;
     if (change.field === 'date') return fmt.date(value);
     return value;
   };
@@ -147,7 +163,7 @@ function Change({ change, currency }: { change: ExternalFieldChange; currency?: 
     <span className={styles.move}>
       <s>
         <span className="sr-only">from </span>
-        {show(before)}
+        {show(before, currencyBefore)}
       </s>
       <ArrowRight aria-hidden />
       <span>
@@ -162,10 +178,12 @@ function Change({ change, currency }: { change: ExternalFieldChange; currency?: 
 function People({
   people,
   currency,
+  currencyBefore,
   action,
 }: {
   people: PersonEffect[];
   currency?: string;
+  currencyBefore?: string;
   action: ExternalWriteAction;
 }) {
   if (people.every((p) => p.change !== null && Number(p.change) === 0)) {
@@ -173,6 +191,8 @@ function People({
   }
   // A new expense has no "now", and one that could not be read has none to show.
   const compare = action !== 'create' && people.every((p) => p.owes_before !== null);
+  // Amounts in two currencies have no difference to show.
+  const showChange = compare && people.every((p) => p.change !== null);
   return (
     <table className={styles.people}>
       <thead>
@@ -180,7 +200,7 @@ function People({
           <th scope="col">Person</th>
           {compare ? <th scope="col">Owes now</th> : null}
           <th scope="col">{compare ? 'After' : 'Owes'}</th>
-          {compare ? <th scope="col">Change</th> : null}
+          {showChange ? <th scope="col">Change</th> : null}
         </tr>
       </thead>
       <tbody>
@@ -189,13 +209,13 @@ function People({
             <th scope="row">{p.name}</th>
             {compare ? (
               <td>
-                <Owes amount={p.owes_before} currency={currency} />
+                <Owes amount={p.owes_before} currency={currencyBefore} />
               </td>
             ) : null}
             <td>
               <Owes amount={p.owes_after} currency={currency} />
             </td>
-            {compare ? (
+            {showChange ? (
               <td>
                 <Money
                   amount={p.change}

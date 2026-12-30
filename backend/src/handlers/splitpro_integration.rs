@@ -69,6 +69,7 @@ pub async fn connect_splitpro(
             transaction_id: None,
             expense_url: None,
             currency: None,
+            currency_before: None,
             changes: Vec::new(),
             people: Vec::new(),
             note: Some("It keeps Master of Coin signed in. No expense changes.".to_string()),

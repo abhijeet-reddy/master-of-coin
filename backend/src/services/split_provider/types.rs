@@ -110,6 +110,8 @@ pub struct UpdateExternalExpense {
     pub description: Option<String>,
     /// Updated total cost
     pub cost: Option<String>,
+    /// Currency of `cost` and of every share. `None` leaves the expense's own.
+    pub currency_code: Option<String>,
     /// Updated date
     pub date: Option<DateTime<Utc>>,
     /// Group the expense belongs to, when the transaction is in a split group.

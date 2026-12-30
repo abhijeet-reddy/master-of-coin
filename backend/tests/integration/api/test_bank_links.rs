@@ -90,6 +90,12 @@ impl Bank {
                 })
             })
             .collect();
+        self.job_with(transactions)
+    }
+
+    /// A finished bank sync job that returned exactly these rows.
+    pub fn job_with(&self, transactions: Vec<Value>) -> Uuid {
+        let total = transactions.len();
         let pool = get_test_db_pool();
         let job = BackgroundJobRepository::create_job(
             &pool,
@@ -106,7 +112,7 @@ impl Bank {
             "provider_type": "TRUELAYER", "account_name": "ext-1",
             "bank_provider_id": self.provider_id, "account_id": self.account.id,
             "balance": null, "transactions": transactions,
-            "summary": { "total_fetched": rows.len(), "already_imported": 0, "new_transactions": rows.len() },
+            "summary": { "total_fetched": total, "already_imported": 0, "new_transactions": total },
         });
         BackgroundJobRepository::update_completed(&pool, job.id, result).unwrap();
         job.id

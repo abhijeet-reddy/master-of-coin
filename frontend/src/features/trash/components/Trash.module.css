@@ -97,9 +97,6 @@
   grid-column: 2 / -1;
   display: grid;
   gap: 8px;
-  /* The list minus the row's padding and checkbox: on small tablets the row's own columns
-     are wider than the list, and the reason must not be cut off with them. */
-  max-width: calc(100cqi - 64px);
 }
 .remaining {
   display: grid;
@@ -128,10 +125,11 @@
     justify-items: start;
   }
 }
-@media (max-width: 760px) {
+/* Stacked by the width of the list, not the window: the sidebar takes its share on tablets
+   (#270). One line needs 740px to leave the title about 200px, enough to read it. */
+@container (max-width: 740px) {
   .remainingList {
     grid-column: 1 / -1;
-    max-width: none;
   }
   .row {
     grid-template-columns: 24px minmax(0, 1fr) auto;

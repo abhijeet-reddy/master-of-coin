@@ -20,7 +20,7 @@ use crate::errors::{ApiError, ApiResult};
 use crate::models::debt_transaction_metadata::ExpenseParticipantInput;
 use crate::models::drift_detection::{
     DriftReport, DriftSummary, DriftedItem, ExternalSplitInfo, LocalSplitInfo, LocalSplitRow,
-    LocalTransactionGroup, MissingOnExternal, MissingOnLocal, UnmappedUser,
+    LocalTransactionGroup, MissingOnExternal, MissingOnLocal, OwnShare, UnmappedUser,
 };
 use crate::models::split_provider::SplitProvider as SplitProviderModel;
 use crate::schema::{
@@ -560,6 +560,7 @@ pub fn classify(
                         external_currency: Some(external_expense.currency_code.clone()),
                         external_date: external_expense.date.clone(),
                         local_splits,
+                        own_share: owner_id.map(|id| own_share(txn, id)),
                         external_splits,
                         provider_type: external_expense.provider_type.clone(),
                         ignored: false,
@@ -699,6 +700,16 @@ fn owner_on<'a>(expense: &ExternalExpenseDetail, owner_ids: &'a [String]) -> Opt
         .iter()
         .find(|id| expense.users.iter().any(|u| u.external_user_id == **id))
         .map(String::as_str)
+}
+
+/// The user's own share of a drifted expense, in the provider's terms.
+fn own_share(txn: &LocalTransactionGroup, owner_id: &str) -> OwnShare {
+    let share = as_expense(txn).own_share(owner_id);
+    OwnShare {
+        external_user_id: share.external_user_id,
+        owed_share: format!("{:.2}", share.owed),
+        paid_share: format!("{:.2}", share.paid),
+    }
 }
 
 /// What the people of a transaction's splits paid and owe, in the provider's terms.

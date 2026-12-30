@@ -503,6 +503,50 @@ fn test_classify_a_debt_without_participants() {
     assert!(!is_synced(local(), "50.00", &reversed));
 }
 
+/// `(user, paid, owes)` of the user's own share in the only drifted item.
+fn own_share(report: &DriftReport) -> (&str, &str, &str) {
+    assert_eq!(report.summary.drifted, 1);
+    let own = report.drifted[0].own_share.as_ref().unwrap();
+    (&own.external_user_id, &own.paid_share, &own.owed_share)
+}
+
+/// The user has no split of their own: their share is what is left of the total (#331).
+#[test]
+fn test_classify_shows_the_users_own_share_of_a_drifted_item() {
+    let grown = [("111", "0.0", "60"), ("999", "120.0", "60.0")];
+    let report = check(split("-101.00", "50.50"), "120.0", "USD", &grown);
+    assert_eq!(own_share(&report), ("999", "101.00", "50.50"));
+    // It is not one of the people of the splits.
+    let people = &report.drifted[0].local_splits;
+    assert_eq!(people.len(), 1);
+    assert_eq!(people[0].person_name, "Alice");
+
+    let less = [("111", "90.00", "0.00"), ("999", "0.00", "90.00")];
+    let report = check(split("100.00", "-100.00"), "90.00", "USD", &less);
+    assert_eq!(own_share(&report), ("999", "0.00", "100.00"));
+}
+
+/// The transaction's amount is the user's share, also when the participants are older.
+#[test]
+fn test_classify_shows_the_users_own_share_of_a_drifted_debt() {
+    let people = [("999", "0.00", "50.00"), ("111", "100.00", "50.00")];
+    let changed = [("999", "0.00", "60.00"), ("111", "100.00", "40.00")];
+    let report = check(
+        debt("-50.00", "100.00", Some(&people)),
+        "100.00",
+        "USD",
+        &changed,
+    );
+    assert_eq!(own_share(&report), ("999", "0.00", "50.00"));
+
+    let edited = debt("-40.00", "100.00", Some(&people));
+    let report = check(edited, "100.00", "USD", &people);
+    assert_eq!(own_share(&report), ("999", "0.00", "40.00"));
+
+    let report = check(debt("-50.00", "0", None), "100.00", "USD", &changed);
+    assert_eq!(own_share(&report), ("999", "0.00", "50.00"));
+}
+
 #[test]
 fn test_classify_another_currency_as_drifted() {
     let as_sent: Shares = &[("999", "100.00", "50.00"), ("111", "0.00", "50.00")];

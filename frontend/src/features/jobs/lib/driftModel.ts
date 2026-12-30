@@ -88,25 +88,31 @@ export function normalizeAmount(amount: string): string {
 }
 
 /** "owes 50.00", "paid 100.00", or both for someone who paid and shares the cost. */
-export function shareText(share: { owed_share: string; paid_share?: string }): string {
+export function shareText(
+  share: { owed_share: string; paid_share?: string },
+  owes: 'owes' | 'owe' = 'owes'
+): string {
   const owed = normalizeAmount(share.owed_share);
   // An older report does not say who paid.
   if (share.paid_share === undefined) return owed;
   const paid = normalizeAmount(share.paid_share);
   const parts = [
     ...(Number(paid) ? [`paid ${paid}`] : []),
-    ...(Number(owed) ? [`owes ${owed}`] : []),
+    ...(Number(owed) ? [`${owes} ${owed}`] : []),
   ];
   return parts.join(' and ') || 'nothing';
 }
 
-/** Pair local and provider splits by external user id; provider-only people come last. */
+/** Pair both sides by external user id: people here, then the user, then provider-only people. */
 export function buildSplitDiffs(item: DriftedItem): SplitDiff[] {
   const byUser = new Map<string, ExternalSplitInfo>(
     item.external_splits.map((e) => [e.external_user_id, e])
   );
   const seen = new Set<string>();
-  const diffs: SplitDiff[] = item.local_splits.map((local) => {
+  const own = item.own_share;
+  // A "paid by others" expense lists the user among its people too, by name.
+  const people = item.local_splits.filter((s) => s.external_user_id !== own?.external_user_id);
+  const diffs: SplitDiff[] = people.map((local) => {
     seen.add(local.external_user_id);
     const ext = byUser.get(local.external_user_id);
     const here = shareText(local);
@@ -114,6 +120,13 @@ export function buildSplitDiffs(item: DriftedItem): SplitDiff[] {
       ext && shareText(local.paid_share === undefined ? { owed_share: ext.owed_share } : ext);
     return { name: local.person_name, local: here, external: there, isDifferent: here !== there };
   });
+  if (own) {
+    seen.add(own.external_user_id);
+    const ext = byUser.get(own.external_user_id);
+    const here = shareText(own, 'owe');
+    const there = ext && shareText(ext, 'owe');
+    diffs.push({ name: 'You', local: here, external: there, isDifferent: here !== there });
+  }
   for (const ext of item.external_splits) {
     if (seen.has(ext.external_user_id)) continue;
     diffs.push({

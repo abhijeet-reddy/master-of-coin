@@ -60,6 +60,8 @@ export interface DriftedItem {
   external_currency?: string;
   external_date: string;
   local_splits: LocalSplitInfo[];
+  /** The user's own share here. Missing in reports from before it was shown */
+  own_share?: OwnShare;
   external_splits: ExternalSplitInfo[];
   /** Provider that owns the external expense (e.g. "splitwise", "splitpro") */
   provider_type?: SplitProviderType;
@@ -100,6 +102,13 @@ export interface LocalSplitInfo {
   owed_share: string;
   /** Missing in reports from before the direction was compared */
   paid_share?: string;
+}
+
+/** What the user paid and owes here, under their id on the provider */
+export interface OwnShare {
+  external_user_id: string;
+  owed_share: string;
+  paid_share: string;
 }
 
 /** External split share info */

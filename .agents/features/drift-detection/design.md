@@ -149,6 +149,10 @@ The matching logic uses a three-tier approach:
 
 1. **Already-linked pairs** (via `split_sync_records`): For each local transaction that has a sync record with an `external_expense_id`, look up that expense in the fetched external set. If found, compare currency, cost, and what each person paid and owes -> **synced** or **drifted** (the rule is in `split_comparison.rs`, shared with the sync). If the external expense was deleted/not found, classify as **missing on external**.
 
+   A transaction can be split across providers. Each provider holds its own expense for its own people, so
+   the comparison is made once per provider: only that provider's splits count, and the user's own share is
+   the total minus those splits. Expenses are matched by provider and id.
+
 2. **Unlinked local transactions**: Local transactions with splits that have configured providers but no sync record -> **missing on external**.
 
 3. **Unlinked external expenses**: External expenses whose `external_expense_id` doesn't appear in any `split_sync_records` -> **missing on local**. These may include expenses with users who have no local person mapping — flagged with `unmapped_users`.
@@ -162,11 +166,11 @@ total_external = synced + drifted + missing_on_local
 
 Where:
 
-- `total_local` = distinct local transactions with splits in the date range that have at least one person with a configured split provider
+- `total_local` = expenses the providers should hold: one for each provider a transaction in the date range is split on
 - `total_external` = distinct external expenses in the date range (after deduplication) where the current user has a non-zero owed_share or paid_share
 - `synced` = linked pairs where splits match
 - `drifted` = linked pairs where splits differ
-- `missing_on_external` = local transactions with no linked external expense
+- `missing_on_external` = local transactions with no linked external expense. `provider_type` names the provider when the transaction is split across several
 - `missing_on_local` = external expenses with no linked local transaction
 
 ### 2.7 Deduplication

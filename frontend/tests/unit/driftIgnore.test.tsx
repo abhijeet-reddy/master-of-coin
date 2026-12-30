@@ -140,7 +140,9 @@ it('ignores the picked item, moves it to Ignored and takes it back with Undo', a
   press('Ignore 1');
 
   await waitFor(() => expect(screen.queryByText('Dinner')).toBeNull());
-  expect(puts).toEqual([{ ignored: true, items: [{ transaction_id: 't0' }] }]);
+  expect(puts).toEqual([
+    { ignored: true, items: [{ transaction_id: 't0', provider_type: 'splitwise' }] },
+  ]);
   expect(tab(/^Drifted/).textContent).toBe('Drifted1');
   expect(tab(/^Ignored/).textContent).toBe('Ignored1');
   // Focus stays with the list rather than falling back to the page.
@@ -150,7 +152,10 @@ it('ignores the picked item, moves it to Ignored and takes it back with Undo', a
   expect(title).toBe('Ignored: Dinner');
   rest.action.onClick();
   await screen.findByText('Dinner');
-  expect(puts[1]).toEqual({ ignored: false, items: [{ transaction_id: 't0' }] });
+  expect(puts[1]).toEqual({
+    ignored: false,
+    items: [{ transaction_id: 't0', provider_type: 'splitwise' }],
+  });
   expect((told.mock.calls[1] as [string, { action?: object }])[1].action).toBeUndefined();
 });
 
@@ -218,4 +223,22 @@ it('counts ignored items in the job history, once there are any', () => {
   expect(jobSummaryText({ ...job, summary: { ...summary, ignored: 0 } })).toBe(
     '6 synced, 0 drifted'
   );
+});
+
+it('lists a transaction once for each of its providers, and ignores only the picked one (#340)', async () => {
+  const [dinner] = server.drifted;
+  const [taxi] = server.missing_on_external;
+  server.drifted = [dinner, { ...dinner, provider_type: 'splitpro' }];
+  server.missing_on_external = [{ ...taxi, provider_type: 'splitpro' }];
+  show();
+  tick('Select Dinner (SplitPro)');
+  press('Ignore 1');
+  await waitFor(() => expect(screen.getAllByText('Dinner')).toHaveLength(1));
+  expect(puts[0].items).toEqual([{ transaction_id: 't0', provider_type: 'splitpro' }]);
+  expect(told.mock.calls[0][0]).toBe('Ignored: Dinner (SplitPro)');
+
+  // It names the provider the transaction is missing on.
+  openTab(/^Missing on provider/);
+  const list = screen.getByRole('list', { name: 'Missing on provider' });
+  expect(within(list).getByText('SplitPro')).toBeTruthy();
 });

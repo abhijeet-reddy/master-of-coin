@@ -287,6 +287,7 @@ function MissingExternalRow({ item, tag }: { item: MissingOnExternal; tag: React
       </div>
       <span className={styles.itemEnd}>
         {tag}
+        {item.provider_type ? <Badge>{providerName(item.provider_type)}</Badge> : null}
         <span className={styles.dur}>{Math.abs(parseFloat(item.amount) || 0).toFixed(2)}</span>
       </span>
     </>

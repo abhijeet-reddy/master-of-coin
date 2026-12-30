@@ -49,7 +49,7 @@ fn make_local_txn(
             person_name: person_name.to_string(),
             split_amount: BigDecimal::from_str(split_amount).unwrap(),
             external_user_id: external_user_id.to_string(),
-            _provider_id: Uuid::new_v4(),
+            provider_type: SplitProviderType::Splitwise,
             external_expense_id: external_expense_id.map(|s| s.to_string()),
             _sync_status: external_expense_id.map(|_| "synced".to_string()),
         }],
@@ -566,4 +566,136 @@ fn test_classify_shows_the_direction_of_a_missing_repayment() {
     let share = &report.missing_on_external[0].splits[0];
     assert_eq!(share.paid_share.as_deref(), Some("100.00"));
     assert_eq!(share.owed_share, "0.00");
+}
+
+// ============================================================================
+// One transaction on two providers (#340)
+// ============================================================================
+
+use SplitProviderType::{SplitPro, Splitwise};
+
+/// 45.00 split equally with Arya on Splitwise and Bran on SplitPro.
+fn split_across(arya_expense: Option<&str>, bran_expense: Option<&str>) -> LocalTransactionGroup {
+    let mut local = make_local_txn("Dinner", "-45.00", "Arya", "111", "15.00", arya_expense);
+    let mut bran = make_local_txn("Dinner", "-45.00", "Bran", "222", "15.00", bran_expense);
+    bran.splits[0].provider_type = SplitPro;
+    local.splits.append(&mut bran.splits);
+    local
+}
+
+/// What a provider holds of it: the user (999 on Splitwise, 888 on SplitPro) and one friend.
+fn part_on(provider: SplitProviderType, id: &str, friend_owes: &str) -> ExternalExpenseDetail {
+    let (me, friend) = match provider {
+        Splitwise => ("999", "111"),
+        SplitPro => ("888", "222"),
+    };
+    let i_owe = BigDecimal::from(45) - BigDecimal::from_str(friend_owes).unwrap();
+    let users = vec![
+        make_ext_user(me, "You", "", "45.00", &i_owe.to_string()),
+        make_ext_user(friend, "Friend", "", "0.00", friend_owes),
+    ];
+    let mut expense = make_external_expense(id, "Dinner", "45.00", users);
+    expense.provider_type = provider;
+    expense
+}
+
+/// Checks it with the splits, and the expenses, in either order: the report must not change.
+fn check_across(local: LocalTransactionGroup, external: &[ExternalExpenseDetail]) -> DriftReport {
+    let owner_ids = ["999".to_string(), "888".to_string()];
+    let report = classify(&[local.clone()], external, &HashMap::new(), &owner_ids);
+    let mut turned = local;
+    turned.splits.reverse();
+    let external: Vec<_> = external.iter().rev().cloned().collect();
+    let again = classify(&[turned], &external, &HashMap::new(), &owner_ids);
+    assert_eq!(
+        serde_json::to_value(&report).unwrap(),
+        serde_json::to_value(&again).unwrap()
+    );
+
+    let s = &report.summary;
+    assert_eq!(s.total_local, s.synced + s.drifted + s.missing_on_external);
+    assert_eq!(s.total_external, s.synced + s.drifted + s.missing_on_local);
+    assert_eq!(s.total_external, external.len() as i64);
+    report
+}
+
+/// Synced, drifted, missing on the provider, missing here.
+fn counts(report: &DriftReport) -> [i64; 4] {
+    let s = &report.summary;
+    [
+        s.synced,
+        s.drifted,
+        s.missing_on_external,
+        s.missing_on_local,
+    ]
+}
+
+#[test]
+fn test_classify_a_transaction_correct_on_two_providers_as_synced() {
+    // The two ids can also be equal, because each provider has its own.
+    for (on_splitwise, on_splitpro) in [("sw_1", "sp_1"), ("1", "1")] {
+        let report = check_across(
+            split_across(Some(on_splitwise), Some(on_splitpro)),
+            &[
+                part_on(Splitwise, on_splitwise, "15.00"),
+                part_on(SplitPro, on_splitpro, "15.00"),
+            ],
+        );
+        assert_eq!(counts(&report), [2, 0, 0, 0]);
+    }
+}
+
+#[test]
+fn test_classify_only_the_provider_that_differs_as_drifted() {
+    for (provider, friend) in [(Splitwise, "Arya"), (SplitPro, "Bran")] {
+        let owes = |p| if p == provider { "20.00" } else { "15.00" };
+        let report = check_across(
+            split_across(Some("1"), Some("1")),
+            &[
+                part_on(Splitwise, "1", owes(Splitwise)),
+                part_on(SplitPro, "1", owes(SplitPro)),
+            ],
+        );
+        assert_eq!(counts(&report), [1, 1, 0, 0]);
+        let item = &report.drifted[0];
+        assert_eq!(item.provider_type, provider);
+        // Only the friend who is there, and the user's share is the rest of the total.
+        assert_eq!(item.local_splits.len(), 1);
+        assert_eq!(item.local_splits[0].person_name, friend);
+        let own = item.own_share.as_ref().unwrap();
+        assert_eq!((&*own.paid_share, &*own.owed_share), ("45.00", "30.00"));
+    }
+}
+
+#[test]
+fn test_classify_only_the_provider_without_the_expense_as_missing() {
+    let external = [part_on(Splitwise, "sw_1", "15.00")];
+    // Deleted there, or never sent.
+    for on_splitpro in [Some("sp_1"), None] {
+        let report = check_across(split_across(Some("sw_1"), on_splitpro), &external);
+        assert_eq!(counts(&report), [1, 0, 1, 0]);
+        let item = &report.missing_on_external[0];
+        assert_eq!(item.provider_type, Some(SplitPro));
+        assert_eq!(item.splits.len(), 1);
+        assert_eq!(item.splits[0].person_name, "Bran");
+    }
+
+    let report = check_across(split_across(None, None), &[]);
+    let missing_on: Vec<_> = report
+        .missing_on_external
+        .iter()
+        .map(|item| item.provider_type.unwrap())
+        .collect();
+    assert_eq!(missing_on, [Splitwise, SplitPro]);
+}
+
+/// Another provider's expense with the id of a deleted one is not the linked expense.
+#[test]
+fn test_classify_does_not_match_an_id_of_the_other_provider() {
+    let mut local = split_across(Some("1"), None);
+    local.splits.truncate(1);
+    let report = check_across(local, &[part_on(SplitPro, "1", "15.00")]);
+    assert_eq!(counts(&report), [0, 0, 1, 1]);
+    // Only a transaction on several providers needs the name of one.
+    assert_eq!(report.missing_on_external[0].provider_type, None);
 }

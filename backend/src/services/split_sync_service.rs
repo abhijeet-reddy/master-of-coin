@@ -2726,12 +2726,31 @@ impl SplitSyncService {
     /// JSON value with `status` field: "synced", "linked", "created", or "mismatch"
     pub async fn sync_transaction(&self, transaction_id: Uuid) -> ApiResult<serde_json::Value> {
         self.with_transaction_lock(transaction_id, move |service| async move {
-            service.sync_all_buckets(transaction_id).await
+            service.sync_buckets(transaction_id, None).await
         })
         .await
     }
 
-    async fn sync_all_buckets(&self, transaction_id: Uuid) -> ApiResult<serde_json::Value> {
+    /// [`Self::sync_transaction`] for one of the providers the transaction is split on. The
+    /// expenses on the others are left as they are.
+    pub async fn sync_transaction_on(
+        &self,
+        transaction_id: Uuid,
+        provider_type: SplitProviderType,
+    ) -> ApiResult<serde_json::Value> {
+        self.with_transaction_lock(transaction_id, move |service| async move {
+            service
+                .sync_buckets(transaction_id, Some(provider_type))
+                .await
+        })
+        .await
+    }
+
+    async fn sync_buckets(
+        &self,
+        transaction_id: Uuid,
+        only: Option<SplitProviderType>,
+    ) -> ApiResult<serde_json::Value> {
         let (transaction, splits_with_configs) =
             self.fetch_transaction_and_splits(transaction_id).await?;
         Self::refuse_trashed(&transaction)?;
@@ -2742,11 +2761,21 @@ impl SplitSyncService {
             ));
         }
 
-        let grouped = self.group_splits_by_provider(splits_with_configs);
+        let mut grouped = self.group_splits_by_provider(splits_with_configs);
         if grouped.is_empty() {
             return Err(ApiError::BadRequest(
                 "No splits have a configured split provider".to_string(),
             ));
+        }
+
+        if let Some(provider_type) = only {
+            let on_provider = self.provider_ids_of_type(&grouped, provider_type)?;
+            grouped.retain(|provider_id, _| on_provider.contains(provider_id));
+            if grouped.is_empty() {
+                return Err(ApiError::BadRequest(format!(
+                    "Transaction is not split with anyone on {provider_type}"
+                )));
+            }
         }
 
         // Every provider bucket gets its own expense, so sync them all (#153).
@@ -2758,6 +2787,22 @@ impl SplitSyncService {
             results.push((provider_id, result));
         }
         combine_provider_results(results)
+    }
+
+    fn provider_ids_of_type(
+        &self,
+        grouped: &BTreeMap<Uuid, Vec<(TransactionSplit, PersonSplitConfig)>>,
+        provider_type: SplitProviderType,
+    ) -> ApiResult<Vec<Uuid>> {
+        let mut conn = self.pool.get().map_err(|e| {
+            tracing::error!("Failed to get DB connection: {}", e);
+            ApiError::Internal
+        })?;
+        Ok(split_providers::table
+            .filter(split_providers::id.eq_any(grouped.keys()))
+            .filter(split_providers::provider_type.eq(provider_type))
+            .select(split_providers::id)
+            .load(&mut conn)?)
     }
 
     /// The `sync_transaction` flow for ONE provider's bucket of splits.

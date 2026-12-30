@@ -71,7 +71,14 @@ pub async fn execute_bulk_sync(
                     }
                 };
 
-                execute_push(sync_service, pool, user_id, transaction_id).await
+                execute_push(
+                    sync_service,
+                    pool,
+                    user_id,
+                    transaction_id,
+                    item.provider_type,
+                )
+                .await
             }
             SyncAction::Pull => {
                 let ext_id = match item.external_expense_id.as_deref() {
@@ -132,7 +139,8 @@ pub async fn execute_bulk_sync(
 /// Execute a push operation for a single transaction.
 ///
 /// 1. Refuses a transaction that isn't the user's, with the error of an unknown one
-/// 2. Calls `sync_service.sync_transaction(transaction_id)`
+/// 2. Syncs the transaction: with `provider_type` on that provider only, because a drift
+///    report has an item for each provider (#340), and otherwise on all of them
 /// 3. If the result status is `"mismatch"`, extracts `external_expense_id` from
 ///    the JSON response and calls `sync_service.resolve_mismatch()` with action `"push"`
 /// 4. Returns a success result with sync details from the JSON response
@@ -141,15 +149,21 @@ async fn execute_push(
     pool: &DbPool,
     user_id: Uuid,
     transaction_id: Uuid,
+    provider_type: Option<SplitProviderType>,
 ) -> Result<SyncItemResult, String> {
     // The sync service works on ids alone, so the owner is checked here (#231).
     repositories::transaction::ensure_owned(pool, transaction_id, user_id)
         .map_err(|e| format!("sync_transaction failed: {}", e))?;
 
-    let sync_result = sync_service
-        .sync_transaction(transaction_id)
-        .await
-        .map_err(|e| format!("sync_transaction failed: {}", e))?;
+    let sync_result = match provider_type {
+        Some(provider_type) => {
+            sync_service
+                .sync_transaction_on(transaction_id, provider_type)
+                .await
+        }
+        None => sync_service.sync_transaction(transaction_id).await,
+    }
+    .map_err(|e| format!("sync_transaction failed: {}", e))?;
 
     let status = sync_result
         .get("status")

@@ -346,23 +346,23 @@ describe('syncWizard', () => {
   it('select all defaults to pull and keeps choices already made', () => {
     let s = wizardReducer(initialWizard(), {
       type: 'pickDrifted',
-      id: 't1',
-      pick: { action: SyncAction.PUSH, externalExpenseId: 'e1' },
+      id: 't1:splitwise',
+      action: SyncAction.PUSH,
     });
     s = wizardReducer(s, { type: 'allDrifted', report: r, on: true });
-    expect(s.drifted.get('t1')?.action).toBe(SyncAction.PUSH);
-    expect(s.drifted.get('t2')?.action).toBe(SyncAction.PULL);
+    expect(s.drifted.get('t1:splitwise')).toBe(SyncAction.PUSH);
+    expect(s.drifted.get('t2:splitwise')).toBe(SyncAction.PULL);
     expect(wizardReducer(s, { type: 'allDrifted', report: r, on: false }).drifted.size).toBe(0);
   });
 
   it('builds the sync items and counts them', () => {
     let s = wizardReducer(initialWizard(), {
       type: 'pickDrifted',
-      id: 't1',
-      pick: { action: SyncAction.PUSH, externalExpenseId: 'e1', providerType: 'splitwise' },
+      id: 't1:splitwise',
+      action: SyncAction.PUSH,
     });
-    s = wizardReducer(s, { type: 'toggleExternal', id: 't3', on: true });
-    s = wizardReducer(s, { type: 'allLocal', ids: ['e9'], on: true });
+    s = wizardReducer(s, { type: 'toggleExternal', id: 't3:', on: true });
+    s = wizardReducer(s, { type: 'allLocal', ids: ['splitpro:e9'], on: true });
     expect(buildSyncItems(s, r)).toEqual([
       {
         action: SyncAction.PUSH,
@@ -375,6 +375,29 @@ describe('syncWizard', () => {
     ]);
     expect(selectionCounts(s)).toEqual({ total: 3, push: 2, pull: 1 });
     expect(wizardReducer(s, { type: 'reset' })).toEqual(initialWizard());
+  });
+
+  it('syncs each provider of a transaction on its own, pulls first (#340)', () => {
+    const across = report({
+      drifted: [drifted('t1', '7'), { ...drifted('t1', '7'), provider_type: 'splitpro' }],
+      missing_on_external: [
+        { transaction_id: 't2', provider_type: 'splitwise' },
+        { transaction_id: 't2', provider_type: 'splitpro' },
+      ] as DriftReport['missing_on_external'],
+    });
+    let s = wizardReducer(initialWizard(), {
+      type: 'pickDrifted',
+      id: 't1:splitwise',
+      action: SyncAction.PUSH,
+    });
+    s = wizardReducer(s, { type: 'pickDrifted', id: 't1:splitpro', action: SyncAction.PULL });
+    s = wizardReducer(s, { type: 'toggleExternal', id: 't2:splitpro', on: true });
+    const t1 = { transaction_id: 't1', external_expense_id: '7' };
+    expect(buildSyncItems(s, across)).toEqual([
+      { action: SyncAction.PULL, ...t1, provider_type: 'splitpro' },
+      { action: SyncAction.PUSH, ...t1, provider_type: 'splitwise' },
+      { action: SyncAction.PUSH, transaction_id: 't2', provider_type: 'splitpro' },
+    ]);
   });
 });
 

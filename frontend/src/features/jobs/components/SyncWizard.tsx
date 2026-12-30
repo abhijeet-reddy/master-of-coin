@@ -3,9 +3,9 @@ import { useReducer, type Dispatch, type ReactNode } from 'react';
 import { toApiError } from '@/api/client';
 import { SyncAction, type DriftedItem, type DriftReport } from '@/api/types';
 import { usePreferences } from '@/lib/preferences';
-import { Button, ButtonVariant, Checkbox, cx, Dialog, Money, SignDisplay } from '@/ui';
+import { Badge, Button, ButtonVariant, Checkbox, cx, Dialog, Money, SignDisplay } from '@/ui';
 import { useStartBulkSync } from '../hooks/useJobQueries';
-import { providerName } from '../lib/driftModel';
+import { expenseKey, providerName, transactionKey, transactionNames } from '../lib/driftModel';
 import {
   buildSyncItems,
   firstStep,
@@ -154,6 +154,7 @@ function StepEmpty({ children }: { children: ReactNode }) {
 
 function DriftedStep({ report, state, dispatch }: StepProps) {
   const items = report.drifted;
+  const nameOf = transactionNames(report);
   return (
     <>
       <StepBar
@@ -167,7 +168,13 @@ function DriftedStep({ report, state, dispatch }: StepProps) {
       ) : (
         <ul className={`${styles.wizList} moc-stagger`} aria-label="Drifted items">
           {items.map((d) => (
-            <DriftedChoice key={d.transaction_id} item={d} state={state} dispatch={dispatch} />
+            <DriftedChoice
+              key={transactionKey(d)}
+              item={d}
+              name={nameOf(d)}
+              state={state}
+              dispatch={dispatch}
+            />
           ))}
         </ul>
       )}
@@ -177,33 +184,27 @@ function DriftedStep({ report, state, dispatch }: StepProps) {
 
 function DriftedChoice({
   item,
+  name,
   state,
   dispatch,
 }: {
   item: DriftedItem;
+  name: string;
   state: WizardState;
   dispatch: Dispatch<WizardAction>;
 }) {
   const { fmt } = usePreferences();
-  const pick = state.drifted.get(item.transaction_id);
+  const id = transactionKey(item);
+  const pick = state.drifted.get(id);
   const where = providerName(item.provider_type);
-  const choose = (action: SyncAction) =>
-    dispatch({
-      type: 'pickDrifted',
-      id: item.transaction_id,
-      pick: {
-        action,
-        externalExpenseId: item.external_expense_id,
-        providerType: item.provider_type,
-      },
-    });
+  const choose = (action: SyncAction) => dispatch({ type: 'pickDrifted', id, action });
   return (
     <li className={styles.wizItem} data-on={!!pick}>
       <Checkbox
         checked={!!pick}
-        aria-label={`Sync ${item.transaction_title}`}
+        aria-label={`Sync ${name}`}
         onCheckedChange={(on) =>
-          on ? choose(SyncAction.PULL) : dispatch({ type: 'clearDrifted', id: item.transaction_id })
+          on ? choose(SyncAction.PULL) : dispatch({ type: 'clearDrifted', id })
         }
       />
       <div className={styles.main}>
@@ -213,14 +214,10 @@ function DriftedChoice({
           <span>#{item.external_expense_id}</span>
         </span>
       </div>
-      <span
-        className={styles.choice}
-        role="group"
-        aria-label={`Direction for ${item.transaction_title}`}
-      >
+      <span className={styles.choice} role="group" aria-label={`Direction for ${name}`}>
         <button
           type="button"
-          aria-pressed={pick?.action === SyncAction.PULL}
+          aria-pressed={pick === SyncAction.PULL}
           onClick={() => choose(SyncAction.PULL)}
           title={`Keep the ${where} version`}
         >
@@ -228,7 +225,7 @@ function DriftedChoice({
         </button>
         <button
           type="button"
-          aria-pressed={pick?.action === SyncAction.PUSH}
+          aria-pressed={pick === SyncAction.PUSH}
           onClick={() => choose(SyncAction.PUSH)}
           title={`Send this version to ${where}`}
         >
@@ -243,30 +240,28 @@ function DriftedChoice({
 function MissingExternalStep({ report, state, dispatch }: StepProps) {
   const { fmt } = usePreferences();
   const items = report.missing_on_external;
+  const nameOf = transactionNames(report);
   return (
     <>
       <StepBar
         intro="Split here but not on the provider. Checked items are pushed."
         picked={state.missingExternal.size}
         total={items.length}
-        onAll={(on) =>
-          dispatch({ type: 'allExternal', ids: items.map((m) => m.transaction_id), on })
-        }
+        onAll={(on) => dispatch({ type: 'allExternal', ids: items.map(transactionKey), on })}
       />
       {items.length === 0 ? (
         <StepEmpty>Every split transaction is already on the provider.</StepEmpty>
       ) : (
         <ul className={`${styles.wizList} moc-stagger`} aria-label="Missing on provider">
           {items.map((m) => {
-            const on = state.missingExternal.has(m.transaction_id);
+            const id = transactionKey(m);
+            const on = state.missingExternal.has(id);
             return (
-              <li key={m.transaction_id} className={styles.wizItem} data-on={on}>
+              <li key={id} className={styles.wizItem} data-on={on}>
                 <Checkbox
                   checked={on}
-                  aria-label={`Push ${m.transaction_title}`}
-                  onCheckedChange={(v) =>
-                    dispatch({ type: 'toggleExternal', id: m.transaction_id, on: v })
-                  }
+                  aria-label={`Push ${nameOf(m)}`}
+                  onCheckedChange={(v) => dispatch({ type: 'toggleExternal', id, on: v })}
                 />
                 <div className={styles.main}>
                   <p className={styles.itemTitle}>{m.transaction_title}</p>
@@ -277,7 +272,12 @@ function MissingExternalStep({ report, state, dispatch }: StepProps) {
                     ) : null}
                   </span>
                 </div>
-                <span className={styles.dur}>{Math.abs(parseFloat(m.amount) || 0).toFixed(2)}</span>
+                <span className={styles.itemEnd}>
+                  {m.provider_type ? <Badge>{providerName(m.provider_type)}</Badge> : null}
+                  <span className={styles.dur}>
+                    {Math.abs(parseFloat(m.amount) || 0).toFixed(2)}
+                  </span>
+                </span>
               </li>
             );
           })}
@@ -296,25 +296,22 @@ function MissingLocalStep({ report, state, dispatch }: StepProps) {
         intro="On the provider but not here. Checked items are pulled in as transactions."
         picked={state.missingLocal.size}
         total={items.length}
-        onAll={(on) =>
-          dispatch({ type: 'allLocal', ids: items.map((m) => m.external_expense_id), on })
-        }
+        onAll={(on) => dispatch({ type: 'allLocal', ids: items.map(expenseKey), on })}
       />
       {items.length === 0 ? (
         <StepEmpty>Every provider expense is already here.</StepEmpty>
       ) : (
         <ul className={`${styles.wizList} moc-stagger`} aria-label="Missing locally">
           {items.map((m) => {
-            const on = state.missingLocal.has(m.external_expense_id);
+            const id = expenseKey(m);
+            const on = state.missingLocal.has(id);
             const unmapped = m.unmapped_users ?? [];
             return (
-              <li key={m.external_expense_id} className={styles.wizItem} data-on={on}>
+              <li key={id} className={styles.wizItem} data-on={on}>
                 <Checkbox
                   checked={on}
                   aria-label={`Pull ${m.description}`}
-                  onCheckedChange={(v) =>
-                    dispatch({ type: 'toggleLocal', id: m.external_expense_id, on: v })
-                  }
+                  onCheckedChange={(v) => dispatch({ type: 'toggleLocal', id, on: v })}
                 />
                 <div className={styles.main}>
                   <p className={styles.itemTitle}>{m.description}</p>
@@ -345,19 +342,21 @@ function MissingLocalStep({ report, state, dispatch }: StepProps) {
 
 function ReviewStep({ report, state }: { report: DriftReport; state: WizardState }) {
   const counts = selectionCounts(state);
-  const title = new Map<string, string>([
-    ...report.drifted.map((d) => [d.transaction_id, d.transaction_title] as const),
-    ...report.missing_on_external.map((m) => [m.transaction_id, m.transaction_title] as const),
-  ]);
-  const push: string[] = [];
-  const pull: string[] = [];
-  for (const [id, p] of state.drifted) {
-    (p.action === SyncAction.PUSH ? push : pull).push(title.get(id) ?? id);
-  }
-  for (const id of state.missingExternal) push.push(title.get(id) ?? id);
-  for (const id of state.missingLocal) {
-    pull.push(report.missing_on_local.find((m) => m.external_expense_id === id)?.description ?? id);
-  }
+  const nameOf = transactionNames(report);
+  const drifted = (action: SyncAction) =>
+    report.drifted.filter((d) => state.drifted.get(transactionKey(d)) === action).map(nameOf);
+  const push = [
+    ...drifted(SyncAction.PUSH),
+    ...report.missing_on_external
+      .filter((m) => state.missingExternal.has(transactionKey(m)))
+      .map(nameOf),
+  ];
+  const pull = [
+    ...drifted(SyncAction.PULL),
+    ...report.missing_on_local
+      .filter((m) => state.missingLocal.has(expenseKey(m)))
+      .map((m) => m.description),
+  ];
   if (counts.total === 0) {
     return <StepEmpty>Nothing selected. Go back and pick at least one item.</StepEmpty>;
   }

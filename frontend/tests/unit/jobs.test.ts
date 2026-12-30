@@ -5,6 +5,7 @@ import { bankImportPreload, bankTitle, bankTxnToParsed } from '@/features/jobs/l
 import { canRetry } from '@/features/jobs/hooks/useJobQueries';
 import {
   buildSplitDiffs,
+  changedSplitDiffs,
   compareTotals,
   hasSyncable,
   normalizeAmount,
@@ -227,6 +228,67 @@ describe('driftModel', () => {
     });
     expect(diff(['0.00', '50.00'], ['0', '50'])).toMatchObject({ isDifferent: false });
     expect(diff(['0.00', '0.00'], ['0', '5'])).toMatchObject({ local: 'nothing' });
+  });
+
+  it("shows the user's own share as You, and only when it differs (#331)", () => {
+    const item = (theirs: [string, string], mine: [string, string]): DriftedItem => ({
+      ...drifted('t1', 'e1'),
+      local_splits: [
+        { person_name: 'Ann', external_user_id: 'u1', owed_share: '50.50', paid_share: '0.00' },
+      ],
+      own_share: { external_user_id: 'me', owed_share: '50.50', paid_share: '101.00' },
+      external_splits: [
+        {
+          external_user_id: 'me',
+          first_name: 'Local',
+          last_name: 'Payer',
+          paid_share: mine[0],
+          owed_share: mine[1],
+        },
+        {
+          external_user_id: 'u1',
+          first_name: 'Ann',
+          last_name: '',
+          paid_share: theirs[0],
+          owed_share: theirs[1],
+        },
+      ],
+    });
+    expect(changedSplitDiffs(item(['0', '60'], ['120.0', '60.0']))).toEqual([
+      { name: 'Ann', local: 'owes 50.50', external: 'owes 60.00', isDifferent: true },
+      {
+        name: 'You',
+        local: 'paid 101.00 and owe 50.50',
+        external: 'paid 120.00 and owe 60.00',
+        isDifferent: true,
+      },
+    ]);
+    // Ann's share changed and the user's did not, however the provider writes it.
+    expect(changedSplitDiffs(item(['0', '40'], ['101', '50.5'])).map((d) => d.name)).toEqual([
+      'Ann',
+    ]);
+  });
+
+  it('names the user once when their share is among the people as well (#331)', () => {
+    const debt: DriftedItem = {
+      ...drifted('t1', 'e1'),
+      local_splits: [
+        { person_name: 'Local Payer', external_user_id: 'u2', owed_share: '7.00', paid_share: '0' },
+      ],
+      own_share: { external_user_id: 'u2', owed_share: '7.00', paid_share: '0.00' },
+      external_splits: [
+        {
+          external_user_id: 'u2',
+          first_name: 'Local',
+          last_name: 'Payer',
+          paid_share: '0.0',
+          owed_share: '6.5',
+        },
+      ],
+    };
+    expect(buildSplitDiffs(debt)).toEqual([
+      { name: 'You', local: 'owe 7.00', external: 'owe 6.50', isDifferent: true },
+    ]);
   });
 
   it('compares the whole expense, and names currencies that differ', () => {

@@ -274,6 +274,9 @@ async fn test_an_ignored_item_comes_back_when_its_amounts_change() {
     same["drifted"][0]["external_cost"] = json!("100.00");
     same["drifted"][0]["external_splits"] =
         json!([share("2", "30", "0.00"), share("1", "70.00", "100")]);
+    // So is one that names the user's own share, which older reports left out (#331).
+    same["drifted"][0]["own_share"] =
+        json!({"external_user_id": "1", "owed_share": "50.00", "paid_share": "100.00"});
     same["missing_on_local"][0]["description"] = json!("Weekly shop");
     same["missing_on_local"][0]["cost"] = json!("30");
     let same = finished_job(fx.user.id(), same, json!({}));

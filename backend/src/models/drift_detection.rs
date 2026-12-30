@@ -125,6 +125,10 @@ pub struct DriftedItem {
     pub external_currency: Option<String>,
     pub external_date: String,
     pub local_splits: Vec<LocalSplitInfo>,
+    /// The user's own share here, under their id on the provider. `None` in reports from
+    /// before it was shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_share: Option<OwnShare>,
     pub external_splits: Vec<ExternalSplitInfo>,
     /// Provider that owns the external expense (e.g. "splitwise", "splitpro")
     #[serde(default)]
@@ -177,6 +181,15 @@ pub struct LocalSplitInfo {
     /// `None` in reports from before the direction was compared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paid_share: Option<String>,
+}
+
+/// What the user paid and owes on this side. It follows from the amount and the splits, so
+/// it is not part of what an ignore remembers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OwnShare {
+    pub external_user_id: String,
+    pub owed_share: String,
+    pub paid_share: String,
 }
 
 /// Split info from the external side (Splitwise user details)

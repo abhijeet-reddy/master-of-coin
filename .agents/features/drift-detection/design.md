@@ -377,6 +377,11 @@ Authorization: Bearer <token>
             "paid_share": "0.00"
           }
         ],
+        "own_share": {
+          "external_user_id": "12121",
+          "owed_share": "25.00",
+          "paid_share": "50.00"
+        },
         "external_splits": [
           {
             "external_user_id": "67890",
@@ -384,6 +389,13 @@ Authorization: Bearer <token>
             "last_name": "Smith",
             "owed_share": "30.00",
             "paid_share": "0.00"
+          },
+          {
+            "external_user_id": "12121",
+            "first_name": "Your",
+            "last_name": "Name",
+            "owed_share": "20.00",
+            "paid_share": "50.00"
           }
         ]
       }

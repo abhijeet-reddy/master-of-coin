@@ -35,8 +35,35 @@ async function stub(page: Page) {
         external_description: "Dinner",
         external_cost: "120.0",
         external_date: NOW,
-        local_splits: [],
-        external_splits: [],
+        local_splits: [
+          {
+            person_name: "Arya Stark",
+            external_user_id: "2",
+            owed_share: "50.50",
+            paid_share: "0.00",
+          },
+        ],
+        own_share: {
+          external_user_id: "1",
+          owed_share: "50.50",
+          paid_share: "101.00",
+        },
+        external_splits: [
+          {
+            external_user_id: "1",
+            first_name: "Local",
+            last_name: "Payer",
+            owed_share: "60.0",
+            paid_share: "120.0",
+          },
+          {
+            external_user_id: "2",
+            first_name: "Arya",
+            last_name: "Stark",
+            owed_share: "60",
+            paid_share: "0",
+          },
+        ],
         provider_type: "splitwise",
         ignored: false,
       },
@@ -99,6 +126,24 @@ async function stub(page: Page) {
 }
 
 test.describe("Ignoring drift items", () => {
+  test("shows the user's own share as You on both sides (#331)", async ({
+    authenticatedPage: page,
+  }) => {
+    await stub(page);
+    await page.goto(`/jobs/drift-detection/${JOB}`);
+    const panel = page.getByRole("region", { name: "Drift report" });
+    await expect(
+      panel.getByText(
+        "You: paid 101.00 and owe 50.50 here, paid 120.00 and owe 60.00 on Splitwise",
+      ),
+    ).toBeVisible();
+    await expect(
+      panel.getByText("Arya Stark: owes 50.50 here, owes 60.00 on Splitwise"),
+    ).toBeVisible();
+    await expect(panel.getByText("none here")).toHaveCount(0);
+    await expect(panel.getByText("Local Payer")).toHaveCount(0);
+  });
+
   test("ignores a group, undoes it, and keeps the sync wizard to the rest", async ({
     authenticatedPage: page,
   }) => {

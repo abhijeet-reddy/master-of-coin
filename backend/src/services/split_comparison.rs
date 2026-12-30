@@ -135,6 +135,24 @@ impl LocalExpense<'_> {
         shares
     }
 
+    /// What the user should have paid and owe: of a "paid by others" expense the
+    /// transaction's amount, which can be newer than the stored participants.
+    pub fn own_share(&self, owner_id: &str) -> Share {
+        let mut own = self
+            .shares(owner_id)
+            .into_iter()
+            .find(|share| share.external_user_id == owner_id)
+            .unwrap_or_else(|| Share {
+                external_user_id: owner_id.to_string(),
+                paid: BigDecimal::from(0),
+                owed: BigDecimal::from(0),
+            });
+        if self.debt.is_some_and(|debt| debt.participants.is_some()) {
+            own.owed = self.amount.abs();
+        }
+        own
+    }
+
     /// Whether the provider's expense says the same: currency, cost, and what everyone
     /// paid and owes. `owner_id` is the user's own id on that provider.
     pub fn agrees_with(&self, expense: &ExternalExpenseDetail, owner_id: &str) -> bool {

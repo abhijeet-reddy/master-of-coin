@@ -302,11 +302,19 @@ a.rowName:hover,
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+  min-width: 130px;
   margin-top: 5px;
 }
+/* A long name wraps inside its badge, so it can't widen the table and push the amounts out. */
 .badges > span {
+  height: auto;
+  min-height: 20px;
+  padding-block: 1px;
+  line-height: 1.3;
   text-transform: none;
   letter-spacing: 0.02em;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .cat {
   display: inline-flex;
@@ -316,9 +324,16 @@ a.rowName:hover,
 .narrowOnly {
   display: none;
 }
-@media (max-width: 760px) {
+/* The panel's width, not the window's: beside the sidebar it can be as narrow as on a phone. */
+.activity {
+  container-type: inline-size;
+}
+@container (max-width: 640px) {
   .wideOnly {
     display: none;
+  }
+  .badges {
+    min-width: 0;
   }
   .narrowOnly {
     display: block;

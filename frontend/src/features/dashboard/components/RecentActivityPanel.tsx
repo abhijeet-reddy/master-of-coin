@@ -147,7 +147,9 @@ function ActivityTable({ rows, rates }: { rows: ActivityRow[]; rates: RateTable 
                   <span className={styles.dim}>{UNCATEGORISED}</span>
                 )}
               </Td>
-              <Td className={styles.wideOnly}>{r.accountName}</Td>
+              <Td className={styles.wideOnly}>
+                <span className={styles.account}>{r.accountName}</span>
+              </Td>
               <Td align={CellAlign.End}>
                 <Money
                   amount={r.amount}

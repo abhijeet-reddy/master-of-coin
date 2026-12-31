@@ -316,6 +316,12 @@ a.rowName:hover,
   white-space: normal;
   overflow-wrap: anywhere;
 }
+/* So does a payer's name in place of the account (#381). */
+.account {
+  display: block;
+  min-width: 110px;
+  overflow-wrap: anywhere;
+}
 .cat {
   display: inline-flex;
   align-items: center;
@@ -342,6 +348,7 @@ a.rowName:hover,
   .narrowOnly {
     display: block;
     margin-top: 4px;
+    overflow-wrap: anywhere;
     font: 500 var(--t-micro) / 1.3 var(--mono);
     letter-spacing: 0.04em;
     color: var(--ink-3);

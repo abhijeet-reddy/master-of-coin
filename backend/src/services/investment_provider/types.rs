@@ -14,6 +14,9 @@ pub struct PortfolioSnapshot {
     pub currency: String,
     /// When the snapshot was taken
     pub timestamp: DateTime<Utc>,
+    /// The brokerage account behind the credentials, as `<environment>:<account number>`.
+    /// Equal for two keys of one account. Never log it.
+    pub external_account_ref: Option<String>,
 }
 
 /// Errors that can occur when interacting with investment providers

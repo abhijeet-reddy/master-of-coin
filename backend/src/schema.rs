@@ -226,6 +226,7 @@ diesel::table! {
         is_active -> Bool,
         created_at -> Timestamptz,
         updated_at -> Timestamptz,
+        external_account_ref -> Nullable<Text>,
     }
 }
 

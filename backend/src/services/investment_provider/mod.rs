@@ -11,9 +11,23 @@ pub use mock::MockInvestmentProvider;
 pub use trading212::Trading212Provider;
 pub use types::{InvestmentProviderError, PortfolioSnapshot};
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use async_trait::async_trait;
 
+use crate::services::http_clients::ProviderClients;
 use crate::types::InvestmentProviderType;
+
+/// Every brokerage the app can talk to, by type.
+pub type InvestmentProviders = HashMap<InvestmentProviderType, Arc<dyn InvestmentProvider>>;
+
+/// Build every investment provider, sending requests through the app's clients.
+pub fn all_investment_providers(clients: &ProviderClients) -> InvestmentProviders {
+    let trading212: Arc<dyn InvestmentProvider> =
+        Arc::new(Trading212Provider::new(clients.trading212.clone()));
+    HashMap::from([(trading212.provider_type(), trading212)])
+}
 
 /// Trait for investment provider implementations (Trading 212, etc.)
 ///

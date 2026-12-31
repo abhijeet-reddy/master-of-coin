@@ -12,6 +12,7 @@ import {
 import { useConnectForm } from '../hooks/useConnectForm';
 import { PROVIDER_NAMES, ProviderKind, providerState } from '../lib/accountsModel';
 import { isBankType } from '@/lib/accountTypes';
+import { BrokerScopeNotice } from './BrokerScopeNotice';
 import { Notice } from './Notice';
 import { NoticeKind } from './noticeKind';
 import styles from './Accounts.module.css';
@@ -116,6 +117,7 @@ export function ConnectDialog({ open, onOpenChange, account }: Props) {
             onSubmit={(e) => void c.submitBroker(e)}
             noValidate
           >
+            <BrokerScopeNotice />
             <p className={styles.hint}>
               Create an API key in Trading 212 under Settings, API. Read access to the portfolio is
               enough.
@@ -141,7 +143,7 @@ export function ConnectDialog({ open, onOpenChange, account }: Props) {
                 )}
               />
             </Field>
-            {errors.root?.message ? <Notice>{errors.root.message}</Notice> : null}
+            {errors.root?.message ? <Notice reveal>{errors.root.message}</Notice> : null}
           </form>
         ) : null}
         {connectable.error && !account ? (

@@ -182,6 +182,10 @@ Conversion: `"100.00"` → multiply by 100 → `10000n` (BigInt)
 
 The conversion factor depends on currency precision (most currencies use 2 decimal places).
 
+An expense has one `paidBy`. A payment from several people to one person is sent as money that person received: they are the `paidBy`, and `amount` is negative (#370). A bill that several people paid can't be sent.
+
+`expense.getExpensesWithFriend` lists only the user and that friend as participants, whoever else is on the expense. The rest come from the other friends' lists or from `expense.getExpenseDetails`.
+
 ### 4.7 Authentication Flow
 
 ```mermaid

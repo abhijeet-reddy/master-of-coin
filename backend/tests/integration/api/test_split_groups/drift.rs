@@ -68,7 +68,10 @@ pub(super) async fn check(fx: &GroupFixture) -> DriftReport {
     check_with(fx, vec![fx.stub.clone()]).await
 }
 
-async fn check_with(fx: &GroupFixture, providers: Vec<Arc<dyn SplitProviderImpl>>) -> DriftReport {
+pub(super) async fn check_with(
+    fx: &GroupFixture,
+    providers: Vec<Arc<dyn SplitProviderImpl>>,
+) -> DriftReport {
     let providers = providers
         .into_iter()
         .map(|provider| (provider.provider_type(), provider))

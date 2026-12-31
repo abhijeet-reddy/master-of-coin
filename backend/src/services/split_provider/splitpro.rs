@@ -10,9 +10,9 @@ use crate::types::SplitProviderType;
 
 use super::superjson;
 use super::{
-    CreateExternalExpense, CreateExternalGroup, CurrencyAmount, ExpensePage, ExternalExpenseDetail,
-    ExternalExpenseResult, ExternalExpenseUser, ExternalGroup, SharedExpense, SplitProvider,
-    SplitProviderError, UpdateExternalExpense,
+    CreateExternalExpense, CreateExternalGroup, CurrencyAmount, ExpensePage, ExpenseUser,
+    ExternalExpenseDetail, ExternalExpenseResult, ExternalExpenseUser, ExternalGroup,
+    SharedExpense, SplitProvider, SplitProviderError, UpdateExternalExpense,
 };
 
 /// SplitPro API provider implementation.
@@ -226,16 +226,14 @@ impl SplitProProvider {
         }
     }
 
-    /// Refuse an expense that several people paid for (#252).
+    /// Refuse a bill that several people paid for (#252).
     ///
     /// SplitPro stores a single `paidBy`, so sending one payer would quietly credit that
-    /// person with the whole bill.
-    fn refuse_several_payers(users: &[super::ExpenseUser]) -> Result<(), SplitProviderError> {
-        let payers = users
-            .iter()
-            .filter(|user| user.paid_share.parse::<f64>().is_ok_and(|paid| paid > 0.0))
-            .count();
-        if payers > 1 {
+    /// person with the whole bill. Several people paying one person back does fit: see
+    /// [`Self::paid_back_user`].
+    fn refuse_several_payers(users: &[ExpenseUser]) -> Result<(), SplitProviderError> {
+        let payers = users.iter().filter(|user| Self::paid(user)).count();
+        if payers > 1 && Self::paid_back_user(users).is_none() {
             return Err(SplitProviderError::NotSupported(format!(
                 "SplitPro allows one payer per expense, but {} people paid for this one",
                 payers
@@ -244,17 +242,44 @@ impl SplitProProvider {
         Ok(())
     }
 
-    /// Determine the payer from the expense users list.
-    /// The payer is the user with a non-zero paid_share.
-    fn determine_payer(users: &[super::ExpenseUser], default_user_id: i64) -> i64 {
-        for user in users {
-            if let Ok(paid) = user.paid_share.parse::<f64>() {
-                if paid > 0.0 {
-                    return user.external_user_id.parse().unwrap_or(default_user_id);
-                }
-            }
+    fn paid(user: &ExpenseUser) -> bool {
+        user.paid_share.parse::<f64>().is_ok_and(|paid| paid > 0.0)
+    }
+
+    fn owes(user: &ExpenseUser) -> bool {
+        user.owed_share.parse::<f64>().is_ok_and(|owed| owed > 0.0)
+    }
+
+    /// The one person several others paid back, each their own part (#370).
+    ///
+    /// SplitPro holds that as money this person received: they are its `paidBy` and the
+    /// amount is negative. `None` when fewer than two people paid, or when a payer also owes
+    /// a share.
+    fn paid_back_user(users: &[ExpenseUser]) -> Option<&ExpenseUser> {
+        if users.iter().filter(|user| Self::paid(user)).count() < 2 {
+            return None;
         }
-        default_user_id
+        let mut owing = users.iter().filter(|user| Self::owes(user));
+        let user = owing.next()?;
+        (owing.next().is_none() && !Self::paid(user)).then_some(user)
+    }
+
+    /// The `paidBy` and the signed `amount` of an expense, in cents.
+    fn payer_and_amount(
+        users: &[ExpenseUser],
+        cost: &str,
+        default_user_id: i64,
+    ) -> Result<(i64, i64), SplitProviderError> {
+        let cost = superjson::amount_to_bigint(cost).map_err(|e| {
+            SplitProviderError::ApiError(format!("Failed to convert amount: {}", e))
+        })?;
+        let received_by = Self::paid_back_user(users);
+        let amount = if received_by.is_some() { -cost } else { cost };
+        let paid_by = received_by
+            .or_else(|| users.iter().find(|user| Self::paid(user)))
+            .and_then(|user| user.external_user_id.parse().ok())
+            .unwrap_or(default_user_id);
+        Ok((paid_by, amount))
     }
 
     /// Build the participants array for SplitPro from expense users.
@@ -268,7 +293,7 @@ impl SplitProProvider {
     /// - You: +6000 (you get $60 back)
     /// - Arpit: -6000 (Arpit owes $60)
     fn build_participants(
-        users: &[super::ExpenseUser],
+        users: &[ExpenseUser],
     ) -> Result<(Vec<Value>, Vec<String>), SplitProviderError> {
         let mut participants = Vec::new();
         let mut bigint_paths = Vec::new();
@@ -335,7 +360,7 @@ impl SplitProProvider {
                     .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
             })
             .unwrap_or(0);
-        let cost = superjson::bigint_to_amount(amount_bigint);
+        let paid_by = expense.get("paidBy").and_then(|v| v.as_i64()).unwrap_or(0);
 
         let currency = expense
             .get("currency")
@@ -350,7 +375,7 @@ impl SplitProProvider {
             .to_string();
 
         // Parse participants
-        let users = expense
+        let users: Vec<ExternalExpenseUser> = expense
             .get("expenseParticipants")
             .and_then(|v| v.as_array())
             .map(|arr| {
@@ -389,8 +414,17 @@ impl SplitProProvider {
                         // owed_share = their share of the expense
                         //   For payer: owed_share = total - amount (1200 - 600 = 600)
                         //   For non-payer: owed_share = abs(amount) (600)
-                        let paid_by = expense.get("paidBy").and_then(|v| v.as_i64()).unwrap_or(0);
-                        let (paid_share, owed_share) = if user_id == paid_by {
+                        //
+                        // A negative expense is money `paidBy` received, so everyone else
+                        // paid them back their amount (#370).
+                        let (paid_share, owed_share) = if amount_bigint < 0 {
+                            let share = superjson::bigint_to_amount(amount.abs());
+                            if user_id == paid_by {
+                                ("0.00".to_string(), share)
+                            } else {
+                                (share, "0.00".to_string())
+                            }
+                        } else if user_id == paid_by {
                             // Payer: paid the full amount, owes (total - amount_received)
                             let owed = amount_bigint - amount; // 1200 - 600 = 600
                             (
@@ -417,6 +451,14 @@ impl SplitProProvider {
             })
             .unwrap_or_default();
 
+        // Of money received, only what the others get is between people. The receiver's own
+        // part of it is left out, as it is of a repayment here (#363).
+        let cost = users
+            .iter()
+            .find(|user| amount_bigint < 0 && user.external_user_id == paid_by.to_string())
+            .map(|user| user.owed_share.clone())
+            .unwrap_or_else(|| superjson::bigint_to_amount(amount_bigint.abs()));
+
         Some(ExternalExpenseDetail {
             external_expense_id: id.to_string(),
             description: name,
@@ -426,6 +468,32 @@ impl SplitProProvider {
             users,
             provider_type: SplitProviderType::SplitPro,
         })
+    }
+
+    /// Whether everyone on the expense is listed: then the shares add up to its cost.
+    fn has_everyone(expense: &ExternalExpenseDetail) -> bool {
+        let total = |share: fn(&ExternalExpenseUser) -> &str| -> Option<i64> {
+            expense
+                .users
+                .iter()
+                .map(|user| superjson::amount_to_bigint(share(user)).ok())
+                .sum()
+        };
+        let cost = superjson::amount_to_bigint(&expense.cost).ok();
+        total(|user| &user.paid_share) == cost && total(|user| &user.owed_share) == cost
+    }
+
+    /// Add the people of `listing` that `expense`, another listing of it, leaves out.
+    fn add_people(expense: &mut ExternalExpenseDetail, listing: ExternalExpenseDetail) {
+        for user in listing.users {
+            let is_listed = expense
+                .users
+                .iter()
+                .any(|listed| listed.external_user_id == user.external_user_id);
+            if !is_listed {
+                expense.users.push(user);
+            }
+        }
     }
 
     /// Call a query procedure and return its decoded answer.
@@ -570,13 +638,8 @@ impl SplitProvider for SplitProProvider {
         // Build participants
         let (participants, participant_bigint_paths) = Self::build_participants(&request.users)?;
 
-        // Determine payer
-        let paid_by = Self::determine_payer(&request.users, splitpro_user_id);
-
-        // Convert total amount to BigInt
-        let amount_bigint = superjson::amount_to_bigint(&request.cost).map_err(|e| {
-            SplitProviderError::ApiError(format!("Failed to convert amount: {}", e))
-        })?;
+        let (paid_by, amount_bigint) =
+            Self::payer_and_amount(&request.users, &request.cost, splitpro_user_id)?;
 
         // Build the expense data.
         //
@@ -670,47 +733,20 @@ impl SplitProvider for SplitProProvider {
         let cost = request.cost.unwrap_or(existing.cost);
         let currency_code = request.currency_code.unwrap_or(existing.currency_code);
 
-        let amount_bigint = superjson::amount_to_bigint(&cost).map_err(|e| {
-            SplitProviderError::ApiError(format!("Failed to convert amount: {}", e))
-        })?;
-
-        // Build participants from request or existing
-        let (participants, participant_bigint_paths) = if let Some(users) = &request.users {
-            Self::build_participants(users)?
-        } else {
-            // Convert existing users back to participants format
-            let mut parts = Vec::new();
-            let mut paths = Vec::new();
-            for (i, user) in existing.users.iter().enumerate() {
-                let owed_bigint = superjson::amount_to_bigint(&user.owed_share).map_err(|e| {
-                    SplitProviderError::ApiError(format!("Failed to convert owed_share: {}", e))
-                })?;
-                let user_id: i64 = user.external_user_id.parse().unwrap_or(0);
-                parts.push(json!({
-                    "userId": user_id,
-                    "amount": owed_bigint.to_string()
-                }));
-                paths.push(format!("participants.{}.amount", i));
-            }
-            (parts, paths)
-        };
-
-        let paid_by = if let Some(users) = &request.users {
-            Self::determine_payer(users, splitpro_user_id)
-        } else {
-            // Find payer from existing expense
+        // Without new shares the existing ones are sent back as they are
+        let users = request.users.unwrap_or_else(|| {
             existing
                 .users
-                .iter()
-                .find(|u| {
-                    u.paid_share
-                        .parse::<f64>()
-                        .map(|v| v > 0.0)
-                        .unwrap_or(false)
+                .into_iter()
+                .map(|user| ExpenseUser {
+                    external_user_id: user.external_user_id,
+                    paid_share: user.paid_share,
+                    owed_share: user.owed_share,
                 })
-                .and_then(|u| u.external_user_id.parse().ok())
-                .unwrap_or(splitpro_user_id)
-        };
+                .collect()
+        });
+        let (participants, participant_bigint_paths) = Self::build_participants(&users)?;
+        let (paid_by, amount_bigint) = Self::payer_and_amount(&users, &cost, splitpro_user_id)?;
 
         let date = request
             .date
@@ -819,6 +855,9 @@ impl SplitProvider for SplitProProvider {
         // When `None` is passed (e.g. drift detection fetching *all* expenses)
         // we first call `user.getFriends` to discover every friend and then
         // query each one, deduplicating by expense ID.
+        //
+        // The answer names only the user and that friend, whoever else is on the expense, so
+        // the listings of one expense are put together.
         let friend_ids: Vec<i64> = if let Some(fid) = friend_id {
             let parsed: i64 = fid.parse().map_err(|_| {
                 SplitProviderError::ConfigurationError("Invalid friend_id format".to_string())
@@ -834,7 +873,7 @@ impl SplitProvider for SplitProProvider {
         }
 
         let mut all_expenses: Vec<ExternalExpenseDetail> = Vec::new();
-        let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut positions: HashMap<String, usize> = HashMap::new();
 
         for fid in &friend_ids {
             let input = json!({ "friendId": *fid });
@@ -855,8 +894,13 @@ impl SplitProvider for SplitProProvider {
 
             if let Some(expenses_array) = data.as_array() {
                 for expense in expenses_array.iter().filter_map(Self::parse_expense) {
-                    if seen_ids.insert(expense.external_expense_id.clone()) {
-                        all_expenses.push(expense);
+                    match positions.get(&expense.external_expense_id) {
+                        Some(&position) => Self::add_people(&mut all_expenses[position], expense),
+                        None => {
+                            positions
+                                .insert(expense.external_expense_id.clone(), all_expenses.len());
+                            all_expenses.push(expense);
+                        }
                     }
                 }
             }
@@ -871,7 +915,20 @@ impl SplitProvider for SplitProProvider {
         }
 
         // SplitPro always sends everything, so the page is cut here
-        Ok(ExpensePage::cut_from(all_expenses, limit, offset))
+        let mut page = ExpensePage::cut_from(all_expenses, limit, offset);
+
+        // Someone who isn't in any listing read above is only named by the expense itself
+        let mut expenses = Vec::with_capacity(page.expenses.len());
+        for expense in page.expenses {
+            if Self::has_everyone(&expense) {
+                expenses.push(expense);
+            } else {
+                let id = &expense.external_expense_id;
+                expenses.extend(self.get_expense_by_id(credentials, id).await?);
+            }
+        }
+        page.expenses = expenses;
+        Ok(page)
     }
 
     async fn get_expense_by_id(

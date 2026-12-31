@@ -5,6 +5,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useMemo, useReducer } from 'react';
 import { retryBankImport, startBankImport } from '@/api/bankProviders';
+import { toApiError } from '@/api/client';
 import { bulkCreateTransactions, parseCSV } from '@/api/statementImport';
 import type { BulkCreateResponse, ParsedTransaction } from '@/api/types';
 import { isFinished, trackBankImport, useBankImportJob } from '@/lib/bankImportJobs';
@@ -34,6 +35,8 @@ import {
   type SplitWith,
 } from '../lib/importSplits';
 import { emptyCounterpart, type CounterpartDraft } from '../forms/transferForm';
+import { sharedPicks } from '../lib/importLinks';
+import { useImportLinks } from './useImportLinks';
 import { invalidateAfterWrite } from './useTxMutations';
 
 export enum ImportStep {
@@ -247,6 +250,15 @@ export function useImport(defaultAccountId = '', preload?: ImportPreload) {
   const qc = useQueryClient();
   const [state, dispatch] = useReducer(reducer, { accountId: defaultAccountId, preload }, start);
 
+  const view = useMemo(() => applyEdits(state.rows, state.edits), [state.rows, state.edits]);
+  const links = useImportLinks({
+    accountId: state.accountId,
+    rows: view,
+    selected: state.selected,
+    splits: state.splits,
+  });
+  const linkProblems = useMemo(() => sharedPicks(view, links.parts), [view, links.parts]);
+
   const parse = useMutation({
     mutationFn: async ({ file, accountId }: { file: File; accountId: string }) => {
       const res = await parseCSV(file, accountId);
@@ -266,16 +278,14 @@ export function useImport(defaultAccountId = '', preload?: ImportPreload) {
   const commit = useMutation({
     mutationFn: async () => {
       const { accountId, rows, edits, selected, choices, transfers, splits, syncJobId } = state;
+      const extras = { transfers, splits, links: links.inputs };
       if (syncJobId) {
-        const request = buildBankImport(rows, edits, selected, choices, {
-          transfers,
-          splits,
-        });
+        const request = buildBankImport(rows, edits, selected, choices, extras);
         queued(await startBankImport(syncJobId, request));
         return;
       }
       const res = await bulkCreateTransactions(
-        buildBulkRequest(accountId, rows, edits, selected, { transfers, splits })
+        buildBulkRequest(accountId, rows, edits, selected, extras)
       );
       if (!res.success || !res.data) throw new Error('The import did not complete.');
       dispatch({ type: 'done', result: res.data });
@@ -283,6 +293,10 @@ export function useImport(defaultAccountId = '', preload?: ImportPreload) {
       toast.success('Import complete', {
         description: `${res.data.created} imported, ${res.data.failed} failed.`,
       });
+    },
+    onError: (e) => {
+      const sent = state.rows.filter((r) => state.selected.has(r.temp_id)).map((r) => r.temp_id);
+      links.adopt(toApiError(e).changedLinks, sent);
     },
   });
 
@@ -293,7 +307,6 @@ export function useImport(defaultAccountId = '', preload?: ImportPreload) {
   const step =
     state.step === ImportStep.Importing && isFinished(job.data) ? ImportStep.Done : state.step;
 
-  const view = useMemo(() => applyEdits(state.rows, state.edits), [state.rows, state.edits]);
   const summary = useMemo(
     () => importSummary(view, state.selected, state.transfers),
     [view, state.selected, state.transfers]
@@ -336,6 +349,7 @@ export function useImport(defaultAccountId = '', preload?: ImportPreload) {
     summary,
     transfers,
     splits,
+    links: { ...links, problems: linkProblems },
     parse,
     commit,
     retry,

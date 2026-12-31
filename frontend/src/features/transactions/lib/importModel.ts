@@ -5,7 +5,12 @@
  * neither drops it from the summary nor unlinks it from its bank
  * transaction (both v1 bugs).
  */
-import type { BulkCreateRequest, ImportSummary, ParsedTransaction } from '@/api/types';
+import type {
+  BulkCreateRequest,
+  ImportSummary,
+  ParsedTransaction,
+  SplitLinkInput,
+} from '@/api/types';
 import type { BankImportItem, BankImportReport, BankImportRequest } from '@/api/types/bankProvider';
 import { toNumber } from '@/lib/format';
 import {
@@ -160,6 +165,8 @@ export function rowProblem(r: ParsedTransaction): string | null {
 export interface RowExtras {
   transfers?: RowTransfers;
   splits?: RowSplits;
+  /** What to do with each row's split on Splitwise and SplitPro. */
+  links?: Readonly<Record<string, SplitLinkInput[]>>;
 }
 
 function splitRequest(draft: RowSplits[string] | undefined) {
@@ -175,7 +182,7 @@ const createdRows = (
   original: readonly ParsedTransaction[],
   edits: RowEdits,
   selected: ReadonlySet<string>,
-  { transfers = {}, splits = {} }: RowExtras
+  { transfers = {}, splits = {}, links = {} }: RowExtras
 ) =>
   applyEdits(original, edits)
     .filter((r) => selected.has(r.temp_id))
@@ -189,6 +196,7 @@ const createdRows = (
         ...(r.notes?.trim() ? { notes: r.notes.trim() } : {}),
         ...(transfers[r.temp_id] ? { transfer: buildConvertRequest(transfers[r.temp_id]) } : {}),
         ...splitRequest(splits[r.temp_id]),
+        ...(links[r.temp_id]?.length ? { split_links: links[r.temp_id] } : {}),
       },
     }));
 

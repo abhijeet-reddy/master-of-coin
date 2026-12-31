@@ -551,6 +551,10 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+/* Clear of the column titles when "Go to the next one" scrolls here. */
+.preview tbody tr {
+  scroll-margin-top: 48px;
+}
 .preview .transferRow td {
   padding: 0 8px 12px 40px;
 }

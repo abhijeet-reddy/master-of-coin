@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useWatch, type UseFormReturn } from 'react-hook-form';
 import { keys } from '@/api/keys';
 import { getSplitMatches } from '@/api/splitLinks';
@@ -25,6 +25,7 @@ import {
   type LinkPart,
   type LinkPicks,
 } from '../lib/linkChoices';
+import { useSettled } from './useSettled';
 import { usePeople } from './useTxQueries';
 
 /** Typing an amount is one look-up, not one for each digit. */
@@ -38,15 +39,6 @@ const lookUp = (row: SplitMatchRow) => ({
   gcTime: 0,
   retry: false,
 });
-
-function useSettled<T>(value: T, ms: number): T {
-  const [settled, setSettled] = useState(value);
-  useEffect(() => {
-    const timer = setTimeout(() => setSettled(value), ms);
-    return () => clearTimeout(timer);
-  }, [value, ms]);
-  return settled;
-}
 
 export interface FormLinks {
   parts: LinkPart[];

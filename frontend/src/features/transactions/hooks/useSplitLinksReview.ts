@@ -71,7 +71,10 @@ export function useSplitLinksReview() {
         const base = { provider: link.provider_type, who: listNames(link.people), value: null };
         const now = matches.data?.find((m) => m.id === link.id);
         if (!now && looking) return { link, part: { ...base, state: LinkState.Checking } };
-        if (now?.status !== 'checked') return { link, part: { ...base, state: LinkState.Down } };
+        if (!now || now.status === 'unreachable')
+          return { link, part: { ...base, state: LinkState.Down } };
+        if (now.status !== 'checked')
+          return { link, part: { ...base, state: LinkState.Blocked, now } };
         const pick = picks[link.id];
         const value = pick && pick.seen === now.seen ? pick.choice : now.preselected;
         return { link, part: { ...base, state: LinkState.Ready, now, value } };

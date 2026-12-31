@@ -262,41 +262,49 @@ fn no_edit() -> UpdateTransactionRequest {
     serde_json::from_value(serde_json::json!({})).expect("every field of an edit is optional")
 }
 
-/// How the choices of a saved transaction ended, for each provider they were stated for.
+/// How the choices of a saved transaction ended, for each provider they were stated for, and
+/// after them what waits because nothing was stated.
 pub async fn results(
     state: &AppState,
     transaction_id: Uuid,
     links: &[SplitLinkInput],
 ) -> ApiResult<Vec<SplitLinkResult>> {
-    if links.is_empty() {
-        return Ok(Vec::new());
-    }
     let found = repositories::split_link_review::outcomes(&state.db, transaction_id).await?;
-    Ok(links
+    let stated = links.iter().map(|link| {
+        let (expense_id, review) = found
+            .iter()
+            .find(|(provider_type, _, _)| *provider_type == link.provider_type)
+            .map(|(_, expense_id, review)| (expense_id.clone(), review.as_ref()))
+            .unwrap_or_default();
+        let status = if expense_id.is_some() {
+            SplitLinkStatus::Synced
+        } else if link.action == SplitLinkAction::Local {
+            SplitLinkStatus::Local
+        } else {
+            SplitLinkStatus::Waiting
+        };
+        SplitLinkResult {
+            provider_type: link.provider_type,
+            status,
+            expense_id,
+            detail: review
+                .filter(|_| status == SplitLinkStatus::Waiting)
+                .and_then(|review| review.detail.clone()),
+        }
+    });
+    let waiting = found
         .iter()
-        .map(|link| {
-            let (expense_id, review) = found
-                .iter()
-                .find(|(provider_type, _, _)| *provider_type == link.provider_type)
-                .map(|(_, expense_id, review)| (expense_id.clone(), review.as_ref()))
-                .unwrap_or_default();
-            let status = if expense_id.is_some() {
-                SplitLinkStatus::Synced
-            } else if link.action == SplitLinkAction::Local {
-                SplitLinkStatus::Local
-            } else {
-                SplitLinkStatus::Waiting
-            };
-            SplitLinkResult {
-                provider_type: link.provider_type,
-                status,
-                expense_id,
-                detail: review
-                    .filter(|_| status == SplitLinkStatus::Waiting)
-                    .and_then(|review| review.detail.clone()),
-            }
-        })
-        .collect())
+        .filter_map(|(provider_type, expense_id, review)| {
+            let review = review.as_ref()?;
+            let was_stated = links.iter().any(|l| l.provider_type == *provider_type);
+            (expense_id.is_none() && !was_stated).then(|| SplitLinkResult {
+                provider_type: *provider_type,
+                status: SplitLinkStatus::Waiting,
+                expense_id: None,
+                detail: review.detail.clone(),
+            })
+        });
+    Ok(stated.chain(waiting).collect())
 }
 
 /// What a preview of a new transaction looks for.

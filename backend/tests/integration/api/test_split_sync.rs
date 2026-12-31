@@ -1023,7 +1023,8 @@ async fn test_sync_income_transaction_with_splits_reaches_provider() {
         "title": "Friend paid me back for dinner",
         "amount": 87.05,
         "date": Utc::now().to_rfc3339(),
-        "splits": [{"person_id": person.id, "amount": 87.05}]
+        "splits": [{"person_id": person.id, "amount": 87.05}],
+        "split_links": [{"provider_type": "splitwise", "action": "create"}]
     });
     let create_resp = post_authenticated(&server, "/api/v1/transactions", &auth.token, &req).await;
     assert_status(&create_resp, 201);
@@ -1365,7 +1366,7 @@ async fn test_two_same_total_transactions_each_get_their_own_expense() {
     let first = fx.add_transaction("KLIA Ekspres", "-39.20", "19.60", "2026-10-03T12:00:00Z");
     let first_result = fx
         .service
-        .sync_transaction(first)
+        .send_split(first)
         .await
         .expect("First sync should succeed");
     assert_eq!(first_result["status"], "created");
@@ -1373,7 +1374,7 @@ async fn test_two_same_total_transactions_each_get_their_own_expense() {
     let second = fx.add_transaction("KLIA Ekspres", "-39.20", "19.60", "2026-10-04T12:00:00Z");
     let second_result = fx
         .service
-        .sync_transaction(second)
+        .send_split(second)
         .await
         .expect("Second sync should succeed");
 
@@ -1418,7 +1419,7 @@ async fn test_third_same_total_transaction_also_gets_its_own_expense() {
         );
         let result = fx
             .service
-            .sync_transaction(transaction)
+            .send_split(transaction)
             .await
             .expect("Sync should succeed");
         assert_eq!(
@@ -1451,7 +1452,7 @@ async fn test_matcher_keeps_the_transactions_own_linked_expense() {
 
     let transaction = fx.add_transaction("Uno Pizza", "-68.00", "34.00", "2026-10-03T12:00:00Z");
     fx.service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect("Sync should succeed");
     let own_expense_id = fx
@@ -1479,7 +1480,7 @@ async fn test_matcher_excludes_an_expense_claimed_by_another_transaction() {
 
     let owner = fx.add_transaction("The Manor Complex", "-1.10", "0.55", "2026-10-02T12:00:00Z");
     fx.service
-        .sync_transaction(owner)
+        .send_split(owner)
         .await
         .expect("Sync should succeed");
     let owned_expense_id = fx.linked_expense_id(owner).expect("Should be linked");
@@ -1515,7 +1516,7 @@ async fn test_matcher_links_onto_the_unclaimed_candidate() {
     // Another transaction already owns an expense at this cost.
     let claimer = fx.add_transaction("Earlier charge", "-17.43", "8.71", "2026-10-03T12:00:00Z");
     fx.service
-        .sync_transaction(claimer)
+        .send_split(claimer)
         .await
         .expect("Sync should succeed");
     let claimed_expense_id = fx.linked_expense_id(claimer).expect("Should be linked");
@@ -1526,7 +1527,7 @@ async fn test_matcher_links_onto_the_unclaimed_candidate() {
     let target = fx.add_transaction("Later charge", "-17.43", "8.71", "2026-10-04T12:00:00Z");
     let result = fx
         .service
-        .sync_transaction(target)
+        .send_split(target)
         .await
         .expect("Sync should succeed");
 
@@ -1575,7 +1576,7 @@ async fn test_one_cent_difference_never_shares_an_expense() {
         let transaction = fx.add_transaction(title, amount, share, date);
         let result = fx
             .service
-            .sync_transaction(transaction)
+            .send_split(transaction)
             .await
             .expect("Sync should succeed");
         assert_eq!(
@@ -1604,14 +1605,14 @@ async fn test_splitpro_same_total_transactions_each_get_their_own_expense() {
 
     let first = fx.add_transaction("Centra", "-10.00", "5.00", "2026-07-13T12:00:00Z");
     fx.service
-        .sync_transaction(first)
+        .send_split(first)
         .await
         .expect("First sync should succeed");
 
     let second = fx.add_transaction("Centra", "-10.00", "5.00", "2026-07-16T12:00:00Z");
     let second_result = fx
         .service
-        .sync_transaction(second)
+        .send_split(second)
         .await
         .expect("Second sync should succeed");
 
@@ -1684,7 +1685,7 @@ async fn test_free_form_split_with_an_unmapped_person_refuses_the_push() {
 
     let error = fx
         .service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect_err("A split whose share would fall to the payer must not sync");
 
@@ -1727,7 +1728,7 @@ async fn test_re_push_after_adding_an_unmapped_person_refuses_and_keeps_the_link
 
     let transaction = fx.add_transaction("Cinema", "-24.08", "12.04", "2026-11-11T12:00:00Z");
     fx.service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect("The first push, with only mapped people, must succeed");
     let expense_id = fx.linked_expense_id(transaction).expect("Should be linked");
@@ -1774,7 +1775,7 @@ async fn test_retry_after_linking_the_person_pushes_their_share() {
     let transaction = fx.add_transaction("Groceries", "-60.10", "20.04", "2026-11-12T12:00:00Z");
     let (person_id, unmapped_split) = fx.add_unmapped_split(transaction, "Snehith", "20.03");
     fx.service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect_err("Refused while Snehith is unmapped");
 
@@ -1794,7 +1795,15 @@ async fn test_retry_after_linking_the_person_pushes_their_share() {
     fx.service
         .retry_failed_sync(record.id)
         .await
-        .expect("With everyone mapped the retry must push");
+        .expect("With everyone mapped nothing is refused any more");
+    assert!(
+        fx.stub.created().is_empty(),
+        "Nobody has picked anything yet"
+    );
+    for record in fx.records(transaction) {
+        assert_ne!(record.sync_status, "failed", "The refusal is over");
+    }
+    fx.service.send_split(transaction).await.unwrap();
 
     let created = fx.stub.created();
     assert_eq!(created.len(), 1, "Exactly one expense");
@@ -1877,7 +1886,7 @@ async fn test_database_refuses_a_second_transaction_on_a_claimed_expense() {
         "2026-08-26T19:59:00Z",
     );
     fx.service
-        .sync_transaction(owner)
+        .send_split(owner)
         .await
         .expect("Owner sync should succeed");
     let owned = fx.linked_expense_id(owner).expect("Owner should be linked");
@@ -1973,7 +1982,7 @@ async fn test_pull_onto_an_expense_another_transaction_owns_is_refused() {
 
     let owner = fx.add_transaction("Centra", "-10.00", "5.00", "2026-07-13T20:07:00Z");
     fx.service
-        .sync_transaction(owner)
+        .send_split(owner)
         .await
         .expect("Owner sync should succeed");
     let owned = fx.linked_expense_id(owner).expect("Owner should be linked");
@@ -2047,7 +2056,7 @@ async fn test_failed_search_creates_nothing_and_the_next_sync_links() {
 
         fx.stub.fail_searches(Some("HTTP 503"));
         fx.service
-            .sync_transaction(transaction)
+            .send_split(transaction)
             .await
             .expect_err("A sync that could not search must not report success");
 
@@ -2067,7 +2076,7 @@ async fn test_failed_search_creates_nothing_and_the_next_sync_links() {
         fx.stub.fail_searches(None);
         let result = fx
             .service
-            .sync_transaction(transaction)
+            .send_split(transaction)
             .await
             .expect("Sync should succeed once the search works");
         assert_eq!(result["status"], "linked");
@@ -2094,7 +2103,7 @@ async fn test_failed_search_creates_nothing_for_a_debt_transaction() {
 
     fx.stub.fail_searches(Some("HTTP 503"));
     fx.service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect_err("A sync that could not search must not report success");
 
@@ -2115,7 +2124,7 @@ async fn test_retry_after_a_lost_create_response_links_instead_of_duplicating() 
 
         fx.stub.lose_create_responses(true);
         fx.service
-            .sync_transaction(transaction)
+            .send_split(transaction)
             .await
             .expect_err("The lost response is reported as a failure");
         let failed = fx.records(transaction).remove(0);
@@ -2151,7 +2160,7 @@ async fn test_retry_that_cannot_search_creates_nothing_and_counts_the_attempt() 
 
     fx.stub.fail_creates(Some("HTTP 500"));
     fx.service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect_err("The create fails");
     let record_id = fx.records(transaction)[0].id;
@@ -2221,6 +2230,13 @@ async fn sync_at_once(
     service: &SplitSyncService,
     transaction_ids: &[Uuid],
 ) -> Vec<master_of_coin_backend::errors::ApiResult<serde_json::Value>> {
+    let each: std::collections::HashSet<&Uuid> = transaction_ids.iter().collect();
+    for id in each {
+        // The choice is made once, before all of them start.
+        if service.sync_transaction(*id).await.is_ok() {
+            choose_new_entry(*id);
+        }
+    }
     let mut syncs = tokio::task::JoinSet::new();
     for id in transaction_ids.iter().copied() {
         let service = service.clone();
@@ -2264,8 +2280,8 @@ async fn test_server_and_worker_syncing_one_transaction_create_one_expense() {
     fx.stub.respond_after(SLOW_PROVIDER);
 
     let (server, worker) = tokio::join!(
-        fx.service.sync_transaction(transaction),
-        worker.sync_transaction(transaction),
+        fx.service.send_split(transaction),
+        worker.send_split(transaction),
     );
 
     server.expect("The server's sync succeeds");
@@ -2281,7 +2297,7 @@ async fn test_overlapping_sync_retry_and_edit_create_one_expense() {
     let transaction = fx.add_transaction("Dinner", "-58.40", "29.20", "2026-10-03T12:00:00Z");
     fx.stub.fail_creates(Some("HTTP 500"));
     fx.service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect_err("The first create fails, which leaves a record to retry");
     fx.stub.fail_creates(None);
@@ -2291,7 +2307,7 @@ async fn test_overlapping_sync_retry_and_edit_create_one_expense() {
     let (retry, edit, sync) = tokio::join!(
         fx.service.retry_failed_sync(record_id),
         fx.service.sync_on_update(transaction),
-        fx.service.sync_transaction(transaction),
+        fx.service.send_split(transaction),
     );
 
     assert_eq!(retry.expect("The retry succeeds").sync_status, "synced");
@@ -2317,7 +2333,7 @@ async fn test_overlapping_restore_and_sync_leave_one_expense() {
                 .expect("Failed to move the transaction");
         };
         fx.service
-            .sync_transaction(transaction)
+            .send_split(transaction)
             .await
             .expect("The first sync succeeds");
         set_deleted(true);
@@ -2330,7 +2346,7 @@ async fn test_overlapping_restore_and_sync_leave_one_expense() {
         fx.stub.respond_after(SLOW_PROVIDER);
 
         let (sync, restore) = tokio::join!(
-            fx.service.sync_transaction(transaction),
+            fx.service.send_split(transaction),
             fx.service.on_transaction_restored(transaction),
         );
 
@@ -2349,17 +2365,14 @@ async fn test_sync_after_an_abandoned_request_creates_no_second_expense() {
     fx.stub.respond_after(SLOW_PROVIDER);
 
     // Long enough to be past the search and inside the create.
-    tokio::time::timeout(
-        SLOW_PROVIDER * 3 / 2,
-        fx.service.sync_transaction(transaction),
-    )
-    .await
-    .expect_err("The first request is dropped before its sync ends");
+    tokio::time::timeout(SLOW_PROVIDER * 3 / 2, fx.service.send_split(transaction))
+        .await
+        .expect_err("The first request is dropped before its sync ends");
     assert_eq!(fx.stub.created_count(), 0, "Its create is still on the way");
 
     let result = fx
         .service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect("The next sync succeeds");
 
@@ -2401,7 +2414,7 @@ async fn test_a_failed_sync_releases_the_transaction() {
     let transaction = fx.add_transaction("Dinner", "-58.40", "29.20", "2026-10-03T12:00:00Z");
     fx.stub.fail_searches(Some("HTTP 503"));
     fx.service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect_err("The search fails");
     fx.stub.fail_searches(None);
@@ -2410,7 +2423,7 @@ async fn test_a_failed_sync_releases_the_transaction() {
     let other = fx.service_with_own_pool(3);
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        other.sync_transaction(transaction),
+        other.send_split(transaction),
     )
     .await
     .expect("The next sync must not wait for a lock nobody holds")
@@ -2464,11 +2477,8 @@ async fn test_delete_during_a_sync_deletes_the_expense_it_creates() {
         let transaction = fx.add_transaction("Dinner", "-58.40", "29.20", "2026-10-03T12:00:00Z");
         fx.stub.respond_after(SLOW_PROVIDER);
         let service = fx.service.clone();
-        let sync = start_until_creating(
-            &fx,
-            async move { service.sync_transaction(transaction).await },
-        )
-        .await;
+        let sync =
+            start_until_creating(&fx, async move { service.send_split(transaction).await }).await;
 
         fx.set_trashed(transaction, true);
         fx.service
@@ -2486,6 +2496,11 @@ async fn test_delete_during_a_sync_deletes_the_expense_it_creates() {
             .on_transaction_restored(transaction)
             .await
             .expect("The restore succeeds");
+        if provider_type == SplitProviderType::SplitPro {
+            // It has no undelete, and a new entry is for the user to pick.
+            assert_eq!(fx.stub.expense_ids(), [""; 0]);
+            fx.service.send_split(transaction).await.unwrap();
+        }
         fx.assert_one_linked_expense(transaction);
     }
 }
@@ -2497,11 +2512,7 @@ async fn test_delete_during_a_worker_sync_deletes_the_expense_it_creates() {
     let transaction = fx.add_transaction("Dinner", "-58.40", "29.20", "2026-10-03T12:00:00Z");
     fx.stub.respond_after(SLOW_PROVIDER);
     let worker = fx.service_with_own_pool(3).for_sync_run();
-    let sync = start_until_creating(
-        &fx,
-        async move { worker.sync_transaction(transaction).await },
-    )
-    .await;
+    let sync = start_until_creating(&fx, async move { worker.send_split(transaction).await }).await;
 
     fx.set_trashed(transaction, true);
     fx.service
@@ -2521,7 +2532,7 @@ async fn test_a_trashed_transaction_is_never_pushed() {
     let never_synced = fx.add_transaction("Coffee", "-7.10", "3.55", "2026-10-03T12:00:00Z");
     let synced = fx.add_transaction("Dinner", "-58.40", "29.20", "2026-10-03T12:00:00Z");
     fx.service
-        .sync_transaction(synced)
+        .send_split(synced)
         .await
         .expect("The first sync succeeds");
     let expense_id = fx.stub.expense_ids().remove(0);
@@ -2535,7 +2546,7 @@ async fn test_a_trashed_transaction_is_never_pushed() {
 
     for transaction in [never_synced, synced] {
         let results = [
-            fx.service.sync_transaction(transaction).await,
+            fx.service.send_split(transaction).await,
             fx.service.sync_on_update(transaction).await,
             fx.service
                 .resolve_mismatch(transaction, &expense_id, "push")
@@ -2570,11 +2581,8 @@ async fn test_expense_deletes_wait_for_the_running_sync_and_never_for_themselves
     let transaction = fx.add_transaction("Dinner", "-58.40", "29.20", "2026-10-03T12:00:00Z");
     fx.stub.respond_after(SLOW_PROVIDER);
     let service = fx.service.clone();
-    let sync = start_until_creating(
-        &fx,
-        async move { service.sync_transaction(transaction).await },
-    )
-    .await;
+    let sync =
+        start_until_creating(&fx, async move { service.send_split(transaction).await }).await;
 
     fx.service
         .release_expenses(transaction)
@@ -2625,7 +2633,7 @@ impl MatcherFixture {
         let transaction = self.add_transaction("Dinner", "-58.40", "29.20", "2026-10-03T12:00:00Z");
         self.stub.lose_create_responses(true);
         self.service
-            .sync_transaction(transaction)
+            .send_split(transaction)
             .await
             .expect_err("The lost response is reported as a failure");
         self.stub.lose_create_responses(false);
@@ -2682,6 +2690,11 @@ async fn test_delete_after_a_lost_create_response_deletes_the_expense() {
             .on_transaction_restored(transaction)
             .await
             .expect("The restore succeeds");
+        if provider_type == SplitProviderType::SplitPro {
+            // It has no undelete, and a new entry is for the user to pick.
+            assert_eq!(fx.stub.expense_ids(), [""; 0]);
+            fx.service.send_split(transaction).await.unwrap();
+        }
         fx.assert_one_linked_expense(transaction);
     }
 }
@@ -2744,10 +2757,7 @@ async fn test_delete_after_a_lost_create_never_deletes_a_lookalike() {
 async fn test_delete_after_a_lost_create_needs_a_single_match() {
     let fx = setup_matcher_fixture(SplitProviderType::Splitwise);
     let twin = fx.add_transaction("Dinner", "-58.40", "29.20", "2026-10-03T12:00:00Z");
-    fx.service
-        .sync_transaction(twin)
-        .await
-        .expect("The twin syncs");
+    fx.service.send_split(twin).await.expect("The twin syncs");
     let transaction = fx.trash_after_lost_create().await;
     fx.seed_lookalike("by-hand", "Dinner", "2026-10-03T12:00:00Z");
 
@@ -2817,7 +2827,7 @@ async fn test_delete_with_nothing_left_on_the_provider() {
     fx.stub.fail_searches(Some("HTTP 503"));
     let never_sent = fx.add_transaction("Taxi", "-12.40", "6.20", "2026-10-03T12:00:00Z");
     fx.service
-        .sync_transaction(never_sent)
+        .send_split(never_sent)
         .await
         .expect_err("The sync cannot search, so it creates nothing");
     fx.set_trashed(never_sent, true);
@@ -2844,7 +2854,7 @@ async fn test_trash_names_an_expense_that_may_be_a_leftover() {
     fx.stub.fail_searches(Some("HTTP 503"));
     let never_sent = fx.add_transaction("Taxi", "-12.40", "6.20", "2026-10-03T12:00:00Z");
     fx.service
-        .sync_transaction(never_sent)
+        .send_split(never_sent)
         .await
         .expect_err("The sync cannot search, so it creates nothing");
     fx.stub.fail_searches(None);
@@ -3055,6 +3065,7 @@ async fn test_swapping_the_person_after_a_lost_create_leaves_one_expense() {
     )
     .await
     .expect("The sync succeeds");
+    fx.service.send_split(transaction).await.unwrap();
 
     let expenses = fx.stub.expenses();
     assert_eq!(expenses.len(), 1, "{:?}", expenses);
@@ -3144,6 +3155,12 @@ async fn test_edit_after_a_create_that_did_not_land() {
     fx.edit(transaction, json!({ "amount": -40.00 }))
         .await
         .expect("The sync succeeds");
+    assert_eq!(
+        fx.stub.expense_ids(),
+        [""; 0],
+        "The edit made the choice stale"
+    );
+    fx.service.send_split(transaction).await.unwrap();
     let (id, _, cost, _) = fx.only_expense();
     assert_eq!(id, "stub-expense-2");
     assert_eq!(cost.parse::<BigDecimal>().unwrap(), BigDecimal::from(40));
@@ -3232,7 +3249,9 @@ async fn test_edit_after_a_lost_create_with_a_lookalike() {
     fx.service
         .retry_failed_sync(record.id)
         .await
-        .expect("With that one gone the expense is created");
+        .expect("With that one gone there is nothing to find");
+    assert_eq!(fx.stub.expense_ids(), [""; 0]);
+    fx.service.send_split(transaction).await.unwrap();
     fx.assert_one_linked_expense(transaction);
 }
 
@@ -3275,11 +3294,7 @@ impl MatcherFixture {
         self.stub.respond_after(SLOW_PROVIDER);
         let service = self.service.clone();
         let sync =
-            start_until_creating(
-                self,
-                async move { service.sync_transaction(transaction).await },
-            )
-            .await;
+            start_until_creating(self, async move { service.send_split(transaction).await }).await;
         let edited = self.edit(transaction, changes).await;
         [sync.await.unwrap(), edited]
     }
@@ -3383,6 +3398,7 @@ async fn test_swapping_the_person_during_the_first_sync_leaves_one_expense() {
 
     synced.expect_err("The split it synced is gone");
     edited.expect("The edit's own sync succeeds");
+    fx.service.send_split(transaction).await.unwrap();
     let people = fx.people_on_only_expense();
     assert!(people.contains(&snehith_external_id), "{people:?}");
     assert!(!people.contains(&fx.friend_external_id), "{people:?}");

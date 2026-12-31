@@ -1,5 +1,5 @@
 import { CheckCircle2, FileUp } from 'lucide-react';
-import { Fragment, useMemo, useState, type DragEvent } from 'react';
+import { Fragment, useMemo, useRef, useState, type DragEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { toApiError } from '@/api/client';
 import { JobStatus } from '@/api/types';
@@ -47,6 +47,7 @@ import { AlertKind } from '../alertKind';
 import { FormAlert } from '../FormAlert';
 import { Uncategorised } from '../Uncategorised';
 import { BulkSplit } from './BulkSplit';
+import { ImportLinksStatus, RowLinks } from '../links/ImportLinks';
 import { MatchIcon, MatchPicker } from './MatchPicker';
 import { SplitPicker, SplitToggle } from './SplitPicker';
 import { TransferPicker, TransferToggle } from './TransferPicker';
@@ -114,7 +115,10 @@ export function ImportDialog({
             imp.summary.total + links === 0 ||
             imp.summary.invalid > 0 ||
             imp.transfers.open > 0 ||
-            imp.splits.problems.length > 0
+            imp.splits.problems.length > 0 ||
+            imp.links.problems.length > 0 ||
+            imp.links.open > 0 ||
+            imp.links.looking
           }
           loading={imp.commit.isPending}
           onClick={() => imp.commit.mutate()}
@@ -250,6 +254,7 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
   const { selected, choices, transfers, splits } = imp.state;
   // One editor at a time, so a list of split rows stays a list.
   const [editing, setEditing] = useState<string | null>(null);
+  const table = useRef<HTMLDivElement>(null);
   // Rows with matches are decided one by one, so "select all" is about the others.
   const plain = imp.rows.filter((r) => !hasMatches(r));
   const all = plain.length > 0 && plain.every((r) => selected.has(r.temp_id));
@@ -339,7 +344,8 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
       ) : null}
       <BulkCategory imp={imp} options={categoryChoices} />
       <BulkSplit imp={imp} onApplied={() => setEditing(null)} />
-      <div className={styles.tableWrap}>
+      <ImportLinksStatus imp={imp} table={table} />
+      <div className={styles.tableWrap} ref={table}>
         <table className={styles.preview}>
           <thead>
             <tr>
@@ -494,6 +500,7 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
                           open={editing === r.temp_id}
                           onToggle={() => setEditing(editing === r.temp_id ? null : r.temp_id)}
                         />
+                        <RowLinks imp={imp} id={r.temp_id} currency={currency} />
                       </td>
                     </tr>
                   ) : null}
@@ -506,13 +513,20 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
       <p className={cx(styles.hint, styles.importStatus)} role="status">
         {imp.transfers.open
           ? `${imp.transfers.open} ${imp.transfers.open === 1 ? 'transfer is' : 'transfers are'} not finished. Pick the other account, then link a transaction or create one.`
-          : splitStatus(imp.splits.problems)}
+          : (splitStatus([...imp.splits.problems, ...imp.links.problems]) ?? linkStatus(imp.links))}
       </p>
       {imp.commit.isError && !toApiError(imp.commit.error).isDeclined ? (
         <FormAlert>{toApiError(imp.commit.error).message}</FormAlert>
       ) : null}
     </div>
   );
+}
+
+/** Why the import has to wait for the questions about Splitwise and SplitPro. */
+function linkStatus({ open, looking }: ImportApi['links']): string | null {
+  if (looking) return 'Looking for the same splits on your split provider.';
+  if (open) return 'Pick what to do with each split, then import.';
+  return null;
 }
 
 /** The first row whose split can't be imported, by name, and how many more there are. */

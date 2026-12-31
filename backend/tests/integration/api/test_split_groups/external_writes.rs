@@ -12,6 +12,7 @@ use master_of_coin_backend::services::external_writes::ConfirmedWrites;
 use master_of_coin_backend::services::external_writes::guard::GuardedProvider;
 use serde_json::Value;
 use std::path::Path;
+use std::sync::LazyLock;
 
 pub(super) const DATE: &str = "2026-12-01T12:00:00Z";
 
@@ -117,8 +118,13 @@ fn dinner(fx: &GroupFixture, amount: &str, shares: &[&str]) -> Value {
         "amount": amount,
         "date": DATE,
         "splits": splits(fx, shares),
+        "split_links": if shares.is_empty() { json!([]) } else { NEW_ENTRY.clone() },
     })
 }
+
+/// What a client sends to have a split added on Splitwise (#365).
+pub(super) static NEW_ENTRY: LazyLock<Value> =
+    LazyLock::new(|| json!([{ "provider_type": "splitwise", "action": "create" }]));
 
 fn owes(write: &Value) -> Vec<(String, Option<BigDecimal>, BigDecimal, Option<BigDecimal>)> {
     let number = |v: &Value| v.as_str().map(dec);
@@ -184,7 +190,7 @@ pub(super) fn fixture() -> GroupFixture {
 
 async fn synced(fx: &GroupFixture, title: &str, amount: &str) -> (Uuid, String) {
     let id = fx.add_transaction_with_group(title, amount, DATE, None, &fx.person_ids);
-    fx.service.sync_transaction(id).await.unwrap();
+    fx.service.send_split(id).await.unwrap();
     (id, fx.linked_expense_id(id).unwrap())
 }
 
@@ -338,7 +344,7 @@ async fn test_leaving_a_split_group_names_the_provider_group() {
     let fx = setup_group_fixture(GroupFixtureOptions::default());
     let api = Api::new(&fx).await;
     let id = fx.add_group_transaction("Massage", "-50.00", DATE);
-    fx.service.sync_transaction(id).await.unwrap();
+    fx.service.send_split(id).await.unwrap();
 
     let (writes, confirm) = api
         .ask(&call(
@@ -369,6 +375,8 @@ async fn test_every_path_to_a_provider_is_listed_before_it_writes() {
     let (resolved, resolved_expense) = synced(&fx, "Resolved", "-35.00").await;
     let (retried, _) = synced(&fx, "Retried", "-36.00").await;
     let unsynced = fx.add_transaction_with_group("Unsynced", "-37.00", DATE, None, &fx.person_ids);
+    fx.service.sync_transaction(unsynced).await.unwrap();
+    choose_new_entry(unsynced);
     let retried_record =
         SplitSyncRecordRepository::find_by_transaction_id(&fx.pool, retried).unwrap()[0].id;
     // Its remote delete failed, so deleting it for good still owes one.
@@ -391,6 +399,7 @@ async fn test_every_path_to_a_provider_is_listed_before_it_writes() {
         "currency": "EUR",
         "date": DATE,
         "payer_person_id": fx.person_ids[0],
+        "split_links": NEW_ENTRY.clone(),
         "expense_participants": [
             {"name": "Group Member 1", "external_user_id": fx.member_external_ids[0],
              "paid_share": "40.00", "owed_share": "20.00"},
@@ -576,24 +585,29 @@ async fn test_requests_without_the_header_are_not_affected() {
 
 /// SplitPro cannot undelete, so a restore there is a new expense, and is listed as one.
 #[tokio::test]
-async fn test_a_restore_without_undelete_is_listed_as_a_new_expense() {
+async fn test_a_restore_without_undelete_writes_nothing_to_confirm() {
     let fx = fixture();
     let (service, splitpro, _, nikil) = with_splitpro_nikil(&fx);
     let api = Api::with_service(&fx, service.clone()).await;
     let id = fx.add_transaction_with_group("Taxi", "-20.00", DATE, None, &[nikil]);
-    service.sync_transaction(id).await.unwrap();
+    service.send_split(id).await.unwrap();
     let path = format!("/transactions/{}", id);
     let trash = call(Method::DELETE, path.clone(), json!(null));
     assert_status(&api.send(&trash, None).await, 200);
 
     let restore = call(Method::POST, path + "/restore", json!(null));
-    let (writes, confirm) = api.ask(&restore).await;
-    assert_eq!(writes[0]["summary"], "Add “Taxi” to SplitPro");
-    assert_eq!(owes(&writes[0])[0].0, "Nikil");
+    assert_status(&api.send(&restore, Some("ask")).await, 200);
     assert_eq!(splitpro.created_count(), 1);
 
-    assert_status(&api.send(&restore, Some(&confirm)).await, 200);
-    assert_eq!(splitpro.created_count(), 2);
+    // It is asked about in Links to review instead, with why.
+    let list = call(Method::GET, "/split-links", json!(null));
+    let waiting: Vec<Value> = extract_json(api.send(&list, None).await);
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0]["title"], "Taxi");
+    assert_eq!(
+        waiting[0]["detail"],
+        "The expense it was linked to was deleted there"
+    );
 }
 
 /// Editing what a friend paid changes the expense details and the transaction. As one
@@ -617,6 +631,7 @@ async fn test_expense_details_and_the_transaction_are_confirmed_together() {
             "title": "Tickets", "amount": -20.0, "total_cost": 40.0, "currency": "EUR",
             "date": DATE, "payer_person_id": fx.person_ids[0],
             "expense_participants": shares("40.00", "20.00", "20.00"),
+            "split_links": NEW_ENTRY.clone(),
         }),
     );
     let created = api.send(&create, None).await;
@@ -665,6 +680,8 @@ async fn test_a_bulk_sync_lists_its_writes_and_the_job_keeps_to_them() {
     let fx = fixture();
     let api = Api::new(&fx).await;
     let new = fx.add_transaction_with_group("New", "-21.00", DATE, None, &fx.person_ids);
+    fx.service.sync_transaction(new).await.unwrap();
+    choose_new_entry(new);
     let (drifted, expense) = synced(&fx, "Drifted", "-22.00").await;
     let mut there = fx.stub.expenses()[0].clone();
     there.users[1].owed_share = "1.00".to_string();

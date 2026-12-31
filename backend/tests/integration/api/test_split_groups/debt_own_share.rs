@@ -41,7 +41,7 @@ async fn add_bill(fx: &GroupFixture, shares: &Shares, user_last: bool) -> Uuid {
 }
 
 async fn sync(fx: &GroupFixture, id: Uuid, expected_status: &str) {
-    let result = fx.service.sync_transaction(id).await.unwrap();
+    let result = fx.service.send_split(id).await.unwrap();
     assert_eq!(result["status"], expected_status, "{result}");
     assert_eq!(amount_of(fx, id), dec("-30.00"), "after {expected_status}");
     let splits = stored_splits(&fx.pool, id);
@@ -91,7 +91,7 @@ async fn test_a_bill_whose_create_got_no_answer_keeps_the_users_share() {
         let fx = fixture(SplitProviderType::Splitwise);
         let id = add_bill(&fx, &shares, user_last).await;
         fx.stub.lose_create_responses(true);
-        fx.service.sync_transaction(id).await.unwrap_err();
+        fx.service.send_split(id).await.unwrap_err();
         fx.stub.lose_create_responses(false);
 
         sync(&fx, id, "linked").await;

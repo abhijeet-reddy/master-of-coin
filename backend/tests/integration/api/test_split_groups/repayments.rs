@@ -85,7 +85,7 @@ fn change(fx: &GroupFixture, change: impl FnOnce(&mut ExternalExpenseDetail)) ->
 /// The drift check, a second sync and a pull all find nothing to do.
 async fn assert_settled(fx: &GroupFixture, id: Uuid) {
     assert_eq!(counts(&check(fx).await), [1, 0, 0, 0]);
-    let again = fx.service.sync_transaction(id).await.unwrap();
+    let again = fx.service.send_split(id).await.unwrap();
     assert_eq!(again["status"], "synced");
 
     let before = (amount_of(fx, id), stored_splits(&fx.pool, id));
@@ -103,7 +103,7 @@ async fn test_a_payment_for_two_people_sends_each_their_own_share() {
     let (arya, bran) = (fx.person_ids[0], fx.person_ids[1]);
     let id = add_repayment(&fx, "60.00", &[(arya, "20.00"), (bran, "40.00")]);
 
-    fx.service.sync_transaction(id).await.unwrap();
+    fx.service.send_split(id).await.unwrap();
 
     let ids = &fx.member_external_ids;
     let expected = paid_back(&fx, "60.00", &[(&ids[0], "20.00"), (&ids[1], "40.00")]);
@@ -118,7 +118,7 @@ async fn test_a_part_or_all_of_a_payment_sends_only_the_share() {
             let fx = fixture(provider);
             let id = add_repayment(&fx, "60.00", &[(fx.person_ids[0], share)]);
 
-            fx.service.sync_transaction(id).await.unwrap();
+            fx.service.send_split(id).await.unwrap();
 
             let expected = paid_back(&fx, share, &[(&fx.member_external_ids[0], share)]);
             assert_eq!(only_expense(&fx.stub), expected, "{provider}");
@@ -139,13 +139,13 @@ async fn test_each_provider_gets_only_its_own_part_of_a_payment() {
             label_with_group(&fx, id);
         }
 
-        service.sync_transaction(id).await.unwrap();
+        service.send_split(id).await.unwrap();
 
         let expected = paid_back(&fx, "20.00", &[(&fx.member_external_ids[0], "20.00")]);
         assert_eq!(only_expense(&fx.stub), expected, "grouped: {grouped}");
         let expected = paid_back(&fx, "35.00", &[("sp-nikil", "35.00")]);
         assert_eq!(only_expense(&splitpro), expected, "grouped: {grouped}");
-        let again = service.sync_transaction(id).await.unwrap();
+        let again = service.send_split(id).await.unwrap();
         assert_eq!(again["status"], "synced", "{again}");
     }
 }
@@ -185,7 +185,7 @@ async fn test_only_the_linked_persons_part_of_a_payment_is_sent() {
         )
         .unwrap();
 
-        fx.service.sync_transaction(id).await.unwrap();
+        fx.service.send_split(id).await.unwrap();
 
         let expected = paid_back(&fx, "20.00", &[(&fx.member_external_ids[0], "20.00")]);
         assert_eq!(only_expense(&fx.stub), expected, "grouped: {grouped}");
@@ -202,7 +202,7 @@ async fn test_a_person_unlinked_after_the_sync_is_not_dropped_from_the_expense()
     let fx = fixture(SplitProviderType::Splitwise);
     let (arya, bran) = (fx.person_ids[0], fx.person_ids[1]);
     let id = add_repayment(&fx, "60.00", &[(arya, "20.00"), (bran, "40.00")]);
-    fx.service.sync_transaction(id).await.unwrap();
+    fx.service.send_split(id).await.unwrap();
     let sent = only_expense(&fx.stub);
     diesel::delete(person_split_configs::table.filter(person_split_configs::person_id.eq(bran)))
         .execute(&mut fx.pool.get().unwrap())
@@ -224,7 +224,7 @@ async fn test_editing_the_shares_of_a_payment_updates_its_expense() {
     let (arya, bran) = (fx.person_ids[0], fx.person_ids[1]);
     let ids = &fx.member_external_ids;
     let id = add_repayment(&fx, "60.00", &[(arya, "20.00"), (bran, "40.00")]);
-    fx.service.sync_transaction(id).await.unwrap();
+    fx.service.send_split(id).await.unwrap();
 
     let edit = json!([
         { "person_id": arya, "amount": 12.5 },
@@ -252,13 +252,13 @@ async fn test_editing_the_shares_of_a_payment_updates_its_expense() {
 async fn test_a_sync_finds_an_expense_by_the_share_not_the_payment() {
     let fx = fixture(SplitProviderType::Splitwise);
     let first = add_repayment(&fx, "20.00", &[(fx.person_ids[0], "20.00")]);
-    fx.service.sync_transaction(first).await.unwrap();
+    fx.service.send_split(first).await.unwrap();
     let mut theirs = fx.stub.expenses().remove(0);
     theirs.external_expense_id = "theirs".to_string();
     fx.stub.seed_expense(theirs);
 
     let id = add_repayment(&fx, "60.00", &[(fx.person_ids[0], "20.00")]);
-    let answer = fx.service.sync_transaction(id).await.unwrap();
+    let answer = fx.service.send_split(id).await.unwrap();
 
     assert_eq!(answer["status"], "linked");
     assert_eq!(fx.linked_expense_id(id).as_deref(), Some("theirs"));
@@ -270,7 +270,7 @@ async fn test_an_expense_sent_with_the_whole_payment_is_drifted_and_a_push_corre
     let fx = fixture(SplitProviderType::Splitwise);
     let (me, friend) = (&fx.payer_external_id, &fx.member_external_ids[0]);
     let id = add_repayment(&fx, "60.00", &[(fx.person_ids[0], "20.00")]);
-    fx.service.sync_transaction(id).await.unwrap();
+    fx.service.send_split(id).await.unwrap();
     let expense_id = change(&fx, |expense| {
         expense.cost = "60.00".to_string();
         set_shares(expense, me, "0.00", "60.00");
@@ -282,7 +282,7 @@ async fn test_an_expense_sent_with_the_whole_payment_is_drifted_and_a_push_corre
     let item = &report.drifted[0];
     assert_eq!(item.local_amount, "60.00");
     assert_eq!(item.local_total.as_deref(), Some("20.00"));
-    let answer = fx.service.sync_transaction(id).await.unwrap();
+    let answer = fx.service.send_split(id).await.unwrap();
     assert_eq!(answer["status"], "mismatch");
     assert_eq!(answer["local_total"], "20.00");
     assert_eq!(answer["totals_differ"], true);
@@ -307,7 +307,7 @@ async fn test_pulling_a_part_payment_changes_the_share_and_keeps_the_payment() {
     let (me, friend) = (&fx.payer_external_id, &fx.member_external_ids[0]);
     let person = fx.person_ids[0];
     let id = add_repayment(&fx, "60.00", &[(person, "20.00")]);
-    fx.service.sync_transaction(id).await.unwrap();
+    fx.service.send_split(id).await.unwrap();
     let set = |cost: &str, mine: (&str, &str), theirs: (&str, &str)| {
         change(&fx, |expense| {
             expense.cost = cost.to_string();
@@ -339,7 +339,7 @@ async fn test_a_part_payment_whose_create_got_no_answer_is_found_again() {
     let fx = fixture(SplitProviderType::Splitwise);
     let id = add_repayment(&fx, "60.00", &[(fx.person_ids[0], "20.00")]);
     fx.stub.lose_create_responses(true);
-    fx.service.sync_transaction(id).await.unwrap_err();
+    fx.service.send_split(id).await.unwrap_err();
     fx.stub.lose_create_responses(false);
     set_split(&fx, id, fx.person_ids[0], "30.00");
 

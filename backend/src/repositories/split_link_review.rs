@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use bigdecimal::BigDecimal;
 use diesel::prelude::*;
 use uuid::Uuid;
 
@@ -17,6 +18,7 @@ use crate::{
         split_sync_records, transaction_splits, transactions,
     },
     services::external_writes::provider_name,
+    services::split_comparison::is_repayment,
     types::{AccountType, CurrencyCode, SplitProviderType},
     utils::decimal::money_string,
 };
@@ -70,7 +72,8 @@ fn parts_conn(conn: &mut PgConnection, transaction_id: Uuid) -> ApiResult<HashMa
 }
 
 /// Write down what to do with a transaction's split, in the database transaction that saves
-/// it. `None` states nothing: a choice made before this edit is then asked again.
+/// it. A provider without a stated choice is asked about later, in Links to review. `None` is
+/// an edit that states nothing: a choice made before it is then asked again.
 pub fn store_conn(
     conn: &mut PgConnection,
     user_id: Uuid,
@@ -98,11 +101,8 @@ pub fn store_conn(
             t::attempted.eq(false),
         ))
         .execute(conn)?;
-        return Ok(());
+        return ask_unstated_conn(conn, user_id, transaction_id, &parts, &HashSet::new());
     };
-    if links.is_empty() {
-        return Ok(());
-    }
 
     let mut stated = HashSet::new();
     for link in links {
@@ -161,7 +161,103 @@ pub fn store_conn(
             ))
             .execute(conn)?;
     }
+    ask_unstated_conn(conn, user_id, transaction_id, &parts, &stated)
+}
+
+/// List each provider nobody said anything about. Not one that has its expense, that it is
+/// kept off, or that a push would be refused on because somebody is not on any provider.
+fn ask_unstated_conn(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    transaction_id: Uuid,
+    parts: &HashMap<Uuid, Part>,
+    stated: &HashSet<SplitProviderType>,
+) -> ApiResult<()> {
+    let open: Vec<(&Uuid, &Part)> = parts
+        .iter()
+        .filter(|(_, part)| !part.is_linked && !stated.contains(&part.provider_type))
+        .collect();
+    if open.is_empty() {
+        return Ok(());
+    }
+    let (amount, account_type) = transactions::table
+        .find(transaction_id)
+        .inner_join(accounts::table)
+        .select((transactions::amount, accounts::type_))
+        .first::<(BigDecimal, AccountType)>(conn)?;
+    let splits = transaction_splits::table
+        .filter(transaction_splits::transaction_id.eq(transaction_id))
+        .select((transaction_splits::id, transaction_splits::sync_skipped))
+        .load::<(Uuid, bool)>(conn)?;
+    let somebody_is_nowhere = splits
+        .iter()
+        .any(|(id, _)| parts.values().all(|part| !part.split_ids.contains(id)));
+    if somebody_is_nowhere && !is_repayment(&amount, account_type) {
+        return Ok(());
+    }
+    for (provider_id, part) in open {
+        let kept_here = splits
+            .iter()
+            .filter(|(id, _)| part.split_ids.contains(id))
+            .all(|(_, skipped)| *skipped);
+        if !kept_here {
+            ask_conn(
+                conn,
+                user_id,
+                transaction_id,
+                *provider_id,
+                ReviewReason::NotAsked,
+                None,
+            )?;
+        }
+    }
     Ok(())
+}
+
+/// List it, unless it is listed already: what is known about it stays.
+fn ask_conn(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    transaction_id: Uuid,
+    split_provider_id: Uuid,
+    reason: ReviewReason,
+    detail: Option<&str>,
+) -> ApiResult<()> {
+    diesel::insert_into(t::table)
+        .values((
+            t::user_id.eq(user_id),
+            t::transaction_id.eq(transaction_id),
+            t::split_provider_id.eq(split_provider_id),
+            t::reason.eq(reason.as_str()),
+            t::detail.eq(detail),
+        ))
+        .on_conflict((t::transaction_id, t::split_provider_id))
+        .do_nothing()
+        .execute(conn)?;
+    Ok(())
+}
+
+/// Ask what to do with this split on one provider.
+pub fn ask(
+    pool: &DbPool,
+    user_id: Uuid,
+    transaction_id: Uuid,
+    split_provider_id: Uuid,
+    reason: ReviewReason,
+    detail: Option<&str>,
+) -> ApiResult<()> {
+    let mut conn = pool.get().map_err(|e| {
+        tracing::error!("Failed to get DB connection: {}", e);
+        ApiError::Internal
+    })?;
+    ask_conn(
+        &mut conn,
+        user_id,
+        transaction_id,
+        split_provider_id,
+        reason,
+        detail,
+    )
 }
 
 pub fn find(
@@ -302,6 +398,28 @@ pub async fn list_waiting(pool: &DbPool, user_id: Uuid) -> ApiResult<Vec<Waiting
             });
         }
         Ok(waiting)
+    })
+    .await
+}
+
+/// Without the transactions that only wait for an answer: syncing them does nothing.
+pub async fn without_unanswered(pool: &DbPool, transaction_ids: Vec<Uuid>) -> ApiResult<Vec<Uuid>> {
+    if transaction_ids.is_empty() {
+        return Ok(transaction_ids);
+    }
+    super::in_transaction(pool, "find split links to carry out", move |conn| {
+        let mut answered: HashMap<Uuid, bool> = HashMap::new();
+        for (id, has_choice) in t::table
+            .filter(t::transaction_id.eq_any(&transaction_ids))
+            .select((t::transaction_id, t::choice.is_not_null()))
+            .load::<(Uuid, bool)>(conn)?
+        {
+            *answered.entry(id).or_default() |= has_choice;
+        }
+        Ok(transaction_ids
+            .into_iter()
+            .filter(|id| answered.get(id) != Some(&false))
+            .collect())
     })
     .await
 }

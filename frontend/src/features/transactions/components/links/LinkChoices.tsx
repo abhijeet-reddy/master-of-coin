@@ -1,10 +1,10 @@
 import { useId } from 'react';
-import { CloudOff, ExternalLink, LoaderCircle, RotateCw } from 'lucide-react';
+import { CircleSlash, CloudOff, ExternalLink, LoaderCircle, RotateCw } from 'lucide-react';
 import type { MatchSuggestion } from '@/api/types';
 import { providerLabel } from '@/features/people/lib/splitLink';
 import { DateStyle, toNumber } from '@/lib/format';
 import { usePreferences } from '@/lib/preferences';
-import { Badge, Button, ControlSize, cx, Money, SignDisplay, Tone } from '@/ui';
+import { Badge, Button, ButtonVariant, ControlSize, cx, Money, SignDisplay, Tone } from '@/ui';
 import {
   choicesTitle,
   chosenOf,
@@ -25,10 +25,23 @@ export interface LinkChoicesProps {
   onRetry?: () => void;
   /** A save was refused because this is still open. */
   missing?: boolean;
+  /** One line with what was picked, for a list of many. */
+  folded?: boolean;
+  onUnfold?: () => void;
+  onFold?: () => void;
 }
 
 /** Asks whether a split is already on one provider. Used wherever a split can be saved. */
-export function LinkChoices({ part, currency, onChange, onRetry, missing }: LinkChoicesProps) {
+export function LinkChoices({
+  part,
+  currency,
+  onChange,
+  onRetry,
+  missing,
+  folded,
+  onUnfold,
+  onFold,
+}: LinkChoicesProps) {
   const name = useId();
   const provider = providerLabel(part.provider);
   const { now, value } = part;
@@ -50,6 +63,17 @@ export function LinkChoices({ part, currency, onChange, onRetry, missing }: Link
         ) : null}
       </div>
     );
+  if (part.state === LinkState.Blocked)
+    return (
+      <div className={styles.box} data-tone="warn" role="status">
+        <p className={styles.line}>
+          <CircleSlash aria-hidden />
+          <span>
+            <b>This can&apos;t be sent to {provider}.</b> {now?.message}
+          </span>
+        </p>
+      </div>
+    );
   if (!now)
     return (
       <div className={styles.box} role="status">
@@ -60,12 +84,35 @@ export function LinkChoices({ part, currency, onChange, onRetry, missing }: Link
       </div>
     );
 
+  if (folded && value)
+    return (
+      <div className={cx(styles.box, styles.folded)}>
+        <p className={styles.result}>
+          <Outcome part={part} currency={currency} />
+        </p>
+        <Button
+          size={ControlSize.Sm}
+          variant={ButtonVariant.Ghost}
+          aria-label={`Change what happens on ${provider}`}
+          onClick={onUnfold}
+        >
+          Change
+        </Button>
+      </div>
+    );
+
   const title = choicesTitle(now);
   return (
     <div className={styles.box} data-tone={value ? undefined : missing ? 'crit' : 'warn'}>
       <div className={styles.top}>
         <h3 className={styles.title}>{title}</h3>
-        {value ? null : <Badge tone={Tone.Warn}>Pick one</Badge>}
+        {!value ? (
+          <Badge tone={Tone.Warn}>Pick one</Badge>
+        ) : onFold ? (
+          <Button size={ControlSize.Sm} variant={ButtonVariant.Ghost} onClick={onFold}>
+            Done
+          </Button>
+        ) : null}
       </div>
       {now.not_compared > 0 ? (
         <p className={styles.result}>

@@ -23,6 +23,8 @@ export enum LinkState {
   Checking = 'checking',
   Ready = 'ready',
   Down = 'down',
+  /** It can't be sent, whatever is picked. The message says why. */
+  Blocked = 'blocked',
 }
 
 /** The question about one provider, as it is on screen. */

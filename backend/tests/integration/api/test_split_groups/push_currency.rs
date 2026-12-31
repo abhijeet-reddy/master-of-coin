@@ -24,7 +24,7 @@ async fn test_a_push_fixes_an_expense_in_another_currency() {
     for provider in BOTH {
         let fx = fixture(provider);
         let id = add_split(&fx, "-100.00", "50.00");
-        fx.service.sync_transaction(id).await.unwrap();
+        fx.service.send_split(id).await.unwrap();
         to_dollars(&fx);
         assert_eq!(counts(&check(&fx).await), [0, 1, 0, 0]);
 

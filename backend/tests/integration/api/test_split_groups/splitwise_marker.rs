@@ -200,10 +200,7 @@ impl Scene {
     }
 
     async fn create(&self) {
-        self.service
-            .sync_transaction(self.transaction)
-            .await
-            .unwrap();
+        self.service.send_split(self.transaction).await.unwrap();
         assert_eq!(self.splitwise.creates.lock().unwrap().len(), 1);
     }
 
@@ -302,11 +299,7 @@ async fn test_an_update_of_a_linked_expense_does_not_add_the_marker() {
         .lock()
         .unwrap()
         .insert(4_000_001, HashMap::from(by_a_friend));
-    scene
-        .service
-        .sync_transaction(scene.transaction)
-        .await
-        .unwrap();
+    scene.service.send_split(scene.transaction).await.unwrap();
     assert_eq!(
         scene.fx.linked_expense_id(scene.transaction).as_deref(),
         Some("4000001"),

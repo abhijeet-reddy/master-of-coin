@@ -147,6 +147,37 @@ label.opt:has(input:focus-visible) {
   outline-offset: 2px;
 }
 
+/* In the import review: under a row's split, and one line for all of them above the table. */
+.rowLinks {
+  scroll-margin-top: 48px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1px;
+}
+.folded {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  padding-block: 6px;
+}
+.todo {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 12px;
+  min-height: 48px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--pos);
+  background: var(--panel-2);
+  font: 400 var(--t-small) / 1.45 var(--sans);
+}
+.todo[data-open] {
+  border-left-color: var(--warn);
+}
+.todo p {
+  margin: 0;
+}
+
 /* On the Transactions page, while something waits. */
 .notice {
   display: flex;
@@ -284,7 +315,9 @@ label.opt:has(input:focus-visible) {
   .bar {
     bottom: calc(var(--bottom-h) + env(safe-area-inset-bottom));
   }
-  .box > button {
+  .box > button,
+  .top > button,
+  .todo button {
     min-height: 44px;
   }
 }

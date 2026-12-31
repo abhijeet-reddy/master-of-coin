@@ -635,19 +635,89 @@ async fn test_a_choice_that_makes_no_sense_is_refused() {
     assert!(review.detail.unwrap().contains("not shared with anybody"));
 }
 
-/// Until the last part of #365, a request that states nothing does what it always did.
+/// The rule of #365: nothing is linked and nothing is added unless somebody said so. A
+/// client that doesn't is told that it waits.
 #[tokio::test]
-async fn test_a_save_without_a_choice_works_as_before() {
+async fn test_a_save_that_states_nothing_waits_in_the_list() {
     let fx = fixture();
     let api = Api::new(&fx).await;
     seed_payment(&fx, "same", "Settle up", "50.00");
-    let response = api.send(&create(payment(&fx, "50.00")), None).await;
-    assert_status(&response, 201);
-    let body: Value = extract_json(response);
-    assert!(body.get("split_links").is_none());
-    let id: Uuid = body["id"].as_str().unwrap().parse().unwrap();
-    assert_eq!(fx.linked_expense_id(id).as_deref(), Some("same"));
+    let asked = Some(("not_asked".to_string(), false));
+
+    let (id, result) = saved(api.send(&create(payment(&fx, "50.00")), Some("ask")).await);
+    assert_eq!(
+        result,
+        json!({ "provider_type": "splitwise", "status": "waiting" })
+    );
+    assert_eq!(waiting(&fx, id), asked);
+
+    // Neither an edit nor the Sync button picks something.
+    let path = format!("/transactions/{id}");
+    let edit = call(Method::PUT, &path, json!({ "title": "Other" }));
+    assert_status(&api.send(&edit, Some("ask")).await, 200);
+    let sync = call(Method::POST, format!("{path}/sync-split"), Value::Null);
+    let answer: Value = extract_json(api.send(&sync, Some("ask")).await);
+    assert_eq!(answer["status"], "needs_review");
+    assert_eq!(waiting(&fx, id), asked);
+    assert_eq!(fx.linked_expense_id(id), None);
+
+    let debt = json!({
+        "title": "Dinner", "amount": -20.0, "date": DATE,
+        "payer_person_id": fx.person_ids[0], "currency": "EUR",
+    });
+    let save = call(Method::POST, "/debt-transactions", debt);
+    let (debt, _) = saved(api.send(&save, Some("ask")).await);
+    assert_eq!(waiting(&fx, debt), asked);
+
+    let mut skipped = payment(&fx, "50.00");
+    skipped["skip_split_sync"] = json!(true);
+    let (skipped, _) = saved(api.send(&create(skipped), Some("ask")).await);
+    assert_eq!(waiting(&fx, skipped), None);
+    assert_eq!(sent(&fx.stub), [0; 4]);
+}
+
+/// A transaction from before the update isn't listed until somebody touches it.
+#[tokio::test]
+async fn test_an_old_split_is_listed_once_it_is_synced_by_hand() {
+    let fx = fixture();
+    let people = &fx.person_ids[..1];
+    let id = fx.add_transaction_with_group("Old", "-20.00", DATE, None, people);
     assert_eq!(waiting(&fx, id), None);
+    let answer = fx.service.sync_transaction(id).await.unwrap();
+    assert_eq!(answer["status"], "needs_review");
+    assert_eq!(waiting(&fx, id), Some(("not_asked".to_string(), false)));
+    assert_eq!(sent(&fx.stub), [0; 4]);
+}
+
+/// The linked expense was deleted on the provider. A sync used to add a new one.
+#[tokio::test]
+async fn test_an_expense_that_was_deleted_there_is_asked_about() {
+    let fx = fixture();
+    let api = Api::new(&fx).await;
+    let mut debt = json!({
+        "title": "Dinner", "amount": -20.0, "date": DATE,
+        "payer_person_id": fx.person_ids[0], "currency": "EUR",
+    });
+    debt["split_links"] = json!([plain("create")]);
+    let own = with_links(payment(&fx, "50.00"), json!([plain("create")]));
+    for save in [create(own), call(Method::POST, "/debt-transactions", debt)] {
+        let (id, _) = saved(api.send(&save, None).await);
+        fx.stub.take_expense(&fx.linked_expense_id(id).unwrap());
+        let before = sent(&fx.stub);
+
+        let answer = fx.service.sync_transaction(id).await.unwrap();
+
+        assert_eq!(answer["status"], "needs_review");
+        assert_eq!(sent(&fx.stub), before);
+        assert_eq!(waiting(&fx, id), Some(("link_failed".to_string(), false)));
+        let row = &read(&api, "/split-links").await[0];
+        assert_eq!(row["transaction_id"], json!(id));
+        let answer = json!([{ "id": row["id"], "action": "create" }]);
+        let ended: Vec<Value> = extract_json(api.send(&resolve(answer), None).await);
+        assert_eq!(ended[0]["status"], "synced");
+        assert!(fx.linked_expense_id(id).is_some());
+        assert!(read(&api, "/split-links").await.is_empty());
+    }
 }
 
 fn get(path: &str) -> Call {

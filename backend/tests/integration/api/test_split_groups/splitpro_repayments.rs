@@ -313,7 +313,7 @@ impl Scene {
         let fx = &self.fx;
         let report = check_with(fx, vec![self.provider.clone()]).await;
         assert_eq!(counts(&report), [1, 0, 0, 0], "{:?}", report.drifted);
-        let again = fx.service.sync_transaction(id).await.unwrap();
+        let again = fx.service.send_split(id).await.unwrap();
         assert_eq!(again["status"], "synced", "{again}");
 
         let stored = || (amount_of(fx, id), stored_splits(&fx.pool, id));
@@ -332,7 +332,7 @@ async fn test_splitpro_takes_a_payment_for_two_people_as_one_expense() {
     let scene = Scene::new(&[ARYA, BRAN]).await;
     let id = scene.add_payment();
 
-    let result = scene.fx.service.sync_transaction(id).await.unwrap();
+    let result = scene.fx.service.send_split(id).await.unwrap();
 
     assert_eq!(result["status"], "created", "{result}");
     let mut saved = scene.splitpro.saved();
@@ -350,7 +350,7 @@ async fn test_splitpro_takes_a_payment_for_two_people_as_one_expense() {
 async fn test_editing_deleting_and_restoring_a_payment_keeps_splitpro_balances_right() {
     let scene = Scene::new(&[ARYA, BRAN]).await;
     let id = scene.add_payment();
-    scene.fx.service.sync_transaction(id).await.unwrap();
+    scene.fx.service.send_split(id).await.unwrap();
 
     // Down to one person the expense has one payer again, and then two once more.
     for (splits, balances) in [
@@ -368,6 +368,12 @@ async fn test_editing_deleting_and_restoring_a_payment_keeps_splitpro_balances_r
     assert_eq!(scene.splitpro.balances(), [0, 0]);
 
     restore(&scene.fx, id).await.unwrap();
+    assert_eq!(
+        scene.splitpro.balances(),
+        [0, 0],
+        "a new one is asked about"
+    );
+    scene.fx.service.send_split(id).await.unwrap();
     assert_eq!(scene.splitpro.balances(), [-2500, -3500]);
     scene.assert_settled(id).await;
 }
@@ -386,7 +392,7 @@ async fn test_a_drift_check_sees_everyone_on_a_splitpro_expense() {
             &scene.fx.person_ids[..2],
         );
 
-        scene.fx.service.sync_transaction(id).await.unwrap();
+        scene.fx.service.send_split(id).await.unwrap();
 
         assert_eq!(scene.splitpro.balances(), [3000, 3000]);
         scene.assert_settled(id).await;
@@ -412,7 +418,7 @@ async fn test_a_sync_links_money_received_that_was_entered_on_splitpro() {
         &[(people[0], "20.00"), (people[1], "20.00")],
     );
 
-    let result = scene.fx.service.sync_transaction(id).await.unwrap();
+    let result = scene.fx.service.send_split(id).await.unwrap();
 
     assert_eq!(result["status"], "linked", "{result}");
     assert_eq!(scene.splitpro.saved().len(), 1);

@@ -390,7 +390,7 @@ async fn test_a_linked_expense_is_not_offered_to_another_transaction() {
         let before = scene.preview_one(own.clone()).await;
         assert_eq!(before["preselected"], link_to("taken"));
 
-        scene.fx.service.sync_transaction(id).await.unwrap();
+        scene.fx.service.send_split(id).await.unwrap();
         assert_eq!(scene.fx.linked_expense_id(id).as_deref(), Some("taken"));
         scene.forget_reads();
 
@@ -476,7 +476,7 @@ async fn test_what_a_sync_writes_is_an_exact_match() {
         ] {
             let old = fixture(provider);
             let id = add_split(&old, amount, stored);
-            old.service.sync_transaction(id).await.unwrap();
+            old.service.send_split(id).await.unwrap();
             let scene = Scene::with(fixture_like(&old));
             let mut row = scene.row("r", amount, &[share]);
             row["date"] = json!("2026-12-01T12:00:00Z");

@@ -37,7 +37,8 @@ function review(fail = false) {
   apiClient.defaults.adapter = async (config) => {
     if (config.method === 'post') sent.push(JSON.parse(config.data as string) as BankImportRequest);
     if (fail) throw new Error('dinner: refused');
-    const data = { job_id: 'job-1', status: 'COMPLETED', total_items: 3 };
+    const job = { job_id: 'job-1', status: 'COMPLETED', total_items: 3 };
+    const data = config.url === '/people' ? [] : job;
     return { data, status: 200, statusText: 'OK', headers: {}, config };
   };
   const client = new QueryClient();

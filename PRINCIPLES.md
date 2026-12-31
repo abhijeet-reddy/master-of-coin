@@ -36,6 +36,16 @@ is expected to. Updating a transaction updates the corresponding expense. Removi
 split deletes it. Moving a transaction out of a group moves the expense out of that group.
 The local ledger is not permitted to quietly disagree with the remote one.
 
+**No link is made, and no entry is added, that the user has not seen or the client has not
+stated.** A split the user keeps in Master of Coin only, or has not answered yet, is not out
+of sync: it is listed in Links to review until it is answered. A difference the user accepted
+by linking is not out of sync either, until an amount or a share changes on either side.
+
+> "let's go with A and rest looks good."
+
+2026-12-31, on the design of
+[#365](https://github.com/abhijeet-reddy/master-of-coin/issues/365)
+
 ### Corollary, which is code and is load-bearing
 
 "Always in sync" must never be read as "fire the remote change optimistically". The

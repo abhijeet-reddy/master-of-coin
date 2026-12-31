@@ -28,7 +28,6 @@ use crate::repositories::bank_sync::{
     ImportOutcomes, LinkExistingRow, LinkRefusal, LinkedImportOutcome, LinkedImportRow, RowFailure,
 };
 use crate::repositories::transfer::CreatedRow;
-use crate::services::bulk_sync_service::MISMATCH_KEPT;
 use crate::services::external_writes::{ConfirmedWrites, guard::GuardedProvider};
 use crate::services::split_sync_service::SplitSyncService;
 use crate::services::transaction_service;
@@ -309,7 +308,9 @@ pub async fn import(
                     .filter(|(_, row)| row.is_split())
                     .filter_map(|(item, _)| item.transaction_id)
                     .collect();
-                repositories::transaction::split_with_linked_people(pool, split).await?
+                let split =
+                    repositories::transaction::split_with_linked_people(pool, split).await?;
+                repositories::split_link_review::without_unanswered(pool, split).await?
             }
             None => Vec::new(),
         };
@@ -342,7 +343,6 @@ pub async fn import(
 /// stands whatever happens here: `Err` is the reason to show, and the sync record keeps it.
 async fn sync_split(service: &SplitSyncService, transaction_id: Uuid) -> Result<(), String> {
     match service.sync_after_save(transaction_id).await {
-        Ok(result) if result["status"] == "mismatch" => Err(MISMATCH_KEPT.to_string()),
         Ok(_) => Ok(()),
         Err(e) => {
             tracing::warn!(

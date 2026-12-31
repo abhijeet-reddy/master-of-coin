@@ -109,13 +109,13 @@ async fn pull(fx: &GroupFixture, id: Uuid) -> Result<(), String> {
 
 async fn synced(fx: &GroupFixture, amount: &str, split: &str) -> Uuid {
     let id = add_split(fx, amount, split);
-    fx.service.sync_transaction(id).await.unwrap();
+    fx.service.send_split(id).await.unwrap();
     id
 }
 
 async fn synced_debt(fx: &GroupFixture, amount: f64, total: f64, shares: &[(&str, &str)]) -> Uuid {
     let id = add_debt(fx, amount, total, Some(shares)).await;
-    fx.service.sync_transaction(id).await.unwrap();
+    fx.service.send_split(id).await.unwrap();
     id
 }
 
@@ -436,8 +436,8 @@ async fn test_a_pull_leaves_room_for_the_shares_on_another_provider() {
     let id = fx.add_transaction_with_group("Dinner", "-90.00", DATE, None, &[friend, nikil]);
     // One more expense, so the two providers' ids for the dinner differ.
     let other = add_split(&fx, "-11.00", "5.00");
-    service.sync_transaction(other).await.unwrap();
-    service.sync_transaction(id).await.unwrap();
+    service.send_split(other).await.unwrap();
+    service.send_split(id).await.unwrap();
     let expense_id = record_for(&fx, id, friend, fx.provider_id)
         .and_then(|r| r.external_expense_id)
         .unwrap();
@@ -551,7 +551,7 @@ async fn test_syncing_a_divided_bill_keeps_its_amount() {
     let id = add_debt(&fx, -30.0, 93.0, Some(&shares)).await;
     divide(&fx, id, ["-20.00", "-10.00"]).await;
 
-    fx.service.sync_transaction(id).await.unwrap();
+    fx.service.send_split(id).await.unwrap();
 
     assert_eq!(state(&fx, id).await.amount, dec("-30.00"));
     assert_eq!(part_amounts(&fx, id).await, ["-20.00", "-10.00"]);

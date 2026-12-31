@@ -1,5 +1,6 @@
 /** Statement import types */
 import type { ConvertToTransferRequest, TransferInfo } from './models';
+import type { SplitLinkInput } from './splitLinks';
 
 export interface ParsedTransaction {
   temp_id: string;
@@ -71,6 +72,8 @@ export interface BulkCreateRequest {
     /** Shares are magnitudes; the server signs them. Same rules as on POST /transactions. */
     splits?: Array<{ person_id: string; amount: number }>;
     split_group_id?: string;
+    /** What to do with the split on each provider (#365). */
+    split_links?: SplitLinkInput[];
   }>;
 }
 

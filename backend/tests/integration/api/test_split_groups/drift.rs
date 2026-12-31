@@ -145,13 +145,13 @@ async fn test_a_synced_expense_or_repayment_is_not_drifted() {
         ] {
             let fx = fixture(provider);
             let id = add_split(&fx, amount, split);
-            fx.service.sync_transaction(id).await.unwrap();
+            fx.service.send_split(id).await.unwrap();
 
             let report = check(&fx).await;
 
             assert_eq!(counts(&report), [1, 0, 0, 0], "{provider} {amount}");
             // The sync's own comparison says the same.
-            let again = fx.service.sync_transaction(id).await.unwrap();
+            let again = fx.service.send_split(id).await.unwrap();
             assert_eq!(again["status"], "synced", "{provider} {amount}");
         }
     }
@@ -170,14 +170,14 @@ async fn test_a_synced_debt_transaction_is_not_drifted() {
         for (amount, total, shares) in cases {
             let fx = fixture(provider);
             let id = add_debt(&fx, amount, total, shares).await;
-            fx.service.sync_transaction(id).await.unwrap();
+            fx.service.send_split(id).await.unwrap();
 
             assert_eq!(
                 counts(&check(&fx).await),
                 [1, 0, 0, 0],
                 "{provider} {amount}"
             );
-            let again = fx.service.sync_transaction(id).await.unwrap();
+            let again = fx.service.send_split(id).await.unwrap();
             assert_eq!(again["status"], "synced", "{provider} {amount}");
         }
     }
@@ -188,7 +188,7 @@ async fn test_two_payers_on_a_synced_debt_transaction_are_not_drift() {
     let fx = fixture(SplitProviderType::Splitwise);
     let shares = [("0.00", "30.00"), ("10.00", "25.00"), ("80.00", "35.00")];
     let id = add_debt(&fx, -30.0, 90.0, Some(&shares)).await;
-    fx.service.sync_transaction(id).await.unwrap();
+    fx.service.send_split(id).await.unwrap();
 
     assert_eq!(counts(&check(&fx).await), [1, 0, 0, 0]);
 }
@@ -198,7 +198,7 @@ async fn test_a_repayment_of_another_amount_is_drifted_and_shows_who_paid() {
     for provider in BOTH {
         let fx = fixture(provider);
         let id = add_split(&fx, "100.00", "-100.00");
-        fx.service.sync_transaction(id).await.unwrap();
+        fx.service.send_split(id).await.unwrap();
         let (me, friend) = (&fx.payer_external_id, &fx.member_external_ids[0]);
 
         let item = check_after(&fx, |expense| {
@@ -219,7 +219,7 @@ async fn test_a_debt_share_changed_on_the_provider_is_drifted_and_shows_every_sh
         let fx = fixture(provider);
         let shares = [("0.00", "50.00"), ("100.00", "50.00")];
         let id = add_debt(&fx, -50.0, 100.0, Some(&shares)).await;
-        fx.service.sync_transaction(id).await.unwrap();
+        fx.service.send_split(id).await.unwrap();
         let (me, friend) = (&fx.payer_external_id, &fx.member_external_ids[0]);
 
         let item = check_after(&fx, |expense| {
@@ -243,7 +243,7 @@ async fn test_a_debt_share_changed_on_the_provider_is_drifted_and_shows_every_sh
 async fn test_a_change_of_currency_is_drifted() {
     let fx = fixture(SplitProviderType::Splitwise);
     let id = add_split(&fx, "-100.00", "50.00");
-    fx.service.sync_transaction(id).await.unwrap();
+    fx.service.send_split(id).await.unwrap();
 
     let item = check_after(&fx, |expense| expense.currency_code = "USD".to_string()).await;
 
@@ -256,7 +256,7 @@ async fn test_a_change_of_currency_is_drifted() {
 async fn test_a_sync_does_not_link_an_expense_the_other_person_paid() {
     let fx = fixture(SplitProviderType::Splitwise);
     let theirs = add_split(&fx, "-100.00", "50.00");
-    fx.service.sync_transaction(theirs).await.unwrap();
+    fx.service.send_split(theirs).await.unwrap();
     let mut expense = fx.stub.expenses().remove(0);
     // An expense nobody in MOC owns yet, with payer and debtor swapped.
     expense.external_expense_id = "swapped".to_string();
@@ -265,23 +265,24 @@ async fn test_a_sync_does_not_link_an_expense_the_other_person_paid() {
     fx.stub.seed_expense(expense);
 
     let ours = add_split(&fx, "-100.00", "50.00");
-    let answer = fx.service.sync_transaction(ours).await.unwrap();
+    let answer = fx.service.send_split(ours).await.unwrap();
 
-    assert_eq!(answer["status"], "mismatch");
+    assert_eq!(answer["status"], "created");
+    assert_ne!(fx.linked_expense_id(ours).as_deref(), Some("swapped"));
 }
 
 #[tokio::test]
 async fn test_a_sync_does_not_link_the_same_amount_in_another_currency() {
     let fx = fixture(SplitProviderType::Splitwise);
     let first = add_split(&fx, "-100.00", "50.00");
-    fx.service.sync_transaction(first).await.unwrap();
+    fx.service.send_split(first).await.unwrap();
     let mut dollars = fx.stub.expenses().remove(0);
     dollars.external_expense_id = "dollars".to_string();
     dollars.currency_code = "USD".to_string();
     fx.stub.seed_expense(dollars);
 
     let second = add_split(&fx, "-100.00", "50.00");
-    let answer = fx.service.sync_transaction(second).await.unwrap();
+    let answer = fx.service.send_split(second).await.unwrap();
 
     assert_eq!(answer["status"], "created");
     assert_ne!(fx.linked_expense_id(second).as_deref(), Some("dollars"));
@@ -312,7 +313,7 @@ async fn test_drifted_items_are_listed_newest_first() {
     let fx = fixture(SplitProviderType::Splitwise);
     let expected = add_out_of_order(&fx);
     for id in &expected {
-        fx.service.sync_transaction(*id).await.unwrap();
+        fx.service.send_split(*id).await.unwrap();
     }
     for mut expense in fx.stub.expenses() {
         fx.stub.take_expense(&expense.external_expense_id);
@@ -342,7 +343,7 @@ async fn test_items_missing_on_the_provider_are_listed_newest_first() {
 async fn test_items_missing_locally_are_listed_newest_first() {
     let fx = fixture(SplitProviderType::Splitwise);
     let id = add_split(&fx, "-100.00", "50.00");
-    fx.service.sync_transaction(id).await.unwrap();
+    fx.service.send_split(id).await.unwrap();
     let synced = fx.stub.expenses().remove(0);
     for (id, date) in [
         ("b", "2026-12-14T12:00:00Z"),
@@ -376,7 +377,7 @@ async fn test_items_missing_locally_are_listed_newest_first() {
 async fn synced_behind(provider: SplitProviderType, others: usize) -> GroupFixture {
     let fx = fixture(provider);
     let id = add_split(&fx, "-100.00", "50.00");
-    fx.service.sync_transaction(id).await.unwrap();
+    fx.service.send_split(id).await.unwrap();
     let synced = fx.stub.expenses().remove(0);
     fx.stub.take_expense(&synced.external_expense_id);
     for n in 0..others {
@@ -502,7 +503,7 @@ impl AcrossProviders {
         let (service, splitpro, _, nikil) = with_splitpro_nikil(&fx);
         let people = [fx.person_ids[0], nikil];
         let transaction = fx.add_transaction_with_group("Dinner", "-45.00", DATE, None, &people);
-        service.sync_transaction(transaction).await.unwrap();
+        service.send_split(transaction).await.unwrap();
         // The stubs both count from 1, so the two expenses have the same id.
         assert_eq!(
             fx.linked_expense_id(transaction).unwrap(),
@@ -567,6 +568,12 @@ async fn test_a_push_of_one_provider_leaves_the_other_expense_alone() {
         SplitProviderType::Splitwise
     );
 
+    // It was deleted there, so a new one is for the user to pick.
+    let pushed = across.push_to(SplitProviderType::SplitPro).await;
+    let reason = pushed.items[0].error.as_deref().unwrap();
+    assert_eq!(reason, "Pick what to do with it in Links to review");
+    assert_eq!(across.splitpro.created_count(), 1);
+    choose_new_entry(across.transaction);
     let pushed = across.push_to(SplitProviderType::SplitPro).await;
     assert_eq!(pushed.summary.succeeded, 1, "{:?}", pushed.items);
     assert_eq!(across.splitpro.created_count(), 2);

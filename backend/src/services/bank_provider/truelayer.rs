@@ -45,6 +45,7 @@ pub struct TrueLayerProvider {
     client_secret: String,
     environment: TrueLayerEnvironment,
     token_url: String,
+    data_base_url: String,
 }
 
 // --- TrueLayer API response types ---
@@ -154,18 +155,26 @@ impl TrueLayerProvider {
         environment: TrueLayerEnvironment,
     ) -> Self {
         let token_url = format!("{}/connect/token", environment.auth_url());
+        let data_base_url = format!("{}/data/v1", environment.api_url());
         Self {
             http_client,
             client_id,
             client_secret,
             environment,
             token_url,
+            data_base_url,
         }
     }
 
     /// Ask for tokens at `token_url` instead of TrueLayer (for tests)
     pub fn with_token_url(mut self, token_url: impl Into<String>) -> Self {
         self.token_url = token_url.into();
+        self
+    }
+
+    /// Ask for bank data under `data_base_url` instead of TrueLayer (for tests)
+    pub fn with_data_base_url(mut self, data_base_url: impl Into<String>) -> Self {
+        self.data_base_url = data_base_url.into();
         self
     }
 
@@ -209,14 +218,17 @@ impl TrueLayerProvider {
 
     /// Build a Data API URL
     fn data_url(&self, path: &str) -> String {
-        format!("{}/data/v1{}", self.environment.api_url(), path)
+        format!("{}{}", self.data_base_url, path)
     }
 
-    /// Make an authenticated GET request to the TrueLayer Data API
+    /// Make an authenticated GET request to the TrueLayer Data API.
+    ///
+    /// `what` names the answer in the error when it can't be read
     async fn authenticated_get<T: serde::de::DeserializeOwned>(
         &self,
         access_token: &str,
         url: &str,
+        what: &str,
     ) -> Result<T, BankProviderError> {
         let response = self
             .http_client
@@ -227,38 +239,45 @@ impl TrueLayerProvider {
             .map_err(|e| BankProviderError::NetworkError(e.to_string()))?;
 
         let status = response.status();
-        let body = response
-            .text()
-            .await
-            .unwrap_or_else(|_| "Failed to read response body".to_string());
-
         if !status.is_success() {
+            let body = response
+                .text()
+                .await
+                .unwrap_or_else(|_| "Failed to read response body".to_string());
             return Err(classify_data_api_error(status.as_u16(), &body));
         }
 
-        serde_json::from_str(&body)
-            .map_err(|e| BankProviderError::InvalidResponse(format!("{} (body: {})", e, body)))
+        read_answer(response, what).await
     }
 }
 
-/// Read the tokens from a successful `/connect/token` answer.
+/// Read a successful answer from TrueLayer; `what` names it in the error.
 ///
-/// Its body holds the access and refresh tokens, so no part of it goes into an error:
-/// errors are logged and sent to the browser (#399).
-async fn read_tokens(response: reqwest::Response) -> Result<BankTokens, BankProviderError> {
+/// The body holds the user's tokens (#399) or bank data (#406), so no part of it goes into
+/// an error: errors are logged and sent to the browser.
+async fn read_answer<T: serde::de::DeserializeOwned>(
+    response: reqwest::Response,
+    what: &str,
+) -> Result<T, BankProviderError> {
     let body = response
         .text()
         .await
         .map_err(|e| BankProviderError::NetworkError(e.to_string()))?;
 
     // serde's own message can quote a value from the body, so only the place is given
-    let tokens: TrueLayerTokenResponse = serde_json::from_str(&body).map_err(|e| {
+    serde_json::from_str(&body).map_err(|e| {
         BankProviderError::InvalidResponse(format!(
-            "TrueLayer's token answer could not be read (line {}, column {})",
+            "TrueLayer's {} answer could not be read (line {}, column {})",
+            what,
             e.line(),
             e.column()
         ))
-    })?;
+    })
+}
+
+/// Read the tokens from a successful `/connect/token` answer.
+async fn read_tokens(response: reqwest::Response) -> Result<BankTokens, BankProviderError> {
+    let tokens: TrueLayerTokenResponse = read_answer(response, "token").await?;
 
     Ok(BankTokens {
         access_token: tokens.access_token,
@@ -539,7 +558,7 @@ impl BankProvider for TrueLayerProvider {
         access_token: &str,
     ) -> Result<Option<DateTime<Utc>>, BankProviderError> {
         let body: serde_json::Value = self
-            .authenticated_get(access_token, &self.data_url("/me"))
+            .authenticated_get(access_token, &self.data_url("/me"), "consent")
             .await?;
         Ok(parse_consent_expiry(&body))
     }
@@ -551,8 +570,9 @@ impl BankProvider for TrueLayerProvider {
         let url = self.data_url("/accounts");
         tracing::info!("Fetching TrueLayer accounts from {}", url);
 
-        let wrapper: TrueLayerResultsWrapper<TrueLayerAccount> =
-            self.authenticated_get(access_token, &url).await?;
+        let wrapper: TrueLayerResultsWrapper<TrueLayerAccount> = self
+            .authenticated_get(access_token, &url, "accounts")
+            .await?;
 
         let accounts = wrapper
             .results
@@ -592,8 +612,9 @@ impl BankProvider for TrueLayerProvider {
         );
         tracing::info!("Fetching TrueLayer transactions from {}", url);
 
-        let wrapper: TrueLayerResultsWrapper<TrueLayerTransaction> =
-            self.authenticated_get(access_token, &url).await?;
+        let wrapper: TrueLayerResultsWrapper<TrueLayerTransaction> = self
+            .authenticated_get(access_token, &url, "transactions")
+            .await?;
 
         Ok(wrapper.results.into_iter().map(Into::into).collect())
     }
@@ -606,8 +627,9 @@ impl BankProvider for TrueLayerProvider {
         let url = self.data_url(&format!("/accounts/{}/transactions/pending", account_id));
         tracing::info!("Fetching TrueLayer pending transactions from {}", url);
 
-        let wrapper: TrueLayerResultsWrapper<TrueLayerTransaction> =
-            self.authenticated_get(access_token, &url).await?;
+        let wrapper: TrueLayerResultsWrapper<TrueLayerTransaction> = self
+            .authenticated_get(access_token, &url, "pending payments")
+            .await?;
 
         Ok(wrapper.results.into_iter().map(Into::into).collect())
     }
@@ -620,8 +642,9 @@ impl BankProvider for TrueLayerProvider {
         let url = self.data_url(&format!("/accounts/{}/balance", account_id));
         tracing::info!("Fetching TrueLayer balance from {}", url);
 
-        let wrapper: TrueLayerResultsWrapper<TrueLayerBalance> =
-            self.authenticated_get(access_token, &url).await?;
+        let wrapper: TrueLayerResultsWrapper<TrueLayerBalance> = self
+            .authenticated_get(access_token, &url, "balance")
+            .await?;
 
         let balance = wrapper.results.into_iter().next().ok_or_else(|| {
             BankProviderError::InvalidResponse("No balance data returned".to_string())

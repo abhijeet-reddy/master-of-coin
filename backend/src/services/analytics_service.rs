@@ -604,10 +604,12 @@ async fn get_recent_transactions(
 
     let transactions = repositories::transaction::list_transactions(pool, user_id, filter).await?;
 
-    Ok(transactions
+    let mut responses: Vec<TransactionResponse> = transactions
         .into_iter()
         .map(TransactionResponse::from)
-        .collect())
+        .collect();
+    super::transaction_parts::attach(pool, &mut responses, None).await?;
+    Ok(responses)
 }
 
 /// Helper: total owed to me and total I owe, in `currency`.

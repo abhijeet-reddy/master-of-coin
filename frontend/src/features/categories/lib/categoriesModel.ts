@@ -7,6 +7,7 @@ import { toNumber } from '@/lib/format';
 import { convert, type RateTable } from '@/lib/fx';
 import { localDay } from '@/features/transactions/lib/datetime';
 import { rowCurrency } from '@/features/transactions/lib/ledger';
+import { byPart, countedAmount } from '@/features/transactions/lib/parts';
 
 export const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -55,7 +56,7 @@ function spendOf(
   tx: Transaction,
   ctx: SpendContext
 ): { value: number | null; currency: string } | null {
-  const amount = toNumber(tx.amount);
+  const amount = toNumber(countedAmount(tx));
   if (!(amount < 0) || tx.transfer_info) return null;
   const currency = rowCurrency(tx, ctx);
   return { value: convert(-amount, currency, ctx.base, ctx.rates), currency };
@@ -97,7 +98,7 @@ export function spendByCategory(
   ctx: SpendContext
 ): Map<string, number> {
   const out = new Map<string, number>();
-  for (const tx of txs) {
+  for (const tx of txs.flatMap(byPart)) {
     if (!tx.category_id) continue;
     const s = spendOf(tx, ctx);
     if (!s || s.value === null) continue;

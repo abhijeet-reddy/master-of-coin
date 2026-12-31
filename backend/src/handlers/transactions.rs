@@ -156,7 +156,16 @@ pub async fn update(
     let user_id = auth_context.user_id();
     tracing::info!("Updating transaction {} for user {}", id, user_id);
 
-    if let Some(details) = request.expense_details.take() {
+    if let Some(mut details) = request.expense_details.take() {
+        // The details can change the amount, so the parts that divide it are saved with them.
+        details.parts = request.parts.take();
+        if details
+            .parts
+            .as_ref()
+            .is_some_and(|parts| !parts.is_empty())
+        {
+            request.category_id = None;
+        }
         debt_transaction_service::update_expense_details(&state.db, user_id, id, details).await?;
     }
 

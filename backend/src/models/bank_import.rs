@@ -54,6 +54,7 @@ impl BankImportRow {
 
     pub fn to_request(&self, account_id: Uuid) -> CreateTransactionRequest {
         CreateTransactionRequest {
+            parts: None,
             account_id,
             category_id: self.category_id,
             title: self.title.clone(),

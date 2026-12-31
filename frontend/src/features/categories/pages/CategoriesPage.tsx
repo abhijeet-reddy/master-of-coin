@@ -3,6 +3,7 @@ import { useId, useMemo } from 'react';
 import { z } from 'zod';
 import type { Category } from '@/api/types';
 import { PageActions } from '@/app/shell/PageActions';
+import { byPart } from '@/features/transactions/lib/parts';
 import { usePreferences } from '@/lib/preferences';
 import { u, useUrlState } from '@/lib/urlState';
 import {
@@ -112,7 +113,7 @@ function CategoriesBody({ list }: { list: Category[] }) {
   }, [sorted, params.show, params.q]);
 
   const perCategory = useMemo(() => {
-    const rows = spend.query.data?.data;
+    const rows = spend.query.data?.data.flatMap(byPart);
     if (!rows || !spend.ctx.ready) return null;
     const out = new Map<string, [number, number]>();
     for (const c of list) {

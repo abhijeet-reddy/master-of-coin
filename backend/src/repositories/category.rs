@@ -58,6 +58,11 @@ pub async fn find_by_id(pool: &DbPool, category_id: Uuid) -> Result<Category, Ap
     })?
 }
 
+/// [`find_by_id`] on an existing connection, for use inside `repositories::in_transaction`.
+pub fn find_by_id_conn(conn: &mut PgConnection, category_id: Uuid) -> Result<Category, ApiError> {
+    Ok(categories::table.find(category_id).first(conn)?)
+}
+
 /// List all categories for a user
 pub async fn list_by_user(pool: &DbPool, user_id: Uuid) -> Result<Vec<Category>, ApiError> {
     let mut conn = pool.get().map_err(|e| {

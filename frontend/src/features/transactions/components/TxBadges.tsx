@@ -1,11 +1,16 @@
-import { ArrowLeftRight, NotebookText, Split, UserRound } from 'lucide-react';
+import { ArrowLeftRight, NotebookText, Shapes, Split, UserRound } from 'lucide-react';
 import { Badge, Money, SignDisplay, Tone } from '@/ui';
 import type { LedgerRow } from '../lib/ledger';
 
-/** Row facts as words, never colour alone: split, paid by, transfer, note, foreign currency. */
+/** Row facts as words, never colour alone: what a filtered list counts, split, paid by, transfer, note, foreign currency. */
 export function TxBadges({ row, base }: { row: LedgerRow; base: string }) {
   return (
     <>
+      {row.counted !== null ? (
+        <Badge icon={<Shapes aria-hidden />}>
+          Counts <Money amount={row.counted} currency={row.currency} sign={SignDisplay.Never} />
+        </Badge>
+      ) : null}
       {row.split ? (
         <Badge icon={<Split aria-hidden />}>
           Split <b>{row.split.count > 1 ? `${row.split.count} people` : row.split.name}</b>{' '}

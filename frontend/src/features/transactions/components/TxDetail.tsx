@@ -26,6 +26,7 @@ import {
   userShare,
   type LedgerContext,
 } from '../lib/ledger';
+import { partViews, type PartView } from '../lib/parts';
 import { SplitSyncBadge } from './SplitSyncBadge';
 import { TxBadges } from './TxBadges';
 import { TxTile } from './TxTile';
@@ -57,6 +58,8 @@ export function TxDetail({ tx, ctx }: { tx: Transaction; ctx: LedgerContext }) {
       )
     : 0;
   const participants = tx.debt_metadata?.expense_participants ?? [];
+  const parts = partViews(tx, ctx.categories);
+  const partColor = (p: PartView, i: number) => p.color ?? TAPE[i % TAPE.length];
 
   return (
     <article className={`${styles.dd} moc-stagger`} aria-label={tx.title}>
@@ -122,7 +125,7 @@ export function TxDetail({ tx, ctx }: { tx: Transaction; ctx: LedgerContext }) {
 
       <dl className={styles.kv}>
         <dt>Category</dt>
-        <dd>{row.transfer ? 'Transfer' : (row.category?.name ?? 'Uncategorised')}</dd>
+        <dd>{row.transfer ? 'Transfer' : (row.categoryText ?? 'Uncategorised')}</dd>
         <dt>Account</dt>
         <dd>
           {tx.debt_metadata ? (
@@ -160,6 +163,38 @@ export function TxDetail({ tx, ctx }: { tx: Transaction; ctx: LedgerContext }) {
           </>
         ) : null}
       </dl>
+
+      {parts.length ? (
+        <section className={styles.sec} aria-labelledby={`parts-${tx.id}`}>
+          <div className={styles.secHead}>
+            <h4 id={`parts-${tx.id}`} className={styles.phTitle}>
+              Categories
+            </h4>
+            <span className={styles.micro}>{parts.length} parts</span>
+          </div>
+          <div className={styles.tape} aria-hidden>
+            {parts.map((p, i) => (
+              <span key={p.id} style={{ ...sw(partColor(p, i)), flex: p.amount }} />
+            ))}
+          </div>
+          <dl className={styles.kv}>
+            {parts.map((p, i) => (
+              <SplitLine
+                key={p.id}
+                label={
+                  <span>
+                    {p.name}
+                    {p.note ? <small className={styles.partNote}>{p.note}</small> : null}
+                  </span>
+                }
+                color={partColor(p, i)}
+              >
+                <Money amount={p.amount} currency={row.currency} sign={SignDisplay.Never} />
+              </SplitLine>
+            ))}
+          </dl>
+        </section>
+      ) : null}
 
       {splits.length ? (
         <section className={styles.sec} aria-labelledby={`split-${tx.id}`}>
@@ -281,7 +316,7 @@ function SplitLine({
   color,
   children,
 }: {
-  label: string;
+  label: ReactNode;
   color: string;
   children: ReactNode;
 }) {

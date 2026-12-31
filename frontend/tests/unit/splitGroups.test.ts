@@ -190,6 +190,8 @@ const baseForm = {
   payer_person_id: '',
   payer_currency: 'EUR',
   category_id: '',
+  parts_enabled: false,
+  parts: [],
   date: '2026-12-01',
   time: '12:00',
   notes: '',

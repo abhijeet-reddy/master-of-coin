@@ -48,7 +48,7 @@ export async function convertToTransfer(
  *   credit and vice versa), computed here from `referenceAmount`.
  * - `closest_to` is the reference's absolute amount, so results are ranked by
  *   closeness to it (server orders in SQL, before the cap).
- * - `exclude_id` (when the reference is saved already), `in_transfer=false`, `has_splits=false`, `is_deleted=false`
+ * - `exclude_id` (when the reference is saved already), `in_transfer=false`, `has_splits=false`, `has_parts=false`, `is_deleted=false`
  *   apply the exclusions.
  * - Without `search`: a plus/minus one day window around the reference date
  *   (suggestions). With `search`: the whole account, no window.
@@ -74,6 +74,7 @@ export async function getConvertCandidates(
     closest_to: Math.abs(refAmount),
     in_transfer: false,
     has_splits: false,
+    has_parts: false,
     is_deleted: false,
     limit: isSearch ? SEARCH_LIMIT : SUGGESTION_LIMIT,
   };

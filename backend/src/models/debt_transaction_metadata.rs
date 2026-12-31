@@ -4,6 +4,7 @@ use diesel::{Identifiable, Insertable, Queryable, Selectable};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::transaction_part::TransactionPartInput;
 use crate::schema::debt_transaction_metadata;
 
 /// Database model for debt transaction metadata.
@@ -74,6 +75,10 @@ pub struct CreateDebtTransactionRequest {
     /// Optional — only populated when importing from Splitwise or when the user
     /// provides full expense details.
     pub expense_participants: Option<Vec<ExpenseParticipantInput>>,
+
+    /// Divide the user's share between categories, as in `CreateTransactionRequest`.
+    #[serde(default)]
+    pub parts: Option<Vec<TransactionPartInput>>,
 }
 
 /// Input DTO for an expense participant.
@@ -120,4 +125,9 @@ pub struct UpdateExpenseDetailsRequest {
     pub total_cost: f64,
     /// All participants in the expense with their paid/owed shares.
     pub expense_participants: Vec<ExpenseParticipantInput>,
+
+    /// New parts of a transaction divided between categories, because the details can
+    /// change the amount they add up to. As in `UpdateTransactionRequest`.
+    #[serde(default)]
+    pub parts: Option<Vec<TransactionPartInput>>,
 }

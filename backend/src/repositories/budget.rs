@@ -11,6 +11,7 @@ use crate::{
         budget::{Budget, NewBudget, UpdateBudget},
         budget_range::{BudgetRange, NewBudgetRange},
     },
+    repositories::transaction_part::{CATEGORY, PARTS_OF_T},
     schema::{budget_ranges, budgets},
     types::CurrencyCode,
 };
@@ -283,6 +284,9 @@ pub async fn list_ranges_for_budget(
 /// 3. Computes user's share: ABS(amount) - COALESCE(positive_splits, 0)
 /// 4. Groups by currency and sums the user's shares
 ///
+/// A transaction divided between categories counts part by part, each under its own
+/// category and with its proportion of the splits taken off (#348).
+///
 /// Only positive splits (regular splits where friends owe the user) are subtracted.
 /// Negative splits (debt transaction tracking) are ignored — the transaction amount
 /// already represents the user's share for debt transactions.
@@ -308,30 +312,34 @@ pub async fn calculate_spending_by_currency(
         // (no-category) budgets: a budget explicitly scoped to a category is
         // honoured even if that category is excluded elsewhere. The clause
         // never affects NULL-category (uncategorised) transactions.
-        diesel::sql_query(
+        diesel::sql_query(format!(
             "SELECT \
                 a.currency, \
                 SUM( \
-                    ABS(t.amount) - COALESCE( \
-                        (SELECT SUM(ts.amount) \
-                         FROM transaction_splits ts \
-                         WHERE ts.transaction_id = t.id AND ts.amount > 0), \
-                        0 \
+                    COALESCE( \
+                        p.user_share, \
+                        ABS(t.amount) - COALESCE( \
+                            (SELECT SUM(ts.amount) \
+                             FROM transaction_splits ts \
+                             WHERE ts.transaction_id = t.id AND ts.amount > 0), \
+                            0 \
+                        ) \
                     ) \
                 ) AS total_user_spending \
             FROM transactions t \
             JOIN accounts a ON a.id = t.account_id \
+            LEFT JOIN LATERAL ({PARTS_OF_T}) p ON true \
             WHERE t.user_id = $1 \
               AND t.amount < 0 \
               AND t.is_deleted = false \
-              AND (cardinality($2) = 0 OR t.category_id = ANY($2)) \
+              AND (cardinality($2) = 0 OR {CATEGORY} = ANY($2)) \
               AND ($3::timestamptz IS NULL OR t.date >= $3) \
               AND ($4::timestamptz IS NULL OR t.date <= $4) \
               AND (cardinality($5) = 0 OR t.account_id = ANY($5)) \
-              AND (cardinality($2) > 0 OR t.category_id IS NULL \
-                   OR t.category_id <> ALL($6)) \
-            GROUP BY a.currency",
-        )
+              AND (cardinality($2) > 0 OR {CATEGORY} IS NULL \
+                   OR {CATEGORY} <> ALL($6)) \
+            GROUP BY a.currency"
+        ))
         .bind::<DieselUuid, _>(user_id)
         .bind::<Array<DieselUuid>, _>(category_ids)
         .bind::<Nullable<Timestamptz>, _>(start_date)

@@ -5,6 +5,7 @@ use uuid::Uuid;
 use validator::Validate;
 
 use crate::repositories::split_sync_record::SplitSyncRecordRepository;
+use crate::services::transaction_parts::{self as parts, PartPlan};
 use crate::services::transaction_rules::{self as rules, MembershipCheck, SplitPlan};
 use crate::{
     DbPool,
@@ -327,11 +328,12 @@ pub async fn create_transaction_idempotent(
         group_member_ids.as_deref(),
         request.skip_split_sync,
     )?;
+    let part_plan = PartPlan::new(request.parts.unwrap_or_default(), &amount)?;
 
     let new_transaction = NewTransaction {
         user_id,
         account_id: request.account_id,
-        category_id: request.category_id,
+        category_id: request.category_id.filter(|_| part_plan.is_empty()),
         title: request.title.clone(),
         amount,
         date: request.date,
@@ -371,6 +373,9 @@ pub async fn create_transaction_idempotent(
             }
 
             let splits = plan.write(conn, &transaction)?;
+            if !part_plan.is_empty() {
+                part_plan.write(conn, user_id, transaction.id)?;
+            }
 
             Ok((transaction, splits))
         },
@@ -410,6 +415,7 @@ pub async fn create_transaction_idempotent(
     // Build response
     let mut response = TransactionResponse::from(transaction);
     response.splits = splits.map(|s| s.into_iter().map(|split| split.into()).collect());
+    parts::attach(pool, std::slice::from_mut(&mut response), None).await?;
 
     Ok(CreatedTransaction {
         transaction: response,
@@ -462,6 +468,8 @@ pub async fn get_transaction(
             Some(compute_permanent_delete_at(deleted_at, retention_days));
     }
 
+    parts::attach(pool, std::slice::from_mut(&mut response), None).await?;
+
     // Fetch transfer info if this transaction is part of a transfer
     let transfer_map =
         repositories::transfer::find_transfer_info_for_transactions(pool, &[transaction_id])
@@ -492,6 +500,7 @@ pub async fn list_transactions(
 
     // List transactions with debt metadata via LEFT JOIN
     // The is_deleted filter is passed through to the repository layer
+    let category_filter = filters.category_id.clone();
     let results = repositories::transaction::list_transactions(pool, user_id, filters).await?;
 
     // Read retention days once if listing deleted transactions
@@ -530,6 +539,8 @@ pub async fn list_transactions(
 
         responses.push(response);
     }
+
+    parts::attach(pool, &mut responses, category_filter.as_ref()).await?;
 
     // Batch-fetch transfer info for all transactions in the result set
     let transaction_ids: Vec<Uuid> = responses.iter().map(|r| r.id).collect();
@@ -751,6 +762,11 @@ pub async fn update_transaction(
     };
     rules::check_split_sum(&effective_split_amounts, effective_amount)?;
 
+    let part_plan = request
+        .parts
+        .map(|parts| PartPlan::new(parts, effective_amount))
+        .transpose()?;
+
     // Convert amount if provided
     // Already an `Option<BigDecimal>`; see the note in `create_transaction`.
     let amount = request.amount.clone();
@@ -769,7 +785,7 @@ pub async fn update_transaction(
     // group's own validity) because a check that can be cheap should be. But the
     // guarantee no longer rests on remembering to order them that way: anything inside
     // this closure that returns `Err` rolls the whole edit back.
-    let updates = crate::models::UpdateTransaction {
+    let mut updates = crate::models::UpdateTransaction {
         account_id: request.account_id,
         category_id: request.category_id,
         title: request.title,
@@ -797,8 +813,19 @@ pub async fn update_transaction(
             // not lock the row by itself.
             repositories::transfer::lock_transactions_conn(conn, user_id, &[transaction_id])?;
 
+            match &part_plan {
+                // The parts have the categories now.
+                Some(plan) if !plan.is_empty() => updates.category_id = Some(None),
+                Some(_) => {}
+                None => parts::keep_divided(conn, transaction_id, &mut updates.category_id)?,
+            }
             let updated =
                 repositories::transaction::update_transaction_conn(conn, transaction_id, updates)?;
+            if let Some(plan) = part_plan {
+                plan.write(conn, user_id, transaction_id)?;
+            }
+            // Also for new parts: the amount they were checked against was read before this.
+            parts::ensure_parts_fit(conn, transaction_id, &updated.amount)?;
 
             // Re-read inside the transaction rather than trusting the earlier read.
             let existing_split_rows =
@@ -1149,6 +1176,7 @@ pub async fn update_transaction(
 
     let mut response = TransactionResponse::from(updated);
     response.splits = splits;
+    parts::attach(pool, std::slice::from_mut(&mut response), None).await?;
 
     Ok(response)
 }
@@ -1212,6 +1240,7 @@ pub async fn delete_transaction(
     let updated_result =
         repositories::transaction::find_by_id_including_deleted(pool, transaction_id).await?;
     let mut response = TransactionResponse::from(updated_result);
+    parts::attach(pool, std::slice::from_mut(&mut response), None).await?;
 
     // Compute permanent_delete_at
     if let Some(deleted_at) = response.deleted_at {
@@ -1294,6 +1323,7 @@ pub async fn restore_transaction(
         .collect::<Vec<_>>();
 
     let mut response = TransactionResponse::from(restored_result);
+    parts::attach(pool, std::slice::from_mut(&mut response), None).await?;
     response.splits = if splits.is_empty() {
         None
     } else {
@@ -1592,6 +1622,12 @@ async fn check_bulk_rows(
             );
             ApiError::Validation(format!("Transaction at index {}: {}", index, e))
         })?;
+        if request.parts.as_ref().is_some_and(|p| !p.is_empty()) {
+            return Err(ApiError::Validation(
+                "Import it with one category, then divide it".to_string(),
+            )
+            .about(&request.title));
+        }
     }
 
     // 2. Batch-verify category ownership: collect unique category IDs, verify each once

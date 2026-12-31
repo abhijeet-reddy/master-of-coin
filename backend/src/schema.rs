@@ -356,6 +356,18 @@ diesel::table! {
 }
 
 diesel::table! {
+    transaction_parts (id) {
+        id -> Uuid,
+        transaction_id -> Uuid,
+        category_id -> Nullable<Uuid>,
+        amount -> Numeric,
+        #[max_length = 255]
+        note -> Nullable<Varchar>,
+        position -> Int4,
+    }
+}
+
+diesel::table! {
     transaction_splits (id) {
         id -> Uuid,
         transaction_id -> Uuid,
@@ -473,6 +485,8 @@ diesel::joinable!(split_sync_records -> split_providers (split_provider_id));
 diesel::joinable!(split_sync_records -> transaction_splits (transaction_split_id));
 diesel::joinable!(transaction_idempotency_keys -> transactions (transaction_id));
 diesel::joinable!(transaction_idempotency_keys -> users (user_id));
+diesel::joinable!(transaction_parts -> categories (category_id));
+diesel::joinable!(transaction_parts -> transactions (transaction_id));
 diesel::joinable!(transaction_splits -> people (person_id));
 diesel::joinable!(transaction_splits -> transactions (transaction_id));
 diesel::joinable!(transactions -> accounts (account_id));
@@ -505,6 +519,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     split_providers,
     split_sync_records,
     transaction_idempotency_keys,
+    transaction_parts,
     transaction_splits,
     transactions,
     transfers,

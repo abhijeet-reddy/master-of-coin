@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use validator::Validate;
 
+use super::transaction_part::{MatchedParts, TransactionPartInput, TransactionPartResponse};
 use super::transaction_split::{self, TransactionSplitResponse};
 use crate::schema::transactions;
 
@@ -141,6 +142,11 @@ pub struct CreateTransactionRequest {
     /// server validates what arrives.
     #[serde(default)]
     pub split_group_id: Option<Uuid>,
+
+    /// Divide the transaction between categories (#348): none, or two or more parts that
+    /// add up to `amount`. `category_id` is then ignored, because the parts have their own.
+    #[serde(default)]
+    pub parts: Option<Vec<TransactionPartInput>>,
 }
 
 // Custom validator for amount not being zero
@@ -249,6 +255,14 @@ pub struct UpdateTransactionRequest {
     #[serde(default)]
     pub expense_details:
         Option<crate::models::debt_transaction_metadata::UpdateExpenseDetailsRequest>,
+
+    /// The parts the transaction is divided into (#348). Absent leaves them alone, `[]`
+    /// goes back to one category (`category_id`), two or more replace them.
+    ///
+    /// While a transaction has parts, a request without them can't change its amount, nor
+    /// set a `category_id` other than the one it was read with.
+    #[serde(default)]
+    pub parts: Option<Vec<TransactionPartInput>>,
 }
 
 /// Deserialize a double-`Option` UUID: absent stays `None`, `null` becomes
@@ -327,6 +341,10 @@ pub struct TransactionFilter {
     /// Some(true) keeps only those. Generic, and cheaper than a per-row lookup.
     pub has_splits: Option<bool>,
 
+    /// Filter on being divided between categories: Some(false) excludes those rows,
+    /// Some(true) keeps only them. Generic.
+    pub has_parts: Option<bool>,
+
     /// Keep only rows of this amount sign: `positive` (credits) or `negative`
     /// (debits). The convert picker passes the OPPOSITE sign to the transaction
     /// being converted, computed client-side. Generic.
@@ -359,6 +377,10 @@ impl CategoryFilter {
             ids,
             uncategorised: false,
         }
+    }
+
+    pub fn matches(&self, category_id: Option<Uuid>) -> bool {
+        category_id.map_or(self.uncategorised, |id| self.ids.contains(&id))
     }
 }
 
@@ -427,6 +449,7 @@ pub struct TransactionResponse {
     pub id: Uuid,
     pub user_id: Uuid,
     pub account_id: Uuid,
+    /// Of a divided transaction, the category of its largest part.
     pub category_id: Option<Uuid>,
     pub title: String,
     /// BigDecimal as string for JSON serialization
@@ -457,6 +480,14 @@ pub struct TransactionResponse {
     /// transaction was deleted. One sync record per expense, with the reason (#262).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remaining_expenses: Vec<super::split_sync_record::SplitSyncStatusResponse>,
+    /// The parts it is divided into, each with its own category (#348). Empty when it has
+    /// one category.
+    #[serde(default)]
+    pub parts: Vec<TransactionPartResponse>,
+    /// In a list filtered by category, what the matching parts of a divided transaction
+    /// add up to: totals of that list count this instead of `amount`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched: Option<MatchedParts>,
 }
 
 impl From<Transaction> for TransactionResponse {
@@ -479,6 +510,8 @@ impl From<Transaction> for TransactionResponse {
             permanent_delete_at: None, // Computed in service layer
             split_group_id: transaction.split_group_id,
             remaining_expenses: Vec::new(), // Populated by the handler for the trash
+            parts: Vec::new(),              // Populated by `transaction_parts::attach`
+            matched: None,
         }
     }
 }
@@ -532,6 +565,8 @@ impl From<crate::repositories::transaction::TransactionWithDebtInfo> for Transac
             permanent_delete_at: None, // Computed in service layer
             split_group_id: info.transaction.split_group_id,
             remaining_expenses: Vec::new(), // Populated by the handler for the trash
+            parts: Vec::new(),              // Populated by `transaction_parts::attach`
+            matched: None,
         }
     }
 }

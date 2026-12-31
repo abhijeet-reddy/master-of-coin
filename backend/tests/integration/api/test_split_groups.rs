@@ -7036,6 +7036,7 @@ async fn push_paid_by_others(fx: &GroupFixture, shares: &[(&str, &str)]) -> Uuid
             notes: None,
             total_cost: Some(90.0),
             expense_participants: Some(expense_participants(fx, shares)),
+            parts: None,
         },
     )
     .await
@@ -7058,6 +7059,7 @@ async fn edit_paid_by_others(
         UpdateExpenseDetailsRequest {
             total_cost,
             expense_participants: expense_participants(fx, shares),
+            parts: None,
         },
     )
     .await

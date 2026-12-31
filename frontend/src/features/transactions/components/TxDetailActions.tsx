@@ -44,7 +44,7 @@ export function TxDetailActions({ tx, onDeleted }: { tx: Transaction; onDeleted?
             Duplicate
           </Button>
         ) : null}
-        {!tx.transfer_info && !tx.debt_metadata ? (
+        {!tx.transfer_info && !tx.debt_metadata && !tx.parts?.length ? (
           <Button icon={<ArrowLeftRight aria-hidden />} onClick={() => dialogs.openConvert(tx)}>
             Convert to transfer
           </Button>

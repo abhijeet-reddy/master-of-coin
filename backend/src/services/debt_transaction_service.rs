@@ -20,6 +20,7 @@ use crate::{
         },
     },
     repositories,
+    services::transaction_parts::{self, PartPlan},
     types::CurrencyCode,
 };
 
@@ -97,6 +98,8 @@ pub async fn create_debt_transaction(
         ApiError::Validation("Invalid amount".to_string())
     })?;
 
+    let part_plan = PartPlan::new(request.parts.unwrap_or_default(), &amount)?;
+
     // Get or create the DEBT account, then the transaction, its metadata and its split,
     // all in ONE DB transaction (#116): a failure part-way used to leave a transaction
     // with no payer link or no split, which the debt totals then miscounted.
@@ -115,7 +118,7 @@ pub async fn create_debt_transaction(
         .map(|participants| serde_json::to_value(participants).unwrap_or(serde_json::Value::Null));
 
     let payer_person_id = request.payer_person_id;
-    let category_id = request.category_id;
+    let category_id = request.category_id.filter(|_| part_plan.is_empty());
     let title = request.title.clone();
     let date = request.date;
     let notes = request.notes.clone();
@@ -159,6 +162,9 @@ pub async fn create_debt_transaction(
                 sync_skipped: false,
             };
             let split = repositories::transaction::create_split_conn(conn, new_split)?;
+            if !part_plan.is_empty() {
+                part_plan.write(conn, user_id, transaction.id)?;
+            }
             Ok((transaction, split))
         })
         .await?;
@@ -195,6 +201,7 @@ pub async fn create_debt_transaction(
         total_cost: format!("{:.2}", total_cost),
         expense_participants: participants_response,
     });
+    transaction_parts::attach(pool, std::slice::from_mut(&mut response), None).await?;
 
     Ok(response)
 }
@@ -286,6 +293,10 @@ pub async fn update_expense_details(
 
     // The transaction amount is negative (expense) — negate the owed_share
     let signed_amount = -user_amount.abs();
+    let part_plan = request
+        .parts
+        .map(|parts| PartPlan::new(parts, &signed_amount))
+        .transpose()?;
 
     // The metadata, the transaction amount and the split amount change together, in
     // ONE DB transaction (#116): a failure part-way used to leave them disagreeing.
@@ -302,14 +313,23 @@ pub async fn update_expense_details(
         // 2. Update transaction amount
         let update = UpdateTransaction {
             account_id: None,
-            category_id: None,
+            // The parts have the categories, when there are any.
+            category_id: part_plan
+                .as_ref()
+                .filter(|plan| !plan.is_empty())
+                .map(|_| None),
             title: None,
             amount: Some(signed_amount),
             date: None,
             notes: None,
             split_group_id: None,
         };
-        repositories::transaction::update_transaction_conn(conn, transaction_id, update)?;
+        let updated =
+            repositories::transaction::update_transaction_conn(conn, transaction_id, update)?;
+        match part_plan {
+            Some(plan) => plan.write(conn, user_id, transaction_id)?,
+            None => transaction_parts::ensure_parts_fit(conn, transaction_id, &updated.amount)?,
+        }
 
         // 3. Update split amount (the single split for the payer)
         let existing_splits =
@@ -344,6 +364,7 @@ pub async fn update_expense_details(
     } else {
         Some(updated_splits)
     };
+    transaction_parts::attach(pool, std::slice::from_mut(&mut response), None).await?;
 
     Ok(response)
 }

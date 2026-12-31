@@ -44,6 +44,8 @@ export interface QueryParams {
   min_amount?: number;
   max_amount?: number;
   has_splits?: boolean;
+  /** Divided between categories. */
+  has_parts?: boolean;
   in_transfer?: boolean;
   paid_by_others?: 'only' | 'exclude';
   is_deleted?: boolean;

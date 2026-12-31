@@ -27,6 +27,7 @@ mod test_budget_spending;
 mod test_budgets;
 mod test_bulk_sync;
 mod test_categories;
+mod test_category_parts;
 mod test_csv_import;
 mod test_currency_conversion;
 mod test_dashboard;

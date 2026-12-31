@@ -79,6 +79,10 @@ pub struct CreateDebtTransactionRequest {
     /// Divide the user's share between categories, as in `CreateTransactionRequest`.
     #[serde(default)]
     pub parts: Option<Vec<TransactionPartInput>>,
+
+    /// What to do with the split on each provider (#365), in place of `skip_split_sync`.
+    #[serde(default)]
+    pub split_links: Vec<super::split_link::SplitLinkInput>,
 }
 
 /// Input DTO for an expense participant.

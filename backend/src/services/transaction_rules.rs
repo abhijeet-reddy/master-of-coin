@@ -49,7 +49,7 @@ use crate::{
     DbPool,
     errors::ApiError,
     models::{
-        NewTransactionSplit, Person, Transaction, TransactionSplit,
+        NewTransactionSplit, Person, Transaction, TransactionSplit, split_link::SplitLinkInput,
         transaction::TransactionSplitInput,
     },
     repositories,
@@ -347,6 +347,7 @@ pub struct SplitPlan {
     shares: Option<Vec<SplitShare>>,
     membership: Option<MembershipCheck>,
     sync_skipped: bool,
+    links: Vec<SplitLinkInput>,
 }
 
 impl SplitPlan {
@@ -373,7 +374,23 @@ impl SplitPlan {
             shares,
             membership,
             sync_skipped,
+            links: Vec::new(),
         })
+    }
+
+    /// What to do with the split on each provider (#365). It is written with the split.
+    pub fn with_links(self, links: Vec<SplitLinkInput>) -> Result<Self, ApiError> {
+        if !links.is_empty() && self.sync_skipped {
+            return Err(ApiError::Validation(
+                "Send either skip_split_sync or split_links".to_string(),
+            ));
+        }
+        if !links.is_empty() && self.is_empty() {
+            return Err(ApiError::Validation(
+                "split_links needs somebody to split with".to_string(),
+            ));
+        }
+        Ok(Self { links, ..self })
     }
 
     /// Nobody to split with.
@@ -398,7 +415,9 @@ impl SplitPlan {
         transaction: &Transaction,
     ) -> Result<Option<Vec<TransactionSplit>>, ApiError> {
         let sync_skipped = self.sync_skipped;
-        self.shares
+        let (user_id, links) = (self.user_id, self.links);
+        let splits = self
+            .shares
             .map(|shares| {
                 shares
                     .into_iter()
@@ -415,6 +434,12 @@ impl SplitPlan {
                     })
                     .collect()
             })
-            .transpose()
+            .transpose()?;
+        if links.is_empty() {
+            return Ok(splits);
+        }
+        repositories::split_link_review::store_conn(conn, user_id, transaction.id, Some(&links))?;
+        // Keeping it here marks the rows just written.
+        repositories::transaction::list_splits_for_transaction_conn(conn, transaction.id).map(Some)
     }
 }

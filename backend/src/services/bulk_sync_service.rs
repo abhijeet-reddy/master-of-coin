@@ -16,7 +16,7 @@ use crate::models::bulk_sync::{
 };
 use crate::repositories::{self, split_sync_record::SplitSyncRecordRepository};
 use crate::schema::transaction_splits;
-use crate::services::split_sync_service::SplitSyncService;
+use crate::services::split_sync_service::{NEEDS_REVIEW, SplitSyncService};
 use crate::types::SplitProviderType;
 
 /// Why a split was not sent when an expense like it is already there (#367).
@@ -178,6 +178,8 @@ async fn execute_push(
                 .sync_transaction_on(transaction_id, provider_type)
                 .await
         }
+        // Only an import keeps mismatches: its rows were just saved.
+        None if keep_mismatches => sync_service.sync_after_save(transaction_id).await,
         None => sync_service.sync_transaction(transaction_id).await,
     }
     .map_err(|e| format!("sync_transaction failed: {}", e))?;
@@ -187,6 +189,10 @@ async fn execute_push(
         .and_then(|v| v.as_str())
         .unwrap_or("unknown");
 
+    // An import whose choice is still open is saved as asked. A push by hand did nothing.
+    if status == NEEDS_REVIEW && !keep_mismatches {
+        return Err("Pick what to do with it on the split provider first".to_string());
+    }
     if status == "mismatch" && keep_mismatches {
         return Err(MISMATCH_KEPT.to_string());
     }

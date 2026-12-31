@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use crate::DbPool;
 use crate::errors::{ApiError, ApiResult};
+use crate::models::Transaction;
 use crate::models::debt_transaction_metadata::ExpenseParticipantInput;
 use crate::models::drift_detection::{
     DriftReport, DriftSummary, DriftedItem, ExternalSplitInfo, LocalSplitInfo, LocalSplitRow,
@@ -108,6 +109,33 @@ pub async fn detect_drift(
     );
 
     Ok(report)
+}
+
+/// How one transaction and the expense it is linked to differ, as a drift check would list
+/// it. `None` when they agree.
+pub fn drift_of(
+    pool: &DbPool,
+    transaction: &Transaction,
+    expense: &ExternalExpenseDetail,
+    owner_id: &str,
+) -> ApiResult<Option<DriftedItem>> {
+    let same_moment = fetch_local_split_transactions(
+        pool,
+        transaction.user_id,
+        transaction.date,
+        transaction.date,
+    )?;
+    let only: Vec<LocalTransactionGroup> = same_moment
+        .into_iter()
+        .filter(|group| group.transaction_id == transaction.id)
+        .collect();
+    let report = classify(
+        &only,
+        std::slice::from_ref(expense),
+        &HashMap::new(),
+        &[owner_id.to_string()],
+    );
+    Ok(report.drifted.into_iter().next())
 }
 
 /// Fetch local split transactions in the given date range.

@@ -57,6 +57,7 @@ pub(super) async fn add_debt(
             total_cost: Some(total_cost),
             expense_participants: shares.map(|shares| expense_participants(fx, shares)),
             parts: None,
+            split_links: Vec::new(),
         },
     )
     .await

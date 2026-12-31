@@ -12,7 +12,8 @@ use crate::{
     },
     repositories::{self, background_job::BackgroundJobRepository},
     services::{
-        debt_transaction_service, split_sync_service::SplitSyncService, transaction_service,
+        debt_transaction_service, split_links, split_sync_service::SplitSyncService,
+        transaction_service,
     },
     types::{JobStatus, JobType},
 };
@@ -73,7 +74,7 @@ pub async fn create(
     State(state): State<AppState>,
     Extension(auth_context): Extension<AuthContext>,
     headers: HeaderMap,
-    Json(request): Json<CreateTransactionRequest>,
+    Json(mut request): Json<CreateTransactionRequest>,
 ) -> Result<axum::response::Response, ApiError> {
     let user_id = auth_context.user_id();
     tracing::info!("Creating transaction for user {}", user_id);
@@ -92,6 +93,23 @@ pub async fn create(
         None => None,
     };
 
+    // A resend is answered with what the first request saved, so it is not checked again.
+    let is_resend = match &idempotency_key {
+        Some(key) => repositories::transaction::find_idempotent_transaction_id(
+            &state.db,
+            user_id,
+            key.clone(),
+        )
+        .await?
+        .is_some(),
+        None => false,
+    };
+    if !is_resend {
+        let row = split_links::row_for_create(&request);
+        split_links::check(&state, user_id, vec![(row, &mut request.split_links)]).await?;
+    }
+    let links = request.split_links.clone();
+
     // Read the skip flag before `request` is moved into the service.
     let skip_split_sync = request.skip_split_sync;
 
@@ -102,7 +120,7 @@ pub async fn create(
         idempotency_key,
     )
     .await?;
-    let transaction = created.transaction;
+    let mut transaction = created.transaction;
 
     if created.replayed {
         // The first request already triggered its split sync; pushing again from a
@@ -126,6 +144,8 @@ pub async fn create(
             trigger_split_sync(state.split_sync.clone(), transaction.id).await;
         }
     }
+
+    transaction.split_links = split_links::results(&state, transaction.id, &links).await?;
 
     Ok((StatusCode::CREATED, Json(transaction)).into_response())
 }
@@ -156,6 +176,18 @@ pub async fn update(
     let user_id = auth_context.user_id();
     tracing::info!("Updating transaction {} for user {}", id, user_id);
 
+    if request
+        .split_links
+        .as_ref()
+        .is_some_and(|links| !links.is_empty())
+    {
+        repositories::transaction::ensure_owned(&state.db, id, user_id)?;
+        let row = split_links::row_for_edit(&state, id, &request).await?;
+        let links = request.split_links.get_or_insert_default();
+        split_links::check(&state, user_id, vec![(row, links)]).await?;
+    }
+    let links = request.split_links.clone().unwrap_or_default();
+
     if let Some(mut details) = request.expense_details.take() {
         // The details can change the amount, so the parts that divide it are saved with them.
         details.parts = request.parts.take();
@@ -169,11 +201,12 @@ pub async fn update(
         debt_transaction_service::update_expense_details(&state.db, user_id, id, details).await?;
     }
 
-    let transaction =
+    let mut transaction =
         transaction_service::update_transaction(&state.db, id, user_id, request).await?;
 
     // On update: if already linked → push updated splits to provider; if not → regular sync
     trigger_split_sync_on_update(state.split_sync.clone(), transaction.id).await;
+    transaction.split_links = split_links::results(&state, transaction.id, &links).await?;
 
     Ok(Json(transaction))
 }
@@ -275,7 +308,7 @@ pub async fn restore(
 pub async fn bulk_create(
     State(state): State<AppState>,
     Extension(auth_context): Extension<AuthContext>,
-    Json(request): Json<crate::models::BulkCreateRequest>,
+    Json(mut request): Json<crate::models::BulkCreateRequest>,
 ) -> Result<Json<crate::models::BulkCreateResponse>, ApiError> {
     let user_id = auth_context.user_id();
     tracing::info!(
@@ -286,6 +319,17 @@ pub async fn bulk_create(
 
     // Verify account belongs to user
     crate::services::account_service::get_account(&state.db, request.account_id, user_id).await?;
+
+    let rows = request
+        .transactions
+        .iter_mut()
+        .map(|row| {
+            let mut look_for = split_links::row_for_create(&row.transaction);
+            look_for.account_id = Some(request.account_id);
+            (look_for, &mut row.transaction.split_links)
+        })
+        .collect();
+    split_links::check(&state, user_id, rows).await?;
 
     // Use bulk insert service — single multi-row INSERT, atomic
     let created_transactions = transaction_service::bulk_create_transactions(
@@ -386,7 +430,7 @@ async fn queue_split_sync(
 /// 3. Links, creates, or reports mismatch as needed
 async fn trigger_split_sync(sync_service: Option<SplitSyncService>, transaction_id: Uuid) {
     if let Some(service) = sync_service {
-        match service.sync_transaction(transaction_id).await {
+        match service.sync_after_save(transaction_id).await {
             Ok(result) => {
                 let status = result
                     .get("status")

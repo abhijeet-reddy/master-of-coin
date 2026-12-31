@@ -25,7 +25,7 @@ impl Api {
         Self::with_service(fx, fx.service.clone()).await
     }
 
-    async fn with_service(fx: &GroupFixture, service: SplitSyncService) -> Self {
+    pub(super) async fn with_service(fx: &GroupFixture, service: SplitSyncService) -> Self {
         Self {
             server: create_test_server_with_split_sync(service).await,
             token: fixture_token(fx),
@@ -33,6 +33,15 @@ impl Api {
     }
 
     pub(super) async fn send(&self, call: &Call, external_writes: Option<&str>) -> TestResponse {
+        self.send_with(call, external_writes, None).await
+    }
+
+    pub(super) async fn send_with(
+        &self,
+        call: &Call,
+        external_writes: Option<&str>,
+        idempotency_key: Option<&str>,
+    ) -> TestResponse {
         let bearer = HeaderValue::from_str(&format!("Bearer {}", self.token)).unwrap();
         let mut request = self
             .server
@@ -42,6 +51,12 @@ impl Api {
             request = request.add_header(
                 HeaderName::from_static("x-external-writes"),
                 HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        if let Some(key) = idempotency_key {
+            request = request.add_header(
+                HeaderName::from_static("idempotency-key"),
+                HeaderValue::from_str(key).unwrap(),
             );
         }
         match &call.body {

@@ -44,8 +44,9 @@ struct ConfirmationRequired {
 /// Runs inside `require_auth`, around every route that needs a sign-in.
 ///
 /// - no header: the request is passed on untouched;
-/// - `ask`: the request is rehearsed. If it would write anything elsewhere, nothing is
-///   saved and the answer is `428` with the list;
+/// - `ask`: the request is rehearsed. If it would write anything elsewhere that the user
+///   did not pick in the form already, nothing is saved and the answer is `428` with the
+///   list;
 /// - `confirmed <token>,<token>`: the request runs and only the listed writes are sent.
 pub async fn confirm_external_writes(
     State(state): State<AppState>,
@@ -115,7 +116,7 @@ async fn run_confirmed(state: AppState, req: Request) -> Result<Response, ApiErr
             if !response.status().is_success() {
                 return Ok(response);
             }
-            ConfirmedWrites::none()
+            ConfirmedWrites::new(found.tokens)
         }
     };
 

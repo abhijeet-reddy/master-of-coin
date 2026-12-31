@@ -3,7 +3,7 @@ use crate::{
     auth::context::AuthContext,
     errors::ApiError,
     models::split_match::{SplitMatchRequest, SplitMatchResponse},
-    services::split_matching,
+    services::split_matching::{self, Reads},
 };
 use axum::{
     Json,
@@ -21,7 +21,7 @@ pub async fn preview(
     Json(request): Json<SplitMatchRequest>,
 ) -> Result<Json<SplitMatchResponse>, ApiError> {
     request.check()?;
-    split_matching::preview(&state, auth_context.user_id(), &request.rows)
+    split_matching::preview(&state, auth_context.user_id(), &request.rows, Reads::Recent)
         .await
         .map(|rows| Json(SplitMatchResponse { rows }))
 }

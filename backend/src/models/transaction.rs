@@ -147,6 +147,10 @@ pub struct CreateTransactionRequest {
     /// add up to `amount`. `category_id` is then ignored, because the parts have their own.
     #[serde(default)]
     pub parts: Option<Vec<TransactionPartInput>>,
+
+    /// What to do with the split on each provider (#365), in place of `skip_split_sync`.
+    #[serde(default)]
+    pub split_links: Vec<super::split_link::SplitLinkInput>,
 }
 
 // Custom validator for amount not being zero
@@ -263,6 +267,10 @@ pub struct UpdateTransactionRequest {
     /// set a `category_id` other than the one it was read with.
     #[serde(default)]
     pub parts: Option<Vec<TransactionPartInput>>,
+
+    /// What to do with the split on a provider it is not linked on yet (#365). Absent
+    /// states nothing.
+    pub split_links: Option<Vec<super::split_link::SplitLinkInput>>,
 }
 
 /// Deserialize a double-`Option` UUID: absent stays `None`, `null` becomes
@@ -488,6 +496,9 @@ pub struct TransactionResponse {
     /// add up to: totals of that list count this instead of `amount`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matched: Option<MatchedParts>,
+    /// In the answer to a save that had `split_links`: how each of them ended.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub split_links: Vec<super::split_link::SplitLinkResult>,
 }
 
 impl From<Transaction> for TransactionResponse {
@@ -512,6 +523,7 @@ impl From<Transaction> for TransactionResponse {
             remaining_expenses: Vec::new(), // Populated by the handler for the trash
             parts: Vec::new(),              // Populated by `transaction_parts::attach`
             matched: None,
+            split_links: Vec::new(),
         }
     }
 }
@@ -567,6 +579,7 @@ impl From<crate::repositories::transaction::TransactionWithDebtInfo> for Transac
             remaining_expenses: Vec::new(), // Populated by the handler for the trash
             parts: Vec::new(),              // Populated by `transaction_parts::attach`
             matched: None,
+            split_links: Vec::new(),
         }
     }
 }

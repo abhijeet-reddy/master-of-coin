@@ -53,6 +53,14 @@ const READS_AT_ONCE: usize = 4;
 /// How long what was read is used again, so that typing doesn't ask the provider each time.
 const KEEP_FOR: Duration = Duration::from_secs(60);
 
+/// Whether what was read in the last minute may be used again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reads {
+    Recent,
+    /// Ask the provider now: a save is about to rely on it.
+    Fresh,
+}
+
 type Expenses = Arc<Vec<ExternalExpenseDetail>>;
 
 /// A friend on a provider connection. The time tells a new sign-in from the one before.
@@ -109,6 +117,7 @@ pub async fn preview(
     state: &AppState,
     user_id: Uuid,
     rows: &[SplitMatchRow],
+    reads: Reads,
 ) -> ApiResult<Vec<RowMatches>> {
     let sync = state
         .split_sync
@@ -259,7 +268,7 @@ pub async fn preview(
         }
 
         let on_provider: Vec<&Wanted> = here.iter().map(|(_, w)| *w).collect();
-        let found = match read_expenses(sync, provider, &on_provider).await {
+        let found = match read_expenses(sync, provider, &on_provider, reads).await {
             Ok(found) => found,
             Err(why) => {
                 for (place, w) in &here {
@@ -403,6 +412,7 @@ async fn read_expenses(
     sync: &SplitSyncService,
     provider: &SplitProviderModel,
     wanted: &[&Wanted<'_>],
+    reads: Reads,
 ) -> Result<Found, String> {
     let (implementation, credentials) = open(sync, provider)?;
     let owner_id = extract_external_user_id(&credentials).ok_or_else(|| {
@@ -431,7 +441,9 @@ async fn read_expenses(
             };
             let friend_id = friend_id.to_string();
             let key = (provider.id, provider.updated_at, friend_id.clone());
-            if let Some(expenses) = sync.recent_searches().get(&key, first, last) {
+            if reads == Reads::Recent
+                && let Some(expenses) = sync.recent_searches().get(&key, first, last)
+            {
                 by_friend.insert(friend_id, expenses);
                 continue;
             }

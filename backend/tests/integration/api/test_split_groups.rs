@@ -62,6 +62,7 @@ mod drift;
 mod external_writes;
 mod import_group;
 mod import_splits;
+mod link_choices;
 mod match_preview;
 mod pull;
 mod push_currency;
@@ -7043,6 +7044,7 @@ async fn push_paid_by_others(fx: &GroupFixture, shares: &[(&str, &str)]) -> Uuid
             total_cost: Some(90.0),
             expense_participants: Some(expense_participants(fx, shares)),
             parts: None,
+            split_links: Vec::new(),
         },
     )
     .await

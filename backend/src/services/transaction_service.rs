@@ -327,7 +327,8 @@ pub async fn create_transaction_idempotent(
         &amount,
         group_member_ids.as_deref(),
         request.skip_split_sync,
-    )?;
+    )?
+    .with_links(request.split_links)?;
     let part_plan = PartPlan::new(request.parts.unwrap_or_default(), &amount)?;
 
     let new_transaction = NewTransaction {
@@ -796,6 +797,7 @@ pub async fn update_transaction(
     };
 
     let request_splits = request.splits;
+    let request_links = request.split_links;
     let members_for_closure = effective_members.clone();
 
     let (updated, splits) = repositories::in_transaction(
@@ -868,8 +870,17 @@ pub async fn update_transaction(
                         .collect();
                 // A transaction that was deliberately kept off the provider (created with
                 // `skip_split_sync`, or by the old Settle up) stays off it across edits: people
-                // added later inherit the flag (#92).
-                let inherit_sync_skipped = existing_split_rows.iter().any(|s| s.sync_skipped);
+                // added later inherit the flag (#92). Kept off one provider only (#365), the
+                // people on that provider do.
+                let kept_off: Vec<Uuid> = existing_split_rows
+                    .iter()
+                    .filter(|s| s.sync_skipped)
+                    .map(|s| s.person_id)
+                    .collect();
+                let kept_off_all =
+                    !kept_off.is_empty() && kept_off.len() == existing_split_rows.len();
+                let kept_providers =
+                    repositories::person_split_config::provider_ids_conn(conn, &kept_off)?;
                 let incoming_person_ids: HashSet<Uuid> = split_pairs
                     .iter()
                     .map(|(person_id, _)| *person_id)
@@ -887,13 +898,19 @@ pub async fn update_transaction(
                             signed_split_amount,
                         )?);
                     } else {
+                        let sync_skipped = kept_off_all
+                            || !repositories::person_split_config::provider_ids_conn(
+                                conn,
+                                &[person_id],
+                            )?
+                            .is_disjoint(&kept_providers);
                         result_splits.push(repositories::transaction::create_split_conn(
                             conn,
                             NewTransactionSplit {
                                 transaction_id,
                                 person_id,
                                 amount: signed_split_amount,
-                                sync_skipped: inherit_sync_skipped,
+                                sync_skipped,
                             },
                         )?);
                     }
@@ -1162,6 +1179,13 @@ pub async fn update_transaction(
                         .collect(),
                 )
             };
+
+            repositories::split_link_review::store_conn(
+                conn,
+                user_id,
+                transaction_id,
+                request_links.as_deref(),
+            )?;
 
             Ok((updated, splits))
         },
@@ -1711,6 +1735,7 @@ async fn plan_splits(
                 .map(Vec::as_slice),
             request.skip_split_sync,
         )
+        .and_then(|plan| plan.with_links(request.split_links.clone()))
         .map_err(|e| e.about(&request.title))?;
         if transfer.is_some() && !plan.is_empty() {
             return Err(ApiError::Validation(

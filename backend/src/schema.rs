@@ -325,6 +325,21 @@ diesel::table! {
 }
 
 diesel::table! {
+    split_link_reviews (id) {
+        id -> Uuid,
+        user_id -> Uuid,
+        transaction_id -> Uuid,
+        split_provider_id -> Uuid,
+        choice -> Nullable<Jsonb>,
+        #[max_length = 20]
+        reason -> Varchar,
+        detail -> Nullable<Text>,
+        attempted -> Bool,
+        created_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
     split_sync_records (id) {
         id -> Uuid,
         transaction_split_id -> Nullable<Uuid>,

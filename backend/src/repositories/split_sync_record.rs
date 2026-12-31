@@ -511,6 +511,52 @@ impl SplitSyncRecordRepository {
         )
     }
 
+    /// Link these splits to an expense that is on the provider already, and drop the choice
+    /// that asked for it. `false` when an edit removed the splits meanwhile.
+    ///
+    /// An expense another transaction has is refused by the database (#126).
+    pub fn record_link(
+        pool: &DbPool,
+        transaction_id: Uuid,
+        split_ids: &[Uuid],
+        split_provider_id: Uuid,
+        external_expense_id: &str,
+    ) -> ApiResult<bool> {
+        use crate::schema::{transaction_splits, transactions};
+
+        let mut conn = pool.get().map_err(|e| {
+            tracing::error!("Failed to get DB connection: {}", e);
+            ApiError::Internal
+        })?;
+        conn.transaction(|conn| {
+            transactions::table
+                .find(transaction_id)
+                .select(transactions::id)
+                .for_update()
+                .first::<Uuid>(conn)?;
+            let remaining = transaction_splits::table
+                .filter(transaction_splits::id.eq_any(split_ids))
+                .select(transaction_splits::id)
+                .load::<Uuid>(conn)?;
+            for split_id in &remaining {
+                Self::upsert_for_split_and_provider_conn(
+                    conn,
+                    NewSplitSyncRecord {
+                        transaction_split_id: *split_id,
+                        split_provider_id,
+                        external_expense_id: Some(external_expense_id.to_string()),
+                        sync_status: SyncStatus::Synced.as_str().to_string(),
+                        last_sync_at: Some(chrono::Utc::now()),
+                        last_error: None,
+                        retry_count: 0,
+                    },
+                )?;
+            }
+            super::split_link_review::delete_conn(conn, transaction_id, split_provider_id)?;
+            Ok(!remaining.is_empty())
+        })
+    }
+
     /// Record how a create for these splits ended, on the splits that still exist.
     ///
     /// An edit does not wait for a running create, so it can remove all of them meanwhile

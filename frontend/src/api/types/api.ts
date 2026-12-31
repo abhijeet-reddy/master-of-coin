@@ -1,3 +1,5 @@
+import type { ChangedLink } from './splitLinks';
+
 // API response types
 
 /** Raw error body the backend sends: `{ "error": "<message>" }`. */
@@ -5,6 +7,8 @@ export interface ApiErrorBody {
   error?: string;
   message?: string;
   details?: Record<string, unknown>;
+  /** Of a 428: choices about split links that no longer hold. */
+  links?: ChangedLink[];
 }
 
 export interface ApiResponse<T> {

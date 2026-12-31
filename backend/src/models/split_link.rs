@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::models::split_match::ProviderMatches;
 use crate::schema::split_link_reviews;
-use crate::types::SplitProviderType;
+use crate::types::{CurrencyCode, SplitProviderType};
 
 /// One choice in `split_links` of a request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,4 +126,69 @@ pub enum LinkChange {
     Gone,
     /// A new match appeared, or one of the suggestions was changed
     Changed,
+}
+
+/// A split that waits for the user, on one provider.
+#[derive(Debug, Clone, Serialize)]
+pub struct WaitingLink {
+    pub id: Uuid,
+    pub transaction_id: Uuid,
+    pub title: String,
+    pub amount: String,
+    pub currency: CurrencyCode,
+    pub date: DateTime<Utc>,
+    pub account_name: String,
+    /// Somebody else paid it
+    pub is_debt: bool,
+    pub provider_type: SplitProviderType,
+    /// `not_asked`, `unreachable`, `link_failed` or `changed`
+    pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// The people of the split who are on this provider
+    pub people: Vec<String>,
+}
+
+/// What the provider has for one waiting split, read when it is asked for.
+#[derive(Debug, Clone, Serialize)]
+pub struct WaitingMatches {
+    pub id: Uuid,
+    #[serde(flatten)]
+    pub now: ProviderMatches,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ResolveLinksRequest {
+    pub links: Vec<ResolveLink>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ResolveLink {
+    pub id: Uuid,
+    #[serde(flatten)]
+    pub action: SplitLinkAction,
+    #[serde(default)]
+    pub seen: Option<String>,
+}
+
+/// How one answer ended. The others are not affected.
+#[derive(Debug, Clone, Serialize)]
+pub struct ResolvedLink {
+    pub id: Uuid,
+    pub status: ResolveStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResolveStatus {
+    Synced,
+    Local,
+    /// It still waits; `detail` says why
+    Waiting,
+    /// Something changed on the provider since the user looked, so nothing was done
+    Changed,
+    /// It was answered already, or the transaction is gone
+    Gone,
 }

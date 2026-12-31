@@ -9,6 +9,8 @@ import type { ExternalWrite } from './types/externalWrites';
 
 export const EXTERNAL_WRITES_HEADER = 'X-External-Writes';
 export const ASK = 'ask';
+/** Alone it confirms nothing: a request that turns out to write elsewhere is refused. */
+export const CONFIRMED = 'confirmed';
 
 /** Longest a list waits for other requests that may add to it. */
 const GATHER_MS = 1500;

@@ -11,6 +11,7 @@ import axios, { AxiosHeaders, type AxiosError, type InternalAxiosRequestConfig }
 import { ASK, confirmWrites, EXTERNAL_WRITES_HEADER, trackAsk } from './externalWrites';
 import type { ApiErrorBody } from './types/api';
 import type { ConfirmationRequired } from './types/externalWrites';
+import type { ChangedLink } from './types/splitLinks';
 import { clearToken, getToken, isPublicPath, loginUrlFor } from './session';
 
 export const API_BASE_URL =
@@ -28,6 +29,8 @@ export enum ApiErrorKind {
   Server = 'server',
   /** The user did not confirm what the write changes elsewhere. Nothing was saved. */
   Declined = 'declined',
+  /** A choice about a split link no longer holds. Nothing was saved. */
+  LinksChanged = 'links_changed',
   Unknown = 'unknown',
 }
 
@@ -42,6 +45,8 @@ const DEFAULT_MESSAGES: Record<ApiErrorKind, string> = {
   [ApiErrorKind.BadRequest]: 'The request was not valid.',
   [ApiErrorKind.Server]: 'Something went wrong on the server. Try again later.',
   [ApiErrorKind.Declined]: 'You didn’t confirm, so nothing was changed.',
+  [ApiErrorKind.LinksChanged]:
+    'Something changed on the split provider since you looked. Nothing was saved.',
   [ApiErrorKind.Unknown]: 'Something went wrong. Try again.',
 };
 
@@ -74,6 +79,8 @@ export class ApiError extends Error {
   readonly fieldErrors: Record<string, string>;
   /** The failed request could change data (anything but GET/HEAD/OPTIONS). */
   readonly wasWrite: boolean;
+  /** What is on the providers now, when `kind` is `LinksChanged`. */
+  changedLinks: ChangedLink[] = [];
 
   constructor(
     kind: ApiErrorKind,
@@ -135,6 +142,13 @@ export function toApiError(error: unknown): ApiError {
       return new ApiError(kind, message, null, {}, write);
     }
     const { status, data } = ax.response;
+    const links = status === 428 && typeof data === 'object' ? data.links : undefined;
+    if (links) {
+      const kind = ApiErrorKind.LinksChanged;
+      const changed = new ApiError(kind, DEFAULT_MESSAGES[kind], status, {}, true);
+      changed.changedLinks = links;
+      return changed;
+    }
     const kind = kindForStatus(status);
     const body = typeof data === 'object' && data !== null ? data : undefined;
     const serverMessage = body?.error || body?.message || (typeof data === 'string' ? data : '');
@@ -181,7 +195,8 @@ const asks = new WeakMap<object, () => void>();
 /** The list the server wants confirmed, when that is what this error is. */
 function confirmationIn(error: unknown): ConfirmationRequired | null {
   if (!axios.isAxiosError(error) || error.response?.status !== 428) return null;
-  return error.response.data as ConfirmationRequired;
+  const body = error.response.data as Partial<ConfirmationRequired>;
+  return body.writes ? (body as ConfirmationRequired) : null;
 }
 
 apiClient.interceptors.response.use(

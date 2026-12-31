@@ -69,6 +69,17 @@ export const routes: RouteObject[] = [
                 { title: 'Transactions' }
               ),
               route(
+                'transactions/links',
+                page(
+                  () => import('@/features/transactions/pages/SplitLinksPage'),
+                  (m) => m.SplitLinksPage
+                ),
+                {
+                  title: 'Links to review',
+                  crumb: parent('Transactions', '/transactions'),
+                }
+              ),
+              route(
                 'transactions/:id',
                 page(
                   () => import('@/features/transactions/pages/TransactionDetailPage'),

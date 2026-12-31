@@ -19,14 +19,18 @@ A request without `split_links` behaves as before until phase 4, so nothing regr
 - [x] Tests: every route in the design's table, changed between review and submit, double submit,
       retry after a lost answer, provider down, existing links after the migration
 
-## Phase 3: Form
+## Phase 3: Form and Links to review (#427)
 
-- [ ] `LinkChoices`, `useSplitMatches`, `SaveSummary`, choices in the #114 dialog
-- [ ] Playwright: create, edit, near match, several, none, provider down, not connected
+The list comes with the form, because the form sends people there when a provider is down.
 
-## Phase 4: Import and Links to review
+- [x] `LinkChoices`, `useFormLinks`, `SaveSummary`, choices in the #114 dialog
+- [x] `GET /split-links`, `GET /split-links/matches`, `POST /split-links/resolve`
+- [x] The list, the alert, the entry on Transactions
+- [x] Playwright: near match, none, changed meanwhile, provider down, answering the list
 
-- [ ] Import review, the list, the alert, the entry on Transactions
+## Phase 4: Import, and no more automatic links
+
+- [ ] Import review
 - [ ] The sync's own two searches go: nothing links by itself any more
 - [ ] API key page: which permissions the preview needs
 - [ ] Without a stated choice: Links to review (the change for API clients)

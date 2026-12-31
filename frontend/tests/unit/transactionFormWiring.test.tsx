@@ -28,6 +28,14 @@ vi.mock('@/features/transactions/hooks/useTxQueries', () => ({
   useAccounts: () => ({ data: [] }),
 }));
 
+// The questions about Splitwise and SplitPro (#365) have their own tests.
+vi.mock('@/features/transactions/hooks/useFormLinks', () => ({
+  useFormLinks: () => ({
+    links: { parts: [], missing: false, changed: [] },
+    settle: async () => [],
+  }),
+}));
+
 vi.mock('@/features/transactions/hooks/useTxMutations', () => ({
   useSaveTransaction: () => ({
     isPending: false,

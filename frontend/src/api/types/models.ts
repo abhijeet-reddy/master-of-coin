@@ -3,6 +3,7 @@
 import type { CurrencyCode } from './currency';
 import type { ValueMethod } from './holding';
 import type { SplitProviderType, SplitSyncStatus } from './splitIntegration';
+import type { SplitLinkInput, SplitLinkResult } from './splitLinks';
 
 // Account types
 export enum AccountType {
@@ -114,6 +115,8 @@ export interface TransactionSplitRequest {
 /** Split data returned from the API (includes server-assigned id) */
 export interface TransactionSplitResponse extends TransactionSplitRequest {
   id: string;
+  /** It is kept off the person's provider on purpose. */
+  sync_skipped?: boolean;
 }
 
 /** Alias for backward compatibility - use TransactionSplitResponse for API data */
@@ -166,6 +169,8 @@ export interface Transaction {
   parts?: TransactionPart[];
   /** In a list filtered by category, what the matching parts of a divided transaction add up to. */
   matched?: { amount: string; user_share: string };
+  /** In the answer to a save that had `split_links`: how each of them ended. */
+  split_links?: SplitLinkResult[];
 }
 
 export interface TransactionPart {
@@ -298,6 +303,8 @@ export interface CreateTransactionRequest {
   }[];
   /** Two or more parts adding up to `amount`. On UPDATE, `[]` goes back to one category. */
   parts?: TransactionPartRequest[];
+  /** What to do with the split on each provider (#365). */
+  split_links?: SplitLinkInput[];
 }
 
 // Payer mode for transaction form
@@ -313,6 +320,7 @@ export interface CreateDebtTransactionRequest {
   date: string;
   notes?: string;
   parts?: TransactionPartRequest[];
+  split_links?: SplitLinkInput[];
 }
 
 // Request for updating expense details on a debt transaction

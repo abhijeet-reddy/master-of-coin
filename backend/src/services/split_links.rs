@@ -16,7 +16,8 @@ use crate::AppState;
 use crate::errors::{ApiError, ApiResult};
 use crate::models::debt_transaction_metadata::ExpenseParticipantInput;
 use crate::models::split_link::{
-    ChangedLink, LinkChange, SplitLinkAction, SplitLinkInput, SplitLinkResult, SplitLinkStatus,
+    ChangedLink, LinkChange, ResolveLink, ResolveStatus, ResolvedLink, SplitLinkAction,
+    SplitLinkInput, SplitLinkResult, SplitLinkStatus, WaitingLink, WaitingMatches,
 };
 use crate::models::split_match::{MatchStatus, PaidByOther, SplitMatchRequest, SplitMatchRow};
 use crate::models::transaction::TransactionSplitInput;
@@ -39,6 +40,20 @@ pub async fn check(
     user_id: Uuid,
     rows: Vec<(SplitMatchRow, &mut Vec<SplitLinkInput>)>,
 ) -> ApiResult<()> {
+    let changed = look_again(state, user_id, rows).await?;
+    if changed.is_empty() {
+        Ok(())
+    } else {
+        Err(ApiError::LinksChanged(changed))
+    }
+}
+
+/// The choices that no longer hold.
+async fn look_again(
+    state: &AppState,
+    user_id: Uuid,
+    rows: Vec<(SplitMatchRow, &mut Vec<SplitLinkInput>)>,
+) -> ApiResult<Vec<ChangedLink>> {
     let mut taken: HashSet<(SplitProviderType, String)> = HashSet::new();
     for (row, links) in &rows {
         for link in links.iter() {
@@ -71,7 +86,7 @@ pub async fn check(
         }
     }
     if look_up.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
 
     let request = SplitMatchRequest { rows: look_up };
@@ -112,11 +127,139 @@ pub async fn check(
             }
         }
     }
-    if changed.is_empty() {
-        Ok(())
-    } else {
-        Err(ApiError::LinksChanged(changed))
+    Ok(changed)
+}
+
+/// What the providers have for everything that waits, in the order of the list.
+pub async fn waiting_matches(
+    state: &AppState,
+    user_id: Uuid,
+    reads: Reads,
+) -> ApiResult<Vec<WaitingMatches>> {
+    let waiting = repositories::split_link_review::list_waiting(&state.db, user_id).await?;
+    let mut rows = Vec::new();
+    for item in &waiting {
+        let mut row = row_for_edit(state, item.transaction_id, &no_edit()).await?;
+        row.key = item.id.to_string();
+        rows.push(row);
     }
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let found = split_matching::preview(state, user_id, &rows, reads).await?;
+    Ok(waiting
+        .into_iter()
+        .zip(found)
+        .filter_map(|(item, row)| {
+            let now = row
+                .providers
+                .into_iter()
+                .find(|p| p.provider_type == item.provider_type)?;
+            Some(WaitingMatches { id: item.id, now })
+        })
+        .collect())
+}
+
+/// Carry out many answers. Each ends on its own: one that fails doesn't undo the others.
+pub async fn resolve(
+    state: &AppState,
+    user_id: Uuid,
+    answers: Vec<ResolveLink>,
+) -> ApiResult<Vec<ResolvedLink>> {
+    if answers.is_empty() || answers.len() > MAX_ANSWERS {
+        return Err(ApiError::Validation(format!(
+            "Send between 1 and {MAX_ANSWERS} answers"
+        )));
+    }
+    let sync = state
+        .split_sync
+        .as_ref()
+        .ok_or_else(|| ApiError::Configuration("Split sync service not configured".to_string()))?;
+    let waiting: HashMap<Uuid, WaitingLink> =
+        repositories::split_link_review::list_waiting(&state.db, user_id)
+            .await?
+            .into_iter()
+            .map(|item| (item.id, item))
+            .collect();
+
+    let mut open = Vec::new();
+    let mut ended: HashMap<Uuid, ResolvedLink> = HashMap::new();
+    let ids: Vec<Uuid> = answers.iter().map(|answer| answer.id).collect();
+    for answer in answers {
+        let Some(item) = waiting.get(&answer.id) else {
+            ended.insert(answer.id, resolved(answer.id, ResolveStatus::Gone, None));
+            continue;
+        };
+        let row = row_for_edit(state, item.transaction_id, &no_edit()).await?;
+        let choice = SplitLinkInput {
+            provider_type: item.provider_type,
+            action: answer.action,
+            seen: answer.seen,
+        };
+        open.push((item, row, vec![choice]));
+    }
+    let rows = open
+        .iter_mut()
+        .map(|(_, row, links)| (row.clone(), links))
+        .collect();
+    let changed: HashSet<usize> = look_again(state, user_id, rows)
+        .await?
+        .into_iter()
+        .map(|link| link.index)
+        .collect();
+
+    for (index, (item, _, links)) in open.into_iter().enumerate() {
+        if changed.contains(&index) {
+            ended.insert(item.id, resolved(item.id, ResolveStatus::Changed, None));
+            continue;
+        }
+        let transaction_id = item.transaction_id;
+        let to_store = links.clone();
+        let stored = repositories::in_transaction(&state.db, "answer a split link", move |conn| {
+            repositories::split_link_review::store_conn(
+                conn,
+                user_id,
+                transaction_id,
+                Some(&to_store),
+            )
+        })
+        .await;
+        if let Err(e) = stored {
+            let why = e.reason_or("Something went wrong on our side");
+            ended.insert(
+                item.id,
+                resolved(item.id, ResolveStatus::Waiting, Some(why)),
+            );
+            continue;
+        }
+        if links[0].action != SplitLinkAction::Local
+            && let Err(e) = sync
+                .sync_transaction_on(transaction_id, item.provider_type)
+                .await
+        {
+            // The reason is stored with what still waits, and read below.
+            tracing::warn!("Answer for transaction {} failed: {}", transaction_id, e);
+        }
+        let result = results(state, transaction_id, &links).await?.remove(0);
+        let status = match result.status {
+            SplitLinkStatus::Synced => ResolveStatus::Synced,
+            SplitLinkStatus::Local => ResolveStatus::Local,
+            SplitLinkStatus::Waiting => ResolveStatus::Waiting,
+        };
+        ended.insert(item.id, resolved(item.id, status, result.detail));
+    }
+    Ok(ids.iter().filter_map(|id| ended.remove(id)).collect())
+}
+
+/// Each new entry is a request to the provider, one after the other.
+const MAX_ANSWERS: usize = 100;
+
+fn resolved(id: Uuid, status: ResolveStatus, detail: Option<String>) -> ResolvedLink {
+    ResolvedLink { id, status, detail }
+}
+
+fn no_edit() -> UpdateTransactionRequest {
+    serde_json::from_value(serde_json::json!({})).expect("every field of an edit is optional")
 }
 
 /// How the choices of a saved transaction ended, for each provider they were stated for.

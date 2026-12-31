@@ -649,3 +649,153 @@ async fn test_a_save_without_a_choice_works_as_before() {
     assert_eq!(fx.linked_expense_id(id).as_deref(), Some("same"));
     assert_eq!(waiting(&fx, id), None);
 }
+
+fn get(path: &str) -> Call {
+    call(Method::GET, path, Value::Null)
+}
+
+async fn read(api: &Api, path: &str) -> Vec<Value> {
+    let response = api.send(&get(path), None).await;
+    assert_status(&response, 200);
+    extract_json(response)
+}
+
+fn resolve(answers: Value) -> Call {
+    call(
+        Method::POST,
+        "/split-links/resolve",
+        json!({ "links": answers }),
+    )
+}
+
+/// The page: what waits and why, what is on the provider now, and many answers at once.
+#[tokio::test]
+async fn test_what_waits_is_listed_and_answered_together() {
+    let fx = fixture();
+    let api = Api::new(&fx).await;
+    let mut ids = Vec::new();
+    for amount in ["10.00", "200.00", "3000.00", "40000.00"] {
+        let mut body = with_links(payment(&fx, amount), json!([plain("review")]));
+        body["title"] = json!(amount);
+        ids.push(saved(api.send(&create(body), None).await).0);
+    }
+    seed_payment(&fx, "near", "Settle up", "10.02");
+    seed_payment(&fx, "goes", "Settle up", "3000.00");
+
+    let waiting_rows = read(&api, "/split-links").await;
+    assert_eq!(waiting_rows.len(), 4);
+    let row = |title: &str| waiting_rows.iter().find(|r| r["title"] == title).unwrap();
+    let first = row("10.00");
+    assert_eq!(first["transaction_id"], json!(ids[0]));
+    assert_eq!(first["amount"], "10.00");
+    assert_eq!(first["currency"], "EUR");
+    assert_eq!(first["is_debt"], false);
+    assert_eq!(first["provider_type"], "splitwise");
+    assert_eq!(first["reason"], "not_asked");
+    assert_eq!(first["people"], json!(["Group Member 1"]));
+
+    let found = read(&api, "/split-links/matches").await;
+    let now = |title: &str| {
+        let id = &row(title)["id"];
+        found.iter().find(|m| m["id"] == *id).unwrap()
+    };
+    assert_eq!(now("10.00")["suggestions"][0]["expense_id"], "near");
+    assert_eq!(now("10.00")["preselected"], Value::Null);
+    assert_eq!(now("200.00")["preselected"], json!({ "action": "create" }));
+    assert_eq!(now("3000.00")["preselected"]["expense_id"], "goes");
+
+    // One of them is deleted on the provider before the answers are sent.
+    fx.stub.take_expense("goes");
+    let answer = |title: &str, mut choice: Value| {
+        choice["id"] = row(title)["id"].clone();
+        choice["seen"] = now(title)["seen"].clone();
+        choice
+    };
+    let answers = json!([
+        answer("40000.00", json!({ "action": "local" })),
+        answer("10.00", json!({ "action": "link", "expense_id": "near" })),
+        answer("200.00", json!({ "action": "create" })),
+        answer("3000.00", json!({ "action": "link", "expense_id": "goes" })),
+        { "id": Uuid::new_v4(), "action": "create" },
+    ]);
+    // Picked from what was shown, so nothing is asked again.
+    let response = api.send(&resolve(answers), Some("ask")).await;
+    assert_status(&response, 200);
+    let ended: Vec<Value> = extract_json(response);
+    let statuses: Vec<&Value> = ended.iter().map(|r| &r["status"]).collect();
+    assert_eq!(statuses, ["local", "synced", "synced", "changed", "gone"]);
+    assert_eq!(ended[1]["id"], row("10.00")["id"]);
+
+    assert_eq!(sent(&fx.stub), [1, 0, 0, 0]);
+    assert_eq!(fx.linked_expense_id(ids[0]).as_deref(), Some("near"));
+    assert!(fx.linked_expense_id(ids[1]).is_some());
+    let left = read(&api, "/split-links").await;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["title"], "3000.00");
+}
+
+/// One answer that fails keeps its row with the reason, and the next one still goes.
+#[tokio::test]
+async fn test_an_answer_that_fails_leaves_only_its_own_row() {
+    let fx = fixture();
+    let api = Api::new(&fx).await;
+    for amount in ["10.00", "200.00"] {
+        let body = with_links(payment(&fx, amount), json!([plain("review")]));
+        saved(api.send(&create(body), None).await);
+    }
+    seed_payment(&fx, "right", "Settle up", "200.00");
+    let rows = read(&api, "/split-links").await;
+    let id = |amount: &str| rows.iter().find(|r| r["amount"] == amount).unwrap()["id"].clone();
+
+    let answers = json!([
+        { "id": id("10.00"), "action": "link", "expense_id": "missing" },
+        { "id": id("200.00"), "action": "link", "expense_id": "right" },
+    ]);
+    let ended: Vec<Value> = extract_json(api.send(&resolve(answers), None).await);
+    assert_eq!(ended[0]["status"], "waiting");
+    let detail = ended[0]["detail"].as_str().unwrap();
+    assert!(detail.contains("was deleted there"), "{detail}");
+    assert_eq!(ended[1]["status"], "synced");
+    let left = read(&api, "/split-links").await;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["reason"], "link_failed");
+    assert_eq!(left[0]["detail"], detail);
+
+    // Down now: it says so, and the choice made from it can't be sent by accident.
+    fx.stub.fail_searches(Some("down"));
+    let found = read(&api, "/split-links/matches?fresh=true").await;
+    assert_eq!(found[0]["status"], "unreachable");
+    assert_eq!(found[0]["preselected"], Value::Null);
+}
+
+#[tokio::test]
+async fn test_only_the_users_own_open_splits_are_listed() {
+    let fx = fixture();
+    let api = Api::new(&fx).await;
+    let body = with_links(payment(&fx, "50.00"), json!([plain("review")]));
+    let (id, _) = saved(api.send(&create(body), None).await);
+    let review = read(&api, "/split-links").await[0]["id"].clone();
+
+    let stranger = fixture();
+    let theirs = Api::new(&stranger).await;
+    assert!(read(&theirs, "/split-links").await.is_empty());
+    assert!(read(&theirs, "/split-links/matches").await.is_empty());
+    let answer = json!([{ "id": review, "action": "create" }]);
+    let ended: Vec<Value> = extract_json(theirs.send(&resolve(answer), None).await);
+    assert_eq!(ended[0]["status"], "gone");
+    assert_eq!(sent(&fx.stub), [0; 4]);
+    assert_status(&theirs.send(&resolve(json!([])), None).await, 422);
+
+    // In the trash it waits for nothing, and it is back after a restore.
+    let trash = call(Method::DELETE, format!("/transactions/{id}"), Value::Null);
+    assert!(api.send(&trash, None).await.status_code().is_success());
+    assert!(read(&api, "/split-links").await.is_empty());
+    let restore = call(
+        Method::POST,
+        format!("/transactions/{id}/restore"),
+        Value::Null,
+    );
+    assert!(api.send(&restore, None).await.status_code().is_success());
+    assert_eq!(read(&api, "/split-links").await.len(), 1);
+    assert_eq!(sent(&fx.stub), [0; 4]);
+}

@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useId, type ComponentProps, type RefObject } from 'react';
 import { Controller, FormProvider, useFormContext, useWatch } from 'react-hook-form';
 import type { Transaction } from '@/api/types';
 import { usePreferences } from '@/lib/preferences';
@@ -27,6 +27,8 @@ import { accountOptions, categoryOptions, currencyOptions, personOptions } from 
 import { AlertKind } from '../alertKind';
 import { FormAlert } from '../FormAlert';
 import { Segmented } from '../Segmented';
+import type { FormLinks as Links } from '../../hooks/useFormLinks';
+import { ChangedLinksDialog, FormLinks, SaveSummary } from '../links/FormLinks';
 import { ParticipantFields } from './ParticipantFields';
 import { PartFields } from './PartFields';
 import { SplitFields } from './SplitFields';
@@ -55,7 +57,9 @@ const PAYERS = [
 
 export function TransactionFormDialog({ open, onOpenChange, source }: Props) {
   const formId = useId();
-  const { form, submit, saving, editing } = useTransactionForm(source, () => onOpenChange(false));
+  const { form, submit, saving, editing, links, linksRef, ...tx } = useTransactionForm(source, () =>
+    onOpenChange(false)
+  );
   const [title, action] = TITLES[source.mode];
   return (
     <Dialog
@@ -64,6 +68,7 @@ export function TransactionFormDialog({ open, onOpenChange, source }: Props) {
       title={title}
       footer={
         <>
+          <SaveSummary parts={links.parts} onOpen={tx.showLinks} />
           <Button onClick={() => onOpenChange(false)} disabled={saving}>
             Cancel
           </Button>
@@ -75,20 +80,60 @@ export function TransactionFormDialog({ open, onOpenChange, source }: Props) {
     >
       <FormProvider {...form}>
         <form id={formId} className={styles.form} onSubmit={(e) => void submit(e)} noValidate>
-          <TransactionFields tx={editing} />
+          <TransactionFields tx={editing} links={links} linksRef={linksRef} />
           {form.formState.errors.root?.message ? (
             <FormAlert reveal>{form.formState.errors.root.message}</FormAlert>
           ) : null}
         </form>
+        {links.changed.length ? (
+          <ChangedLinks links={links} onCancel={tx.dismissChanged} onSave={tx.confirmChanged} />
+        ) : null}
       </FormProvider>
     </Dialog>
   );
 }
 
-/** `tx` is the transaction being edited; a new one or a copy has none. */
-function TransactionFields({ tx }: { tx?: Transaction }) {
-  const editing = !!tx;
+function ChangedLinks(props: {
+  links: Links;
+  onCancel: () => void;
+  onSave: ComponentProps<typeof ChangedLinksDialog>['onSave'];
+}) {
+  const { links, ...rest } = props;
+  return (
+    <ChangedLinksDialog
+      changed={links.changed}
+      parts={links.parts}
+      currency={useFormCurrency()}
+      {...rest}
+    />
+  );
+}
+
+/** The currency the amount is in: the account's, or the picked one when someone else paid. */
+function useFormCurrency(tx?: Transaction): string {
   const { prefs } = usePreferences();
+  const accounts = useAccountsInUse(tx ? [tx.account_id] : []);
+  const { control } = useFormContext<TxFormValues>();
+  const [payer, payerCurrency, accountId] = useWatch({
+    control,
+    name: ['payer', 'payer_currency', 'account_id'],
+  });
+  if (payer === 'other') return payerCurrency;
+  const account = accounts.find((a) => a.id === accountId);
+  return account ? String(account.currency) : prefs.default_currency;
+}
+
+/** `tx` is the transaction being edited; a new one or a copy has none. */
+function TransactionFields({
+  tx,
+  links,
+  linksRef,
+}: {
+  tx?: Transaction;
+  links: Links;
+  linksRef: RefObject<HTMLDivElement | null>;
+}) {
+  const editing = !!tx;
   const accounts = useAccountsInUse(tx ? [tx.account_id] : []);
   const categories = useCategories();
   const people = usePeople();
@@ -106,12 +151,7 @@ function TransactionFields({ tx }: { tx?: Transaction }) {
   };
   const other = values.payer === 'other';
   const participants = hasParticipants(values, editing);
-  const account = accounts.find((a) => a.id === values.account_id);
-  const currency = other
-    ? values.payer_currency
-    : account
-      ? String(account.currency)
-      : prefs.default_currency;
+  const currency = useFormCurrency(tx);
 
   return (
     <>
@@ -280,6 +320,7 @@ function TransactionFields({ tx }: { tx?: Transaction }) {
       ) : null}
       {!other && values.split_enabled ? <SplitFields currency={currency} /> : null}
       {participants ? <ParticipantFields currency={currency} /> : null}
+      <FormLinks links={links} currency={currency} innerRef={linksRef} />
     </>
   );
 }

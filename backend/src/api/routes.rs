@@ -265,6 +265,11 @@ fn api_routes() -> RouteTable {
         // The expenses a split may already be on. Reads the providers; never writes there
         .post("/split-matches", MATCH_SPLITS, handlers::split_matches::preview)
 
+        // Splits that wait for the user to say what to do on a provider
+        .get("/split-links", MATCH_SPLITS, handlers::split_links::list)
+        .get("/split-links/matches", MATCH_SPLITS, handlers::split_links::matches)
+        .post("/split-links/resolve", TRANSACTIONS_WRITE, handlers::split_links::resolve)
+
         // Split sync of single transactions
         .get("/splits/:id/sync-status", TRANSACTIONS_READ, handlers::split_sync::get_sync_status)
         .post("/splits/:id/retry-sync", TRANSACTIONS_WRITE, handlers::split_sync::retry_sync)

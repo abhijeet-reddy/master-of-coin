@@ -80,6 +80,17 @@ describe('buildAlerts', () => {
     expect(alerts[0].href).toBe('/budgets/b');
   });
 
+  it('says how many splits wait, and nothing when none do', () => {
+    const [alert] = buildAlerts({ fmt, base: 'EUR', linksWaiting: 2 });
+    expect(alert).toMatchObject({
+      tone: AlertTone.Warn,
+      lead: 'Links to review:',
+      value: '2',
+      href: '/transactions/links',
+    });
+    expect(buildAlerts({ fmt, base: 'EUR', linksWaiting: 0 })).toEqual([]);
+  });
+
   it('flags large spends but not transfers or income', () => {
     const alerts = buildAlerts({
       fmt,

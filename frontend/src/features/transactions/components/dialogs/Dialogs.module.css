@@ -170,6 +170,23 @@
   gap: 8px;
   align-items: start;
 }
+/* One part of a divided transaction (#348): category, amount and remove, with the note below. */
+.catPart {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 120px 34px;
+  gap: 8px;
+  align-items: start;
+}
+.catPart + .catPart {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.catNote {
+  grid-column: 1 / -1;
+}
+.totals .unsettled {
+  color: var(--warn);
+}
 .partRow {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 100px 100px;
@@ -640,7 +657,8 @@
   .summary > div:last-child:nth-child(odd) {
     grid-column: 1 / -1;
   }
-  .splitRow {
+  .splitRow,
+  .catPart {
     grid-template-columns: minmax(0, 1fr) 96px 34px;
   }
   .partRow {
@@ -772,10 +790,12 @@
 /* Small phones: beside the amount, the picker has no room for even a short name (#195).
    The person takes the full line; the amount and the remove button sit under it. */
 @media (max-width: 380px) {
-  .splitRow {
+  .splitRow,
+  .catPart {
     grid-template-columns: minmax(0, 1fr) auto;
   }
-  .splitRow > :first-child {
+  .splitRow > :first-child,
+  .catPart > :first-child {
     grid-column: 1 / -1;
   }
   /* Two lines per person now, so a rule shows where the next person starts. */
@@ -826,6 +846,7 @@
   animation: global(moc-drop) var(--d3) var(--ease-out) backwards;
 }
 .splitRow,
+.catPart,
 .partRow {
   animation: global(moc-slide-l) var(--d3) var(--ease-out) backwards;
 }

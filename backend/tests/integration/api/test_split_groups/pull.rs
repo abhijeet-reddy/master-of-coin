@@ -498,6 +498,65 @@ async fn import(fx: &GroupFixture, shares: &[(&str, &str)]) -> Uuid {
     item.transaction_id.expect("an imported transaction")
 }
 
+/// Divide a transaction between two uncategorised parts (#348).
+async fn divide(fx: &GroupFixture, id: Uuid, amounts: [&str; 2]) {
+    let parts = amounts.map(|amount| json!({"amount": amount}));
+    let request = serde_json::from_value(json!({"parts": parts})).unwrap();
+    transaction_service::update_transaction(&fx.pool, id, fx.user_id, request)
+        .await
+        .unwrap();
+}
+
+async fn part_amounts(fx: &GroupFixture, id: Uuid) -> Vec<String> {
+    let transaction = transaction_service::get_transaction(&fx.pool, id, fx.user_id)
+        .await
+        .unwrap();
+    transaction.parts.into_iter().map(|p| p.amount).collect()
+}
+
+/// A pull can't tell how a new amount divides between the categories, so it changes nothing.
+/// New shares of the same amount are no problem.
+#[tokio::test]
+async fn test_pulling_a_new_amount_over_a_divided_transaction_is_refused() {
+    for provider in BOTH {
+        let fx = fixture(provider);
+        let id = synced(&fx, "-100.00", "50.00").await;
+        divide(&fx, id, ["-70.00", "-30.00"]).await;
+        let before = state(&fx, id).await;
+
+        set_expense(&fx, id, "120.00", [("120.00", "60.00"), ("0.00", "60.00")]);
+        let error = pull(&fx, id).await.unwrap_err();
+        assert!(
+            error.contains("from -100.00 to -120.00") && error.contains("between categories"),
+            "{error}"
+        );
+        assert_eq!(state(&fx, id).await.figures(), before.figures());
+
+        set_expense(&fx, id, "100.00", [("100.00", "60.00"), ("0.00", "40.00")]);
+        pull(&fx, id).await.unwrap();
+        assert_eq!(
+            state(&fx, id).await.figures(),
+            ["-100.00", "40.00", "-100.00", "40.00"]
+        );
+        assert_eq!(part_amounts(&fx, id).await, ["-70.00", "-30.00"]);
+    }
+}
+
+/// A sync of a bill someone else paid takes the user's share from the expense, but not when
+/// that would leave the parts adding up to something else.
+#[tokio::test]
+async fn test_syncing_a_divided_bill_keeps_its_amount() {
+    let fx = fixture(SplitProviderType::Splitwise);
+    let shares = [("0.00", "31.00"), ("93.00", "62.00")];
+    let id = add_debt(&fx, -30.0, 93.0, Some(&shares)).await;
+    divide(&fx, id, ["-20.00", "-10.00"]).await;
+
+    fx.service.sync_transaction(id).await.unwrap();
+
+    assert_eq!(state(&fx, id).await.amount, dec("-30.00"));
+    assert_eq!(part_amounts(&fx, id).await, ["-20.00", "-10.00"]);
+}
+
 /// An imported expense reads like the same one entered by hand: they owe the user (#345).
 #[tokio::test]
 async fn test_importing_an_expense_i_paid_makes_the_others_owe_me() {

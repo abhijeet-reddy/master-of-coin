@@ -36,7 +36,7 @@ export const TxRow = memo(function TxRow({ row, base, selected, onToggle, onOpen
             {title}
           </button>
           <div className={styles.lrMeta}>
-            {row.transfer ? 'Transfer' : (row.category?.name ?? 'Uncategorised')}
+            {row.transfer ? 'Transfer' : (row.categoryText ?? 'Uncategorised')}
             <span className={styles.sl} aria-hidden>
               /
             </span>
@@ -71,7 +71,7 @@ export const TxRow = memo(function TxRow({ row, base, selected, onToggle, onOpen
             >
               Duplicate
             </MenuItem>
-            {!tx.transfer_info && !tx.debt_metadata ? (
+            {!tx.transfer_info && !tx.debt_metadata && !tx.parts?.length ? (
               <MenuItem icon={<ArrowLeftRight />} onSelect={() => dialogs.openConvert(tx)}>
                 Convert to transfer
               </MenuItem>

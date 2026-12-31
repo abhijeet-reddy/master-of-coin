@@ -6,7 +6,8 @@
 //!
 //! Spend and income queries leave out soft-deleted rows, both legs of
 //! transfers, and categories flagged as excluded from analysis
-//! (uncategorised rows are never excluded).
+//! (uncategorised rows are never excluded). A transaction divided between
+//! categories counts part by part, each under its own category (#348).
 
 use bigdecimal::BigDecimal;
 use chrono::{DateTime, NaiveDate, Utc};
@@ -14,15 +15,28 @@ use diesel::prelude::*;
 use diesel::sql_types::{Array, Date, Nullable, Numeric, Timestamptz, Uuid as DieselUuid};
 use uuid::Uuid;
 
-use crate::{DbPool, errors::ApiError, types::CurrencyCode};
+use crate::{
+    DbPool,
+    errors::ApiError,
+    repositories::transaction_part::{AMOUNT, CATEGORY},
+    types::CurrencyCode,
+};
 
-/// Shared WHERE fragment: the user's live, non-transfer rows outside
+/// Shared FROM clause: transactions with their account and, for divided ones, a row per part.
+const FROM: &str = "transactions t JOIN accounts a ON a.id = t.account_id \
+    LEFT JOIN transaction_parts p ON p.transaction_id = t.id";
+
+/// Shared WHERE clause: the user's live, non-transfer rows outside
 /// excluded categories. `$1` is the user id, `$2` the excluded category ids.
-const LIVE_NON_TRANSFER: &str = "t.user_id = $1 \
-    AND t.is_deleted = false \
-    AND (t.category_id IS NULL OR t.category_id <> ALL($2)) \
-    AND NOT EXISTS (SELECT 1 FROM transfers tr \
-                    WHERE tr.from_transaction_id = t.id OR tr.to_transaction_id = t.id)";
+fn live_non_transfer() -> String {
+    format!(
+        "t.user_id = $1 \
+         AND t.is_deleted = false \
+         AND ({CATEGORY} IS NULL OR {CATEGORY} <> ALL($2)) \
+         AND NOT EXISTS (SELECT 1 FROM transfers tr \
+                         WHERE tr.from_transaction_id = t.id OR tr.to_transaction_id = t.id)"
+    )
+}
 
 #[derive(Debug, QueryableByName)]
 pub struct DailyCurrencyTotal {
@@ -100,10 +114,11 @@ pub async fn spend_by_day(
 ) -> Result<Vec<DailyCurrencyTotal>, ApiError> {
     let sql = format!(
         "SELECT (t.date AT TIME ZONE 'UTC')::date AS day, a.currency, \
-                SUM(-t.amount) AS total \
-         FROM transactions t JOIN accounts a ON a.id = t.account_id \
-         WHERE {LIVE_NON_TRANSFER} AND t.amount < 0 AND t.date >= $3 AND t.date <= $4 \
-         GROUP BY 1, 2 ORDER BY 1"
+                SUM(-{AMOUNT}) AS total \
+         FROM {FROM} \
+         WHERE {} AND t.amount < 0 AND t.date >= $3 AND t.date <= $4 \
+         GROUP BY 1, 2 ORDER BY 1",
+        live_non_transfer()
     );
     run(pool, "spend_by_day", move |conn| {
         diesel::sql_query(sql)
@@ -125,10 +140,11 @@ pub async fn spend_by_category(
     excluded_category_ids: Vec<Uuid>,
 ) -> Result<Vec<CategoryCurrencyTotal>, ApiError> {
     let sql = format!(
-        "SELECT t.category_id, a.currency, SUM(-t.amount) AS total \
-         FROM transactions t JOIN accounts a ON a.id = t.account_id \
-         WHERE {LIVE_NON_TRANSFER} AND t.amount < 0 AND t.date >= $3 AND t.date <= $4 \
-         GROUP BY 1, 2"
+        "SELECT {CATEGORY} AS category_id, a.currency, SUM(-{AMOUNT}) AS total \
+         FROM {FROM} \
+         WHERE {} AND t.amount < 0 AND t.date >= $3 AND t.date <= $4 \
+         GROUP BY 1, 2",
+        live_non_transfer()
     );
     run(pool, "spend_by_category", move |conn| {
         diesel::sql_query(sql)
@@ -151,11 +167,12 @@ pub async fn monthly_totals(
 ) -> Result<Vec<MonthlyCurrencyTotal>, ApiError> {
     let sql = format!(
         "SELECT date_trunc('month', t.date AT TIME ZONE 'UTC')::date AS month, a.currency, \
-                COALESCE(SUM(t.amount) FILTER (WHERE t.amount > 0), 0) AS income, \
-                COALESCE(SUM(-t.amount) FILTER (WHERE t.amount < 0), 0) AS spend \
-         FROM transactions t JOIN accounts a ON a.id = t.account_id \
-         WHERE {LIVE_NON_TRANSFER} AND t.date >= $3 \
-         GROUP BY 1, 2 ORDER BY 1"
+                COALESCE(SUM({AMOUNT}) FILTER (WHERE t.amount > 0), 0) AS income, \
+                COALESCE(SUM(-{AMOUNT}) FILTER (WHERE t.amount < 0), 0) AS spend \
+         FROM {FROM} \
+         WHERE {} AND t.date >= $3 \
+         GROUP BY 1, 2 ORDER BY 1",
+        live_non_transfer()
     );
     run(pool, "monthly_totals", move |conn| {
         diesel::sql_query(sql)

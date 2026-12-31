@@ -19,6 +19,7 @@ pub mod split_group_config;
 pub mod split_provider;
 pub mod split_sync_record;
 pub mod transaction;
+pub mod transaction_part;
 pub mod transfer;
 pub mod user;
 pub mod user_preferences;

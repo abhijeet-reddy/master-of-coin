@@ -585,6 +585,11 @@
 .kv a {
   color: var(--ink);
 }
+.partNote {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--t-small);
+}
 .tot {
   border-top: 1px solid var(--ink-2);
   font-weight: 700;

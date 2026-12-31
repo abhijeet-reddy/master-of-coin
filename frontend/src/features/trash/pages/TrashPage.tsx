@@ -5,6 +5,7 @@ import type { Transaction } from '@/api/types';
 import { PageActions } from '@/app/shell/PageActions';
 import { useLedgerContext } from '@/features/transactions/hooks/useTxQueries';
 import { useRestore } from '@/features/transactions/hooks/useTxMutations';
+import { categoryText } from '@/features/transactions/lib/parts';
 import { u, useUrlState } from '@/lib/urlState';
 import { useBulkSelection } from '@/lib/useBulkSelection';
 import {
@@ -127,7 +128,7 @@ export function TrashPage() {
                       key={tx.id}
                       tx={tx}
                       account={ctx.accounts.get(tx.account_id)}
-                      category={tx.category_id ? ctx.categories.get(tx.category_id) : undefined}
+                      category={categoryText(tx, ctx.categories)}
                       selected={selection.isSelected(tx.id)}
                       onToggle={(on) => selection.toggle(tx.id, on)}
                       restoring={restoring.has(tx.id)}

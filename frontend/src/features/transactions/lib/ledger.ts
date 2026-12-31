@@ -8,6 +8,7 @@ import { toNumber } from '@/lib/format';
 import { convert, sumConverted, type RateTable } from '@/lib/fx';
 import { txCurrency, type TxCurrencySource } from '@/lib/txCurrency';
 import { localDay } from './datetime';
+import { categoryText, countedAmount } from './parts';
 
 export interface LedgerRow {
   tx: Transaction;
@@ -17,7 +18,12 @@ export interface LedgerRow {
   /** In the default currency; null when native is already the default or no rate exists. */
   converted: number | null;
   accountName: string;
+  /** Of a divided transaction, the category of its largest part. */
   category: Category | null;
+  /** The category, or those of the parts, in words; null when uncategorised. */
+  categoryText: string | null;
+  /** What it adds to the totals of its list, when that is not the whole amount (#348). */
+  counted: number | null;
   split: { name: string; count: number; othersTotal: number } | null;
   transfer: { direction: 'to' | 'from'; account: string } | null;
   paidBy: string | null;
@@ -65,6 +71,7 @@ export function ledgerRow(tx: Transaction, ctx: LedgerContext): LedgerRow {
   const currency = rowCurrency(tx, ctx);
   const amount = toNumber(tx.amount);
   const splits = tx.splits ?? [];
+  const counted = toNumber(countedAmount(tx));
   return {
     tx,
     amount,
@@ -74,6 +81,8 @@ export function ledgerRow(tx: Transaction, ctx: LedgerContext): LedgerRow {
       ? `Paid by ${tx.debt_metadata.payer_person_name}`
       : (account?.name ?? 'Unknown account'),
     category: tx.category_id ? (ctx.categories.get(tx.category_id) ?? null) : null,
+    categoryText: categoryText(tx, ctx.categories),
+    counted: counted === amount ? null : counted,
     split: splits.length
       ? {
           name: splitPersonName(splits[0], ctx.people),
@@ -100,7 +109,7 @@ export function groupByDay(txs: readonly Transaction[], ctx: LedgerContext): Day
   }
   return [...groups.entries()].map(([day, rows]) => {
     const { total, missing } = sumConverted(
-      rows.map((r) => ({ amount: r.amount, currency: r.currency })),
+      rows.map((r) => ({ amount: r.counted ?? r.amount, currency: r.currency })),
       ctx.base,
       ctx.rates
     );
@@ -234,11 +243,13 @@ export interface AccountFlows {
 }
 
 /** Money in and out across rows of ONE account, in that account's currency. */
-export function accountFlows(rows: readonly Pick<Transaction, 'amount'>[]): AccountFlows {
+export function accountFlows(
+  rows: readonly Pick<Transaction, 'amount' | 'matched'>[]
+): AccountFlows {
   let inflow = 0;
   let outflow = 0;
   for (const r of rows) {
-    const n = toNumber(r.amount);
+    const n = toNumber(countedAmount(r));
     if (!Number.isFinite(n)) continue;
     if (n > 0) inflow += n;
     else outflow += n;
@@ -256,7 +267,7 @@ export interface ScopedFlows extends AccountFlows {
  * whose currency has no rate are left out and their currency listed in `missing`.
  */
 export function scopedFlows(
-  rows: readonly (Pick<Transaction, 'amount'> & TxCurrencySource)[],
+  rows: readonly (Pick<Transaction, 'amount' | 'matched'> & TxCurrencySource)[],
   ctx: Pick<LedgerContext, 'accounts' | 'base' | 'rates'>
 ): ScopedFlows {
   let inflow = 0;
@@ -264,7 +275,7 @@ export function scopedFlows(
   const missing = new Set<string>();
   for (const r of rows) {
     const currency = rowCurrency(r, ctx);
-    const n = convert(r.amount, currency, ctx.base, ctx.rates);
+    const n = convert(countedAmount(r), currency, ctx.base, ctx.rates);
     if (n === null || !Number.isFinite(n)) {
       missing.add(currency);
       continue;

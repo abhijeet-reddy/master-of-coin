@@ -15,7 +15,8 @@ use crate::{
         transaction_split::{NewTransactionSplit, TransactionSplit},
     },
     schema::{
-        accounts, debt_transaction_metadata, people, transaction_splits, transactions, transfers,
+        accounts, debt_transaction_metadata, people, transaction_parts, transaction_splits,
+        transactions, transfers,
     },
     types::CurrencyCode,
 };
@@ -41,18 +42,34 @@ macro_rules! apply_transaction_filters {
             $query = $query.filter(transactions::account_id.eq_any(account_ids.clone()));
         }
         if let Some(cat) = &$filters.category_id {
+            // A divided transaction (#348) matches when any of its parts does. It has no
+            // category of its own, so on its own that must not make it uncategorised.
+            let divided = transaction_parts::table.select(transaction_parts::transaction_id);
+            let in_category = transactions::category_id
+                .is_not_null()
+                .and(
+                    transactions::category_id
+                        .assume_not_null()
+                        .eq_any(cat.ids.clone()),
+                )
+                .or(transactions::id.eq_any(
+                    divided.filter(
+                        transaction_parts::category_id.is_not_null().and(
+                            transaction_parts::category_id
+                                .assume_not_null()
+                                .eq_any(cat.ids.clone()),
+                        ),
+                    ),
+                ));
+            let uncategorised = transactions::category_id
+                .is_null()
+                .and(transactions::id.ne_all(divided))
+                .or(transactions::id
+                    .eq_any(divided.filter(transaction_parts::category_id.is_null())));
             match (cat.ids.is_empty(), cat.uncategorised) {
-                (false, true) => {
-                    $query = $query.filter(
-                        transactions::category_id
-                            .eq_any(cat.ids.clone())
-                            .or(transactions::category_id.is_null()),
-                    )
-                }
-                (false, false) => {
-                    $query = $query.filter(transactions::category_id.eq_any(cat.ids.clone()))
-                }
-                (true, true) => $query = $query.filter(transactions::category_id.is_null()),
+                (false, true) => $query = $query.filter(in_category.or(uncategorised)),
+                (false, false) => $query = $query.filter(in_category),
+                (true, true) => $query = $query.filter(uncategorised),
                 (true, false) => {}
             }
         }
@@ -126,6 +143,14 @@ macro_rules! apply_transaction_filters {
                 $query = $query.filter(transactions::id.eq_any(split_txn_ids));
             } else {
                 $query = $query.filter(transactions::id.ne_all(split_txn_ids));
+            }
+        }
+        if let Some(has_parts) = $filters.has_parts {
+            let divided = transaction_parts::table.select(transaction_parts::transaction_id);
+            if has_parts {
+                $query = $query.filter(transactions::id.eq_any(divided));
+            } else {
+                $query = $query.filter(transactions::id.ne_all(divided));
             }
         }
         // Amount sign.

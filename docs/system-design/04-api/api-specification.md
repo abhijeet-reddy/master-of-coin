@@ -243,6 +243,26 @@ Response: 200 OK
 
 A field left out is left alone. To remove a value, send `"notes": ""`, `"category_id": null` or `"split_group_id": null`.
 
+#### Divide a Transaction Between Categories
+
+Creating and updating a transaction (and `POST /debt-transactions`) take `parts`:
+
+```json
+"amount": "-50.00",
+"parts": [
+  { "category_id": "uuid", "amount": "-35.00" },
+  { "category_id": "uuid2", "amount": "-15.00", "note": "Shampoo" }
+]
+```
+
+- Two or more, signed like the transaction and adding up exactly to its amount. Anything else is a 422. A transfer can't have parts.
+- On an update, `parts` left out leaves them alone, `[]` goes back to one category, and a list replaces them.
+- An update that changes only the amount of a divided transaction is a 422. Send the new parts with it.
+- Responses have `parts` (empty for one category). Each has a `user_share`: its size less its proportion of the splits with people.
+- `category_id` of a divided transaction is that of its largest part. Sending the same value back changes nothing. Another value without `parts` is a 422.
+- `GET /transactions?category_id=` finds a transaction if any part matches. `matched` then has the `amount` and `user_share` of the matching parts, which is what totals of that list should count.
+- Rows of an import can't have parts.
+
 #### Delete Transaction
 ```http
 DELETE /transactions/:id
@@ -494,6 +514,7 @@ Response: 201 Created
 | `max_amount` | decimal | Maximum amount |
 | `type` | string | `income` or `expense` |
 | `has_splits` | boolean | Has split payments |
+| `has_parts` | boolean | Divided between categories |
 | `person_id` | uuid | Involved person |
 
 ## HTTP Status Codes

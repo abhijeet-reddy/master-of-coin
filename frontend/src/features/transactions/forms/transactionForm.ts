@@ -15,6 +15,7 @@ import { fromApiDateTime, isFuture, nowParts, toApiDateTime } from '../lib/datet
 import { round2 } from '../lib/ledger';
 import { atMostCents, positive } from './amounts';
 import { notesField } from './notesField';
+import { checkParts, partDefaults, partFields, partRequests } from './partsForm';
 import { checkSplits, splitFields } from './splitForm';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -39,6 +40,7 @@ export const txFormSchema = z
     payer_person_id: z.string(),
     payer_currency: z.string(),
     category_id: z.string(),
+    ...partFields,
     date: z.string().regex(DATE_RE, 'Date is required'),
     time: z.string().regex(TIME_RE, 'Time is required'),
     notes: notesField,
@@ -72,6 +74,8 @@ export const txFormSchema = z
     if (v.payer === 'self' && v.split_enabled) {
       checkSplits(v, ctx);
     }
+    // Only an edit has participants, so this is the amount for a new transaction too.
+    if (v.parts_enabled) checkParts(effectiveAmount(v, true), v.parts, ctx);
   });
 
 export type TxFormValues = z.infer<typeof txFormSchema>;
@@ -114,6 +118,8 @@ export function txFormDefaults(src: TxFormSource, now: Date = new Date()): TxFor
     payer_person_id: '',
     payer_currency: src.baseCurrency,
     category_id: '',
+    parts_enabled: false,
+    parts: [],
     ...nowParts(now),
     notes: '',
     split_enabled: false,
@@ -136,6 +142,8 @@ export function txFormDefaults(src: TxFormSource, now: Date = new Date()): TxFor
     payer_person_id: tx.debt_metadata?.payer_person_id ?? '',
     payer_currency: tx.debt_metadata?.currency ?? src.baseCurrency,
     category_id: tx.category_id ?? '',
+    parts_enabled: !!tx.parts?.length,
+    parts: partDefaults(tx),
     notes: tx.notes ?? '',
   };
   // Duplicates copy the what, not the when, splits or participants.
@@ -167,7 +175,10 @@ export const hasParticipants = (
 ) => editing && v.payer === 'other' && v.participants.length > 0;
 
 /** With participants the amount is the user's owed share, not typed. */
-export function effectiveAmount(v: TxFormValues, editing: boolean): number {
+export function effectiveAmount(
+  v: Pick<TxFormValues, 'payer' | 'participants' | 'user_index' | 'amount'>,
+  editing: boolean
+): number {
   if (hasParticipants(v, editing) && v.user_index >= 0 && v.participants[v.user_index]) {
     const share = Number(v.participants[v.user_index].owed_share);
     if (share > 0) return share;
@@ -193,18 +204,25 @@ export function planSubmit(v: TxFormValues, editing?: Transaction): TxSubmitPlan
   const size = effectiveAmount(v, isEdit);
   const amount = v.kind === 'income' ? size : -size;
   const date = toApiDateTime(v.date, v.time);
+  // The parts have the categories. Turned off on a divided transaction, none are left.
+  const parts = v.parts_enabled
+    ? partRequests(v.parts, v.kind === 'income' ? 1 : -1)
+    : editing?.parts?.length
+      ? []
+      : undefined;
   const core = {
     title: v.title.trim(),
     amount,
     date,
-    category_id: opt(v.category_id),
+    ...(v.parts_enabled ? {} : { category_id: opt(v.category_id) }),
+    ...(parts ? { parts } : {}),
     notes: opt(v.notes),
   };
   // On an edit the server reads a missing field as "leave it alone", so an emptied one is
   // sent as empty (#324). Notes only when there were some: MOC pushes empty notes to the
   // split provider too, which would wipe what a friend wrote on an expense that has none here.
   const cleared = {
-    ...(core.category_id ? {} : { category_id: null }),
+    ...(core.category_id || v.parts_enabled ? {} : { category_id: null }),
     ...(!core.notes && editing?.notes ? { notes: '' } : {}),
   };
   if (v.payer === 'other') {

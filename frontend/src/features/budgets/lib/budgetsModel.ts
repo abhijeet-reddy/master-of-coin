@@ -276,10 +276,14 @@ export function overall(list: BudgetStats[]): Overall {
 
 /* ------------------------------------------------------------ pace chart */
 
-/** What a transaction adds to a budget: money out, less what others owe back. */
-export function spendOf(t: Pick<Transaction, 'amount' | 'splits'>): number {
+/**
+ * What a transaction adds to a budget: money out, less what others owe back. Of a divided one,
+ * only the parts in the budget's categories count, and the server says how much that is.
+ */
+export function spendOf(t: Pick<Transaction, 'amount' | 'splits' | 'matched'>): number {
   const amount = num(t.amount);
   if (amount >= 0) return 0;
+  if (t.matched) return num(t.matched.user_share);
   const owed = (t.splits ?? []).reduce((s, x) => s + Math.max(0, num(x.amount)), 0);
   return Math.max(0, Math.abs(amount) - owed);
 }
@@ -300,7 +304,7 @@ export function paceSeries(
   start: string,
   end: string,
   elapsed: number,
-  txs: Pick<Transaction, 'amount' | 'splits' | 'date'>[],
+  txs: Pick<Transaction, 'amount' | 'splits' | 'matched' | 'date'>[],
   serverSpent: number
 ): PaceSeries {
   const s = dayNumber(start);

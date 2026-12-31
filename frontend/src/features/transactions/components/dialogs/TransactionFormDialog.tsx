@@ -14,7 +14,13 @@ import {
   Switch,
   Textarea,
 } from '@/ui';
-import { hasParticipants, TxFormMode, type TxFormValues } from '../../forms/transactionForm';
+import {
+  effectiveAmount,
+  hasParticipants,
+  TxFormMode,
+  type TxFormValues,
+} from '../../forms/transactionForm';
+import { blankPart } from '../../forms/partsForm';
 import { useTransactionForm, type TxFormInput } from '../../hooks/useTransactionForm';
 import { useAccountsInUse, useCategories, usePeople } from '../../hooks/useTxQueries';
 import { accountOptions, categoryOptions, currencyOptions, personOptions } from '../../lib/options';
@@ -22,6 +28,7 @@ import { AlertKind } from '../alertKind';
 import { FormAlert } from '../FormAlert';
 import { Segmented } from '../Segmented';
 import { ParticipantFields } from './ParticipantFields';
+import { PartFields } from './PartFields';
 import { SplitFields } from './SplitFields';
 import styles from './Dialogs.module.css';
 
@@ -85,9 +92,18 @@ function TransactionFields({ tx }: { tx?: Transaction }) {
   const accounts = useAccountsInUse(tx ? [tx.account_id] : []);
   const categories = useCategories();
   const people = usePeople();
-  const { control, register, formState } = useFormContext<TxFormValues>();
+  const { control, register, formState, getValues, setValue } = useFormContext<TxFormValues>();
   const values = useWatch({ control }) as TxFormValues;
   const errors = formState.errors;
+  const divided = values.parts_enabled;
+
+  /** The category moves into the first part, and back when there are no parts any more. */
+  const divide = (on: boolean) => {
+    const { parts, category_id } = getValues();
+    if (on && parts.length === 0) setValue('parts', [blankPart(category_id), blankPart()]);
+    if (!on && !category_id) setValue('category_id', parts[0]?.category_id ?? '');
+    setValue('parts_enabled', on, { shouldDirty: true });
+  };
   const other = values.payer === 'other';
   const participants = hasParticipants(values, editing);
   const account = accounts.find((a) => a.id === values.account_id);
@@ -208,17 +224,23 @@ function TransactionFields({ tx }: { tx?: Transaction }) {
             name="category_id"
             render={({ field }) => (
               <Combobox
-                value={field.value || null}
+                value={divided ? null : field.value || null}
                 onChange={(v) => field.onChange(v ?? '')}
                 options={categoryOptions(categories.data)}
-                placeholder="Uncategorised"
+                placeholder={divided ? 'Divided below' : 'Uncategorised'}
                 searchPlaceholder="Search categories"
                 clearable
+                disabled={divided}
               />
             )}
           />
         </Field>
       </div>
+
+      {tx?.transfer_info ? null : (
+        <Switch checked={divided} onCheckedChange={divide} label="Divide between categories" />
+      )}
+      {divided ? <PartFields total={effectiveAmount(values, editing)} currency={currency} /> : null}
 
       <div className={styles.two}>
         <Field label="Date" required error={errors.date?.message}>

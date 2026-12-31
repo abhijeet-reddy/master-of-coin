@@ -3744,6 +3744,15 @@ impl SplitSyncService {
             }
 
             if figures.amount != transaction.amount {
+                // Nothing here says how the new amount divides between the categories (#348).
+                if repositories::transaction_part::exist_conn(conn, transaction.id)? {
+                    return Err(refused(format!(
+                        "it changes the amount from {} to {}, and the transaction is divided \
+                         between categories. Change the amount and its parts here first",
+                        crate::utils::decimal::money_string(&transaction.amount),
+                        crate::utils::decimal::money_string(&figures.amount)
+                    )));
+                }
                 diesel::update(transactions::table.find(transaction.id))
                     .set(transactions::amount.eq(&figures.amount))
                     .execute(conn)?;
@@ -4637,6 +4646,27 @@ impl SplitSyncService {
             })?;
 
             conn.transaction::<_, diesel::result::Error, _>(|conn| {
+                // A new amount can't be spread over the categories the transaction is divided
+                // between (#348). Leave it all as it is: the next sync reports the difference.
+                if let Some(ref owed) = user_owed_share {
+                    let keeps_its_amount: bool = diesel::select(diesel::dsl::exists(
+                        transactions::table
+                            .inner_join(crate::schema::transaction_parts::table)
+                            .filter(transactions::id.eq(transaction_id))
+                            .filter(transactions::amount.ne(-owed.abs())),
+                    ))
+                    .get_result(conn)?;
+                    if keeps_its_amount {
+                        tracing::warn!(
+                            "Debt transaction {} is divided between categories, so its amount \
+                             was not changed to {}",
+                            transaction_id,
+                            owed
+                        );
+                        return Ok(());
+                    }
+                }
+
                 // 1. Update debt_transaction_metadata
                 diesel::update(crate::schema::debt_transaction_metadata::table.filter(
                     crate::schema::debt_transaction_metadata::transaction_id.eq(transaction_id),

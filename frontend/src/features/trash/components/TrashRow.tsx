@@ -1,5 +1,5 @@
 import { RotateCcw, Trash2 } from 'lucide-react';
-import type { Account, Category, Transaction } from '@/api/types';
+import type { Account, Transaction } from '@/api/types';
 import { DateStyle } from '@/lib/format';
 import { usePreferences } from '@/lib/preferences';
 import { txCurrency } from '@/lib/txCurrency';
@@ -11,7 +11,7 @@ import styles from './Trash.module.css';
 interface Props {
   tx: Transaction;
   account?: Pick<Account, 'name' | 'currency'>;
-  category?: Pick<Category, 'name'>;
+  category: string | null;
   selected: boolean;
   onToggle: (on: boolean) => void;
   restoring: boolean;
@@ -40,7 +40,7 @@ export function TrashRow({
         <p className={styles.meta}>
           <span>{fmt.date(tx.date, DateStyle.Medium)}</span>
           <span>{account?.name ?? 'Unknown account'}</span>
-          {category ? <span>{category.name}</span> : null}
+          {category ? <span>{category}</span> : null}
           {tx.transfer_info ? <span>Transfer</span> : null}
         </p>
       </div>

@@ -151,6 +151,30 @@ export interface Transaction {
   split_group_id?: string | null;
   /** Trash only: expenses a split provider still has, or may have. Absent when there are none. */
   remaining_expenses?: SplitSyncStatus[];
+  /**
+   * The parts it is divided into, each with its own category (#348). Empty when it has one
+   * category; otherwise `category_id` is the largest part's.
+   */
+  parts?: TransactionPart[];
+  /** In a list filtered by category, what the matching parts of a divided transaction add up to. */
+  matched?: { amount: string; user_share: string };
+}
+
+export interface TransactionPart {
+  id: string;
+  category_id?: string | null;
+  /** Signed like the transaction. */
+  amount: string;
+  note?: string | null;
+  /** What it adds to a budget: its size less its proportion of what others owe. */
+  user_share: string;
+}
+
+export interface TransactionPartRequest {
+  category_id: string | null;
+  /** Signed like the transaction. */
+  amount: number;
+  note?: string;
 }
 
 // Transfer metadata attached to transactions that are part of a transfer
@@ -264,6 +288,8 @@ export interface CreateTransactionRequest {
     person_id: string;
     amount: number; // Backend expects f64 (number)
   }[];
+  /** Two or more parts adding up to `amount`. On UPDATE, `[]` goes back to one category. */
+  parts?: TransactionPartRequest[];
 }
 
 // Payer mode for transaction form
@@ -278,6 +304,7 @@ export interface CreateDebtTransactionRequest {
   amount: number;
   date: string;
   notes?: string;
+  parts?: TransactionPartRequest[];
 }
 
 // Request for updating expense details on a debt transaction
@@ -320,6 +347,8 @@ export interface UpdateTransactionRequest {
   split_group_id?: string | null;
   /** New expense details of a paid-by-others transaction, saved with the rest. */
   expense_details?: UpdateExpenseDetailsRequest;
+  /** Absent leaves the parts alone; `[]` goes back to one category. */
+  parts?: TransactionPartRequest[];
   splits?: {
     person_id: string;
     amount: number; // Backend expects f64 (number)

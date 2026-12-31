@@ -140,6 +140,13 @@ pub fn join_transfer_conn(
             "Transaction is already part of a transfer".to_string(),
         ));
     }
+    if super::transaction_part::exist_conn(conn, original.id)? {
+        return Err(ApiError::Validation(
+            "Cannot convert a transaction divided between categories into a transfer. Give it \
+             one category first."
+                .to_string(),
+        ));
+    }
 
     let (counterpart, exchange_rate) = match other {
         OtherLeg::New {
@@ -242,6 +249,11 @@ fn linkable_counterpart_conn(
     if splits > 0 {
         return Err(ApiError::Validation(
             "Cannot link a transaction with splits into a transfer".to_string(),
+        ));
+    }
+    if super::transaction_part::exist_conn(conn, transaction_id)? {
+        return Err(ApiError::Validation(
+            "Cannot link a transaction divided between categories into a transfer".to_string(),
         ));
     }
     Ok(counterpart)

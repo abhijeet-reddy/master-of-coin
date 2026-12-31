@@ -207,6 +207,31 @@ Stores split payment information for transactions.
 
 ---
 
+### transaction_parts
+
+The parts of a transaction divided between categories. A transaction has none (one category, in `transactions.category_id`) or two or more, which add up exactly to its amount. While it has parts, its own `category_id` is NULL, so `COALESCE(part.category_id, transaction.category_id)` is right for both kinds.
+
+| Column         | Type           | Constraints                 | Description                               |
+| -------------- | -------------- | --------------------------- | ----------------------------------------- |
+| id             | UUID           | PRIMARY KEY, DEFAULT        | Unique part identifier                    |
+| transaction_id | UUID           | NOT NULL, FK → transactions | The divided transaction                   |
+| category_id    | UUID           | FK → categories             | Category of the part                      |
+| amount         | DECIMAL(19, 2) | NOT NULL, CHECK (≠ 0)       | Part amount, signed like the transaction  |
+| note           | VARCHAR(255)   |                             | Optional note                             |
+| position       | INTEGER        | NOT NULL                    | Order, unique per transaction             |
+
+**Indexes:**
+
+- `idx_transaction_parts_category_id` on category_id
+- Unique (transaction_id, position)
+
+**Foreign Keys:**
+
+- transaction_id → transactions(id) ON DELETE CASCADE
+- category_id → categories(id) ON DELETE SET NULL
+
+---
+
 ### budgets
 
 Stores budget definitions with flexible filtering.
@@ -294,6 +319,7 @@ Stores time-based budget limits.
 9. **transactions → transaction_splits**: One transaction can have multiple splits
 10. **people → transaction_splits**: One person can be in multiple splits
 11. **budgets → budget_ranges**: One budget can have multiple time ranges
+12. **transactions → transaction_parts**: One transaction can be divided into parts, each with its own category
 
 ### Cascade Behaviors
 

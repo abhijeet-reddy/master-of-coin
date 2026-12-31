@@ -5,6 +5,7 @@ use uuid::Uuid;
 use validator::Validate;
 
 use crate::repositories::split_sync_record::SplitSyncRecordRepository;
+use crate::services::debt_split;
 use crate::services::transaction_parts::{self as parts, PartPlan};
 use crate::services::transaction_rules::{self as rules, MembershipCheck, SplitPlan};
 use crate::{
@@ -756,6 +757,8 @@ pub async fn update_transaction(
         .unwrap_or(&result.transaction.amount);
     let effective_split_amounts: Vec<BigDecimal> = match &request.splits {
         Some(split_inputs) => split_inputs.iter().map(|i| i.amount.clone()).collect(),
+        // The split of a bill someone else paid follows the amount (#374), below.
+        None if result.payer_person_id.is_some() => Vec::new(),
         None => existing_split_rows
             .iter()
             .map(|row| row.amount.abs())
@@ -829,6 +832,10 @@ pub async fn update_transaction(
             // Also for new parts: the amount they were checked against was read before this.
             parts::ensure_parts_fit(conn, transaction_id, &updated.amount)?;
 
+            if request_splits.is_none() {
+                debt_split::store_split_conn(conn, transaction_id)?;
+            }
+
             // Re-read inside the transaction rather than trusting the earlier read.
             let existing_split_rows =
                 repositories::transaction::list_splits_for_transaction_conn(conn, transaction_id)?;
@@ -847,7 +854,8 @@ pub async fn update_transaction(
             // from the group or the new amount (the 2026-12-12 ruling: the frontend
             // calculates, the backend validates). A client that changes the amount of a
             // split transaction must send the new splits; the sum check above still bounds
-            // what is left in place.
+            // what is left in place. The exception is a bill someone else paid: what is owed
+            // to the payer follows its amount.
             let split_pairs = rules::split_shares(request_splits)?;
 
             let membership = members_for_closure.as_ref().map(|members| {

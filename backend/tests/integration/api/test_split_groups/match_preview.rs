@@ -465,6 +465,30 @@ async fn test_something_someone_else_paid_is_matched_by_who_paid() {
     }
 }
 
+/// The user paid a part of the bill themselves (#374).
+#[tokio::test]
+async fn test_a_part_paid_bill_is_an_exact_match() {
+    let scene = Scene::new(SplitProviderType::Splitwise);
+    let shares = [("5.00", "20.00"), ("45.00", "30.00")];
+    let users = [
+        (YOU, shares[0].0, shares[0].1),
+        (scene.friend(0), shares[1].0, shares[1].1),
+    ];
+    scene.seed("bill", "Dinner", "2026-12-24", "50.00", &users);
+
+    let row = json!({
+        "key": "r", "title": "Dinner", "amount": "-20.00", "date": DAY,
+        "paid_by_other": {
+            "payer_person_id": scene.fx.person_ids[0], "currency": "EUR", "total_cost": 50,
+            "expense_participants": expense_participants(&scene.fx, &shares),
+        },
+    });
+    let answer = scene.preview_one(row).await;
+
+    assert_eq!(answer["suggestions"][0]["exact"], true);
+    assert_eq!(answer["preselected"], link_to("bill"));
+}
+
 /// A preview must agree with the sync: what a push creates is an exact match afterwards.
 #[tokio::test]
 async fn test_what_a_sync_writes_is_an_exact_match() {

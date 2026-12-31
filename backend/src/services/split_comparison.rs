@@ -8,7 +8,7 @@
 //! | --- | --- | --- |
 //! | Expense (negative, own account) | the user, all of it | each person owes their split, the user the rest |
 //! | Repayment (positive, own account) | each person, their split | the user owes the splits' total |
-//! | Debt (debt account, "paid by others") | the stored participants say | the stored participants, and the user owes the transaction's amount |
+//! | Debt (debt account, "paid by others") | the stored participants say | the stored participants, the user owes the transaction's amount, and the split is what [`split_with_payer`] leaves of it |
 //!
 //! A repayment's cost is the total of its splits, not the payment: the rest of the money
 //! belongs to nobody on the expense (#363). A push sends [`LocalExpense::cost`] and
@@ -21,6 +21,7 @@ use std::str::FromStr;
 use bigdecimal::BigDecimal;
 
 use crate::models::debt_transaction_metadata::ExpenseParticipantInput;
+use crate::services::debt_split::split_with_payer;
 use crate::services::split_provider::{ExternalExpenseDetail, ExternalExpenseUser};
 use crate::services::split_sync_service::{expense_users_from_participants, shares_by_user};
 use crate::types::{AccountType, CurrencyCode};
@@ -89,8 +90,8 @@ pub struct Figures {
 pub struct LocalExpense<'a> {
     pub amount: &'a BigDecimal,
     pub currency: CurrencyCode,
-    /// The other people's external ids and split amounts. The sign follows the
-    /// transaction's, so only the size is read.
+    /// The other people's external ids and split amounts. On a regular account the sign
+    /// follows the transaction's, so only the size is read.
     pub splits: Vec<(&'a str, &'a BigDecimal)>,
     /// Set for a transaction on a debt account.
     pub debt: Option<&'a DebtDetails>,
@@ -212,8 +213,12 @@ impl LocalExpense<'_> {
         });
         // The participants can be older than the transaction's own figures.
         let own_share_agrees = self.debt.is_none() || {
-            let (_, owed) = on_provider(owner_id);
-            *owed == self.amount.abs() && *owed == self.split_total()
+            let (paid, owed) = on_provider(owner_id);
+            *owed == self.amount.abs()
+                && self.splits.iter().all(|(id, split)| {
+                    let (payer_paid, payer_owed) = on_provider(id);
+                    **split == split_with_payer(self.amount, paid, &(payer_owed - payer_paid))
+                })
         };
         cost_agrees && shares_agree && own_share_agrees
     }
@@ -261,7 +266,7 @@ impl LocalExpense<'_> {
         let others_paid = theirs
             .iter()
             .any(|(id, (paid, _))| *id != owner_id && *paid > zero);
-        if user_paid && others_paid {
+        if user_paid && others_paid && self.debt.is_none() {
             return Err("you and someone else both paid for it".to_string());
         }
         if !user_paid && !others_paid {
@@ -269,7 +274,7 @@ impl LocalExpense<'_> {
         }
 
         let (figures, debt) = if self.debt.is_some() {
-            if user_paid {
+            if !others_paid {
                 return Err(
                     "you paid for it, and this transaction is one that someone else paid"
                         .to_string(),
@@ -282,7 +287,11 @@ impl LocalExpense<'_> {
                 return Err("you have no share in it".to_string());
             }
             let amount = -owed(owner_id);
-            let splits = vec![amount.clone(); self.splits.len()];
+            let splits = self
+                .splits
+                .iter()
+                .map(|(id, _)| split_with_payer(&amount, paid(owner_id), &(owed(id) - paid(id))))
+                .collect();
             (
                 Figures { amount, splits },
                 Some(DebtDetails::from_expense(expense)),

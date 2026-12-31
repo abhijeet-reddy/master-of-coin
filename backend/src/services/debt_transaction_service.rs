@@ -20,7 +20,10 @@ use crate::{
         },
     },
     repositories,
-    services::transaction_parts::{self, PartPlan},
+    services::{
+        debt_split::{self, BillPeople},
+        transaction_parts::{self, PartPlan},
+    },
     types::CurrencyCode,
 };
 
@@ -123,6 +126,7 @@ pub async fn create_debt_transaction(
     let date = request.date;
     let notes = request.notes.clone();
     let metadata_total_cost = total_cost.clone();
+    let participants = request.expense_participants.clone();
     let split_links = request.split_links.clone();
     let (transaction, split) =
         repositories::in_transaction(pool, "create_debt_transaction", move |conn| {
@@ -152,14 +156,15 @@ pub async fn create_debt_transaction(
             };
             repositories::debt_transaction_metadata::create_metadata_conn(conn, new_metadata)?;
 
-            // Create split for debt tracking.
-            // The split amount matches the transaction amount:
-            // - Negative amount (expense) → negative split → I owe them
+            // Create split for debt tracking: what is still owed between the two.
+            // - Negative amount (expense) → my share less the part I paid → I owe them
             // - Positive amount (collected on my behalf) → positive split → they owe me
+            let split_amount = BillPeople::read_conn(conn, payer_person_id)?
+                .split(&amount, participants.as_deref());
             let new_split = NewTransactionSplit {
                 transaction_id: transaction.id,
                 person_id: payer_person_id,
-                amount,
+                amount: split_amount,
                 sync_skipped: false,
             };
             let split = repositories::transaction::create_split_conn(conn, new_split)?;
@@ -213,9 +218,42 @@ pub async fn create_debt_transaction(
     Ok(response)
 }
 
+/// The amount that goes with new details of a bill: the user's own share in them. A client
+/// can't tell for sure which participant is the user, so this wins over the amount it sends.
+///
+/// `None` when nothing says who the user is, or when the bill isn't theirs: the save itself
+/// refuses that.
+pub async fn amount_of_details(
+    pool: &DbPool,
+    user_id: Uuid,
+    transaction_id: Uuid,
+    details: &UpdateExpenseDetailsRequest,
+) -> Result<Option<BigDecimal>, ApiError> {
+    let Some(metadata) =
+        repositories::debt_transaction_metadata::find_by_transaction_id(pool, transaction_id)
+            .await?
+    else {
+        return Ok(None);
+    };
+    let participants = details.expense_participants.clone();
+    repositories::in_transaction(pool, "read_bill_people", move |conn| {
+        let payer = repositories::person::find_by_id_conn(conn, metadata.payer_person_id)?;
+        if payer.user_id != user_id {
+            return Ok(None);
+        }
+        let people = BillPeople::read_conn(conn, payer.id)?;
+        Ok(people
+            .known_own(&participants)
+            .and_then(|own| BigDecimal::from_str(own.owed_share.trim()).ok())
+            .filter(|owed| *owed > 0)
+            .map(|owed| -owed))
+    })
+    .await
+}
+
 /// Updates the expense details (total_cost, expense_participants) on an existing
-/// debt transaction. Also updates the transaction amount and split amount to match
-/// the user's owed_share from the participants list.
+/// debt transaction. Also updates the transaction amount to the user's owed_share from the
+/// participants list, and the split to what is left of it after the part they paid.
 ///
 /// # Arguments
 ///
@@ -281,19 +319,15 @@ pub async fn update_expense_details(
         ApiError::Validation("Invalid expense_participants".to_string())
     })?;
 
-    // Find the user's owed_share from participants.
-    // The user is the participant whose external_user_id is None (the "self" participant),
-    // or we look for the participant that is NOT the payer.
-    // For Splitwise imports, the user is the one without an external_user_id,
-    // or we can use the payer_person to identify the payer and find the user's share.
-    //
-    // Strategy: look for participant with no external_user_id first.
-    // If not found, use the first non-payer participant.
-    let payer_person = repositories::person::find_by_id(pool, metadata.payer_person_id).await?;
-
-    let user_owed_share = find_user_owed_share(&request.expense_participants, &payer_person.name);
-
-    let user_amount = BigDecimal::from_str(&user_owed_share).map_err(|e| {
+    let payer_person_id = metadata.payer_person_id;
+    let people = repositories::in_transaction(pool, "read_bill_people", move |conn| {
+        BillPeople::read_conn(conn, payer_person_id)
+    })
+    .await?;
+    let user_owed_share = people
+        .own(&participants)
+        .map_or("0", |own| own.owed_share.as_str());
+    let user_amount = BigDecimal::from_str(user_owed_share).map_err(|e| {
         tracing::error!("Failed to convert user owed_share: {}", e);
         ApiError::Validation("Invalid owed_share for user".to_string())
     })?;
@@ -307,7 +341,6 @@ pub async fn update_expense_details(
 
     // The metadata, the transaction amount and the split amount change together, in
     // ONE DB transaction (#116): a failure part-way used to leave them disagreeing.
-    let split_amount = signed_amount.clone();
     repositories::in_transaction(pool, "update_expense_details", move |conn| {
         // 1. Update debt_transaction_metadata (total_cost + expense_participants)
         repositories::debt_transaction_metadata::update_expense_details_conn(
@@ -338,12 +371,8 @@ pub async fn update_expense_details(
             None => transaction_parts::ensure_parts_fit(conn, transaction_id, &updated.amount)?,
         }
 
-        // 3. Update split amount (the single split for the payer)
-        let existing_splits =
-            repositories::transaction::list_splits_for_transaction_conn(conn, transaction_id)?;
-        if let Some(split) = existing_splits.first() {
-            repositories::transaction::update_split_amount_conn(conn, split.id, split_amount)?;
-        }
+        // 3. Update the split with the payer
+        debt_split::store_split_conn(conn, transaction_id)?;
         Ok(())
     })
     .await?;
@@ -407,31 +436,4 @@ fn match_paid_shares_to_total(
         )));
     }
     Ok(())
-}
-
-/// Find the user's owed_share from the participants list.
-/// The user is identified as the participant without an external_user_id.
-/// If all participants have external_user_ids, fall back to finding by name exclusion.
-pub(crate) fn find_user_owed_share(
-    participants: &[ExpenseParticipantInput],
-    payer_name: &str,
-) -> String {
-    // First: look for participant with no external_user_id (the local user)
-    if let Some(user_participant) = participants.iter().find(|p| p.external_user_id.is_none()) {
-        return user_participant.owed_share.clone();
-    }
-
-    // Fallback: look for participant whose name doesn't match the payer
-    if let Some(non_payer) = participants
-        .iter()
-        .find(|p| p.name.to_lowercase() != payer_name.to_lowercase())
-    {
-        return non_payer.owed_share.clone();
-    }
-
-    // Last resort: use the first participant's owed_share
-    participants
-        .first()
-        .map(|p| p.owed_share.clone())
-        .unwrap_or_else(|| "0".to_string())
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BudgetHealth, type Budget, type BudgetRange } from '@/api/types';
+import { BudgetHealth, type Budget, type BudgetRange, type Transaction } from '@/api/types';
 import {
   budgetChanged,
   budgetDefaults,
@@ -202,6 +202,13 @@ describe('pace chart series', () => {
     expect(spendOf({ amount: '-50' })).toBe(50);
     expect(spendOf({ amount: '-50', splits: [{ amount: '20' } as never] })).toBe(30);
     expect(spendOf({ amount: '25' })).toBe(0);
+  });
+
+  it('counts your whole share of a bill someone else paid, also when they owe you', () => {
+    const debt_metadata = { payer_person_id: 'arya' } as Transaction['debt_metadata'];
+    for (const amount of ['-20', '0', '20']) {
+      expect(spendOf({ amount: '-30', splits: [{ amount } as never], debt_metadata })).toBe(30);
+    }
   });
 
   it('accumulates by day and scales to the server total', () => {

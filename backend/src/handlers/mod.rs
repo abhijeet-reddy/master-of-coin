@@ -23,6 +23,7 @@ pub mod preferences;
 pub mod prices;
 pub mod schedules;
 pub mod split_groups;
+pub mod split_links;
 pub mod split_matches;
 pub mod split_providers;
 pub mod split_sync;

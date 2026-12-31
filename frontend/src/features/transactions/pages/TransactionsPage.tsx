@@ -6,6 +6,7 @@ import { TxDialogsProvider } from '../components/dialogs/TxDialogsProvider';
 import { EntryButtons } from '../components/EntryButtons';
 import { FilterRail } from '../components/FilterRail';
 import { Ledger } from '../components/Ledger';
+import { WaitingLinksNotice } from '../components/links/WaitingLinksNotice';
 import { MonthBar } from '../components/MonthBar';
 import { TxDrawer } from '../components/TxDrawer';
 import { useTransactionFilters } from '../hooks/useTransactionFilters';
@@ -37,6 +38,7 @@ function TransactionsView() {
       <PageActions>
         <EntryButtons />
       </PageActions>
+      <WaitingLinksNotice />
       <MonthBar f={f} />
       <div className={styles.rl}>
         <FilterRail f={f} />

@@ -23,6 +23,7 @@ import type {
   SplitSyncResult,
   Transaction,
 } from '@/api/types';
+import { providerLabel } from '@/features/people/lib/splitLink';
 import { toastFailure } from '@/lib/toastFailure';
 import { toast } from '@/ui';
 import type { TxSubmitPlan } from '../forms/transactionForm';
@@ -39,6 +40,7 @@ export function invalidateAfterWrite(qc: QueryClient) {
     keys.people.all,
     keys.budgets.all,
     keys.splitSync,
+    keys.splitLinks.all,
     keys.bankBalances,
   ]) {
     void qc.invalidateQueries({ queryKey: key });
@@ -140,6 +142,11 @@ export function useSaveTransaction() {
       toast.success(plan.kind === 'update' ? 'Transaction updated' : 'Transaction added', {
         description: tx.title,
       });
+      const waiting = tx.split_links?.find((l) => l.status === 'waiting');
+      if (waiting)
+        toast.info(`Not on ${providerLabel(waiting.provider_type)} yet`, {
+          description: `${waiting.detail ? `${waiting.detail}. ` : ''}It waits in Links to review.`,
+        });
     },
   });
 }

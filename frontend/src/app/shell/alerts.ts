@@ -51,6 +51,8 @@ export interface AlertInputs {
   owedToMe?: string | number;
   /** Vests whose day has come, not answered yet. */
   dueVests?: Pick<DueVest, 'account_id'>[];
+  /** Splits that wait for a choice about Splitwise or SplitPro. */
+  linksWaiting?: number;
   lastSync?: BackgroundJobSummary | null;
   fmt: Formatters;
   /** Absolute spend, converted into `base`, that counts as large. */
@@ -134,6 +136,16 @@ export function buildAlerts(input: AlertInputs): StripAlert[] {
         href: `/budgets/${b.id}`,
       });
     }
+  }
+
+  if (input.linksWaiting) {
+    out.push({
+      id: 'split-links',
+      tone: AlertTone.Warn,
+      lead: 'Links to review:',
+      value: String(input.linksWaiting),
+      href: '/transactions/links',
+    });
   }
 
   for (const t of input.recent ?? []) {

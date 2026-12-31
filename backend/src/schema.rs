@@ -612,6 +612,9 @@ diesel::joinable!(split_group_configs -> split_providers (split_provider_id));
 diesel::joinable!(split_group_members -> people (person_id));
 diesel::joinable!(split_group_members -> split_groups (split_group_id));
 diesel::joinable!(split_groups -> users (user_id));
+diesel::joinable!(split_link_reviews -> split_providers (split_provider_id));
+diesel::joinable!(split_link_reviews -> transactions (transaction_id));
+diesel::joinable!(split_link_reviews -> users (user_id));
 diesel::joinable!(split_providers -> users (user_id));
 diesel::joinable!(split_sync_records -> split_providers (split_provider_id));
 diesel::joinable!(split_sync_records -> transaction_splits (transaction_split_id));
@@ -655,6 +658,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     split_group_configs,
     split_group_members,
     split_groups,
+    split_link_reviews,
     split_providers,
     split_sync_records,
     transaction_idempotency_keys,

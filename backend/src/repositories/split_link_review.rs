@@ -8,13 +8,17 @@ use uuid::Uuid;
 use crate::{
     DbPool,
     errors::{ApiError, ApiResult},
-    models::split_link::{ReviewReason, SplitLinkAction, SplitLinkInput, SplitLinkReview},
+    models::Transaction,
+    models::split_link::{
+        ReviewReason, SplitLinkAction, SplitLinkInput, SplitLinkReview, WaitingLink,
+    },
     schema::{
-        person_split_configs, split_link_reviews as t, split_providers, split_sync_records,
-        transaction_splits,
+        accounts, people, person_split_configs, split_link_reviews as t, split_providers,
+        split_sync_records, transaction_splits, transactions,
     },
     services::external_writes::provider_name,
-    types::SplitProviderType,
+    types::{AccountType, CurrencyCode, SplitProviderType},
+    utils::decimal::money_string,
 };
 
 /// A provider with somebody of this transaction's split on it.
@@ -243,6 +247,61 @@ pub async fn outcomes(
             found.push((part.provider_type, expense_id, review));
         }
         Ok(found)
+    })
+    .await
+}
+
+/// Everything that waits for this user, oldest transaction first. Not what is in the trash,
+/// and not what got its expense some other way.
+pub async fn list_waiting(pool: &DbPool, user_id: Uuid) -> ApiResult<Vec<WaitingLink>> {
+    super::in_transaction(pool, "list waiting split links", move |conn| {
+        let rows = t::table
+            .inner_join(transactions::table.on(transactions::id.eq(t::transaction_id)))
+            .inner_join(accounts::table.on(accounts::id.eq(transactions::account_id)))
+            .filter(t::user_id.eq(user_id))
+            .filter(transactions::is_deleted.eq(false))
+            .order((transactions::date, transactions::id, t::split_provider_id))
+            .select((
+                SplitLinkReview::as_select(),
+                Transaction::as_select(),
+                (accounts::name, accounts::currency, accounts::type_),
+            ))
+            .load::<(
+                SplitLinkReview,
+                Transaction,
+                (String, CurrencyCode, AccountType),
+            )>(conn)?;
+        let mut waiting = Vec::with_capacity(rows.len());
+        for (review, transaction, (account_name, currency, account_type)) in rows {
+            let mut parts = parts_conn(conn, transaction.id)?;
+            let Some(part) = parts
+                .remove(&review.split_provider_id)
+                .filter(|part| !part.is_linked)
+            else {
+                continue;
+            };
+            let people = transaction_splits::table
+                .inner_join(people::table)
+                .filter(transaction_splits::id.eq_any(&part.split_ids))
+                .order(people::name)
+                .select(people::name)
+                .load::<String>(conn)?;
+            waiting.push(WaitingLink {
+                id: review.id,
+                transaction_id: transaction.id,
+                title: transaction.title,
+                amount: money_string(&transaction.amount),
+                currency,
+                date: transaction.date,
+                account_name,
+                is_debt: account_type == AccountType::Debt,
+                provider_type: part.provider_type,
+                reason: review.reason,
+                detail: review.detail,
+                people,
+            });
+        }
+        Ok(waiting)
     })
     .await
 }

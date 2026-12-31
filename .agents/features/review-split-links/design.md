@@ -126,8 +126,9 @@ added to the list.
 
 ## Links to review
 
-`GET /split-links` and `POST /split-links/resolve` (many choices, answered row by row). Suggestions are
-looked up when the page opens, never stored, so they can't be old.
+`GET /split-links` (asks no provider, so the alert uses it too), `GET /split-links/matches` and
+`POST /split-links/resolve` (many choices, answered row by row). Suggestions are looked up when the
+page opens, never stored, so they can't be old.
 
 - `/transactions/links`, reached from the Transactions page and from an alert in the status strip
   while anything waits.
@@ -146,7 +147,7 @@ lost is traced as today (#240), so a retry can't make a second expense.
 | Piece | Role |
 | --- | --- |
 | `components/links/LinkChoices` | The options of one provider. Used by the form, the import, the list and the #114 dialog |
-| `hooks/useSplitMatches` | The preview, 500 ms after the last change. A choice belongs to the `seen` it was made for, so editing people, amount or date drops it |
+| `hooks/useFormLinks` | The preview, 500 ms after the last change. A choice belongs to the `seen` it was made for, so editing people, amount or date drops it |
 | `SaveSummary` | The line beside Save. It says what saving does outside MOC and goes to the choices |
 | `ImportDialog` | The question sits under the row's split, folded to one line once chosen. "Go to the next one" finds what is left |
 

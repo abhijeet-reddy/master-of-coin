@@ -90,5 +90,12 @@ export const keys = {
   investmentProviders: ['investment-providers'] as const,
   /** Every split's sync status; a transaction write can change any of them. */
   splitSync: ['splits'] as const,
+  /** Expenses like a split that is not saved yet. */
+  splitMatches: (row: string) => ['split-matches', row] as const,
+  splitLinks: {
+    /** Splits that wait for a choice. */
+    all: ['split-links'] as const,
+    matches: (ids: string[]) => ['split-link-matches', ids] as const,
+  },
   splitSyncStatus: (splitId: string) => ['splits', splitId, 'sync-status'] as const,
 } as const;

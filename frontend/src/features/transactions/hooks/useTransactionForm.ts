@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { toApiError } from '@/api/client';
 import { usePreferences } from '@/lib/preferences';
@@ -14,6 +14,8 @@ import {
 import { spendingAccounts } from '../lib/options';
 import { useAccounts } from './useTxQueries';
 import { useSaveTransaction } from './useTxMutations';
+import { useFormLinks } from './useFormLinks';
+import type { LinkPicks } from '../lib/linkChoices';
 
 export type TxFormInput = Omit<TxFormSource, 'baseCurrency' | 'copyAccountId'>;
 
@@ -69,15 +71,31 @@ export function useTransactionForm(input: TxFormInput, onSaved: () => void) {
     }
   }, [wanted, startAccountId, form]);
 
-  const submit = form.handleSubmit(async (values) => {
+  const { links, settle, ask, accept, dismiss } = useFormLinks(form, editing);
+  const linksRef = useRef<HTMLDivElement>(null);
+  const showLinks = () => {
+    linksRef.current?.scrollIntoView({ block: 'nearest' });
+    // The first option, or "Check again" when there is none.
+    linksRef.current?.querySelector<HTMLElement>('input, button')?.focus();
+  };
+  // Looking for matches can take a moment, and a second click must not save twice.
+  const [checking, setChecking] = useState(false);
+
+  const saveWith = async (values: TxFormValues, picked: LinkPicks) => {
+    setChecking(true);
+    const choices = await settle(values, picked).finally(() => setChecking(false));
+    if (!choices) return showLinks();
     try {
       // `splits` is always sent: the frontend owns the arithmetic and the backend
       // validates it. No dirty-map subscription, because there is nothing to infer.
-      await save.mutateAsync(planSubmit(values, editing));
+      const plan = planSubmit(values, editing);
+      if (choices.length) plan.body.split_links = choices;
+      await save.mutateAsync(plan);
       onSaved();
     } catch (err) {
       const e = toApiError(err);
       if (e.isDeclined) return;
+      if (e.changedLinks.length) return ask(e.changedLinks);
       for (const [field, message] of Object.entries(e.fieldErrors)) {
         if (FIELDS.has(field)) form.setError(field as keyof TxFormValues, { message });
       }
@@ -86,7 +104,19 @@ export function useTransactionForm(input: TxFormInput, onSaved: () => void) {
       const message = e.outcomeUnknown && !editing ? CREATE_TIMEOUT_MESSAGE : e.message;
       form.setError('root', { message });
     }
-  });
+  };
+  const submitWith = (picked: LinkPicks) => form.handleSubmit((values) => saveWith(values, picked));
 
-  return { form, submit, saving: save.isPending, editing };
+  return {
+    form,
+    submit: submitWith({}),
+    saving: save.isPending || checking,
+    editing,
+    links,
+    linksRef,
+    showLinks,
+    /** Save with what was picked after a provider had changed. */
+    confirmChanged: (choices: Parameters<typeof accept>[0]) => void submitWith(accept(choices))(),
+    dismissChanged: dismiss,
+  };
 }

@@ -10,6 +10,7 @@ import {
   useRecentTransactions,
 } from '@/features/dashboard/hooks/useDashboardQueries';
 import { useDueVests } from '@/features/accounts/hooks/useVests';
+import { useWaitingLinks } from '@/features/transactions';
 import { toNumber } from '@/lib/format';
 import { debtTotals } from '@/lib/debtCurrency';
 import { usePreferences } from '@/lib/preferences';
@@ -61,6 +62,7 @@ export function useStatusStrip(): StatusStripData {
   const accounts = useAccountsWithArchived();
   const people = usePeopleWithBalances();
   const dueVests = useDueVests();
+  const waiting = useWaitingLinks();
   const base = prefs.default_currency;
   const currencyOf = useMemo(() => {
     const byId = new Map((accounts.data ?? []).map((a) => [a.id, String(a.currency)] as const));
@@ -94,6 +96,7 @@ export function useStatusStrip(): StatusStripData {
         largeSpend: convert(LARGE_SPEND, savedCurrency, base, rates.data) ?? Infinity,
         owedToMe: people.data ? debtTotals(people.data.map((p) => p.balance)).owedToMe : undefined,
         dueVests: dueVests.data,
+        linksWaiting: waiting.data?.length,
         lastSync,
         fmt,
       }),
@@ -112,6 +115,7 @@ export function useStatusStrip(): StatusStripData {
     rates.data,
     people.data,
     dueVests.data,
+    waiting.data,
     fmt,
   ]);
 }

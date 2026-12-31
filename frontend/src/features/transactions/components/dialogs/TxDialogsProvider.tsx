@@ -6,6 +6,7 @@ import {
   type TxDialogsApi,
   type TxDialogState,
 } from '../../hooks/txDialogs';
+import { RecordedAmounts } from '@/lib/RecordedAmounts';
 import { DeleteTransactionDialog } from './DeleteTransactionDialog';
 
 const TransactionFormDialog = lazy(() =>
@@ -58,46 +59,53 @@ export function TxDialogsProvider({ children }: { children: ReactNode }) {
   return (
     <TxDialogsContext.Provider value={api}>
       {children}
-      {state ? (
-        <Suspense fallback={null}>
-          {mode ? (
-            <TransactionFormDialog
-              key={key}
-              open={state.open}
-              onOpenChange={onOpenChange}
-              source={{ mode, tx: state.tx, defaultAccountId: state.accountId }}
-            />
-          ) : null}
-          {state.kind === TxDialog.Transfer ? (
-            <TransferDialog
-              key={key}
-              open={state.open}
-              onOpenChange={onOpenChange}
-              fromAccountId={state.accountId}
-            />
-          ) : null}
-          {state.kind === TxDialog.Convert && state.tx ? (
-            <ConvertDialog key={key} open={state.open} onOpenChange={onOpenChange} tx={state.tx} />
-          ) : null}
-          {state.kind === TxDialog.Import ? (
-            <ImportDialog
-              key={key}
-              open={state.open}
-              onOpenChange={onOpenChange}
-              accountId={state.accountId}
-            />
-          ) : null}
-          {state.kind === TxDialog.Delete && state.tx ? (
-            <DeleteTransactionDialog
-              key={key}
-              open={state.open}
-              onOpenChange={onOpenChange}
-              tx={state.tx}
-              onDeleted={state.onDone}
-            />
-          ) : null}
-        </Suspense>
-      ) : null}
+      <RecordedAmounts>
+        {state ? (
+          <Suspense fallback={null}>
+            {mode ? (
+              <TransactionFormDialog
+                key={key}
+                open={state.open}
+                onOpenChange={onOpenChange}
+                source={{ mode, tx: state.tx, defaultAccountId: state.accountId }}
+              />
+            ) : null}
+            {state.kind === TxDialog.Transfer ? (
+              <TransferDialog
+                key={key}
+                open={state.open}
+                onOpenChange={onOpenChange}
+                fromAccountId={state.accountId}
+              />
+            ) : null}
+            {state.kind === TxDialog.Convert && state.tx ? (
+              <ConvertDialog
+                key={key}
+                open={state.open}
+                onOpenChange={onOpenChange}
+                tx={state.tx}
+              />
+            ) : null}
+            {state.kind === TxDialog.Import ? (
+              <ImportDialog
+                key={key}
+                open={state.open}
+                onOpenChange={onOpenChange}
+                accountId={state.accountId}
+              />
+            ) : null}
+            {state.kind === TxDialog.Delete && state.tx ? (
+              <DeleteTransactionDialog
+                key={key}
+                open={state.open}
+                onOpenChange={onOpenChange}
+                tx={state.tx}
+                onDeleted={state.onDone}
+              />
+            ) : null}
+          </Suspense>
+        ) : null}
+      </RecordedAmounts>
     </TxDialogsContext.Provider>
   );
 }

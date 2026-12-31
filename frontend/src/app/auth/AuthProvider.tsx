@@ -4,6 +4,7 @@ import * as authApi from '@/api/auth';
 import { clearToken, getToken, setToken } from '@/api/session';
 import { keys } from '@/api/keys';
 import type { LoginRequest, RegisterRequest, User } from '@/api/types';
+import { setDisplayCurrency } from '@/lib/displayCurrency';
 import { AuthContext, type AuthState } from './authContext';
 
 /** Session owner: validates the stored token on load, and drops the user when the client reports a 401. */
@@ -59,6 +60,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     clearToken();
     void authApi.logout();
     qc.clear();
+    setDisplayCurrency(null);
     setSession({ user: null, loading: false });
   }, [qc]);
 

@@ -3,6 +3,7 @@ import { QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { queryClient } from '@/api/queryClient';
 import { getPreferences } from '@/api/preferences';
 import { keys } from '@/api/keys';
+import { useDisplayCurrency } from '@/lib/displayCurrency';
 import { PreferencesProvider } from '@/lib/preferences';
 import { Toaster, TooltipProvider } from '@/ui';
 import { ConfirmExternalWrites } from './ConfirmExternalWrites';
@@ -20,6 +21,7 @@ const Devtools = import.meta.env.DEV
 /** Loads the signed-in user's display preferences; defaults apply until then. */
 function PreferencesBridge({ children }: { children: ReactNode }) {
   const { isAuthenticated } = useAuth();
+  const display = useDisplayCurrency();
   const { data } = useQuery({
     queryKey: keys.preferences,
     queryFn: getPreferences,
@@ -27,7 +29,9 @@ function PreferencesBridge({ children }: { children: ReactNode }) {
     staleTime: Infinity,
   });
   return (
-    <PreferencesProvider prefs={isAuthenticated ? data : undefined}>{children}</PreferencesProvider>
+    <PreferencesProvider prefs={isAuthenticated ? data : undefined} display={display}>
+      {children}
+    </PreferencesProvider>
   );
 }
 

@@ -7,6 +7,7 @@ import { DateStyle } from '@/lib/format';
 import { convert } from '@/lib/fx';
 import type { PanelQuery } from '@/lib/panelQuery';
 import { usePreferences } from '@/lib/preferences';
+import { RecordedAmounts } from '@/lib/RecordedAmounts';
 import { txCurrency } from '@/lib/txCurrency';
 import { useAccountCurrencies } from '@/lib/useAccountCurrencies';
 import {
@@ -79,11 +80,13 @@ export function BalancePanel({ person: p }: { person: PersonWithBalance }) {
           <div>
             <dt>By currency</dt>
             <dd>
-              {p.balance.natives.map((n) => (
-                <span key={n.currency} className={styles.nativeLine}>
-                  <Money amount={n.amount} currency={n.currency} sign={SignDisplay.Always} />
-                </span>
-              ))}
+              <RecordedAmounts>
+                {p.balance.natives.map((n) => (
+                  <span key={n.currency} className={styles.nativeLine}>
+                    <Money amount={n.amount} currency={n.currency} sign={SignDisplay.Always} />
+                  </span>
+                ))}
+              </RecordedAmounts>
             </dd>
           </div>
         ) : (

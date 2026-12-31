@@ -1,6 +1,7 @@
 import { useId } from 'react';
 import { Controller } from 'react-hook-form';
 import type { Budget, BudgetRange } from '@/api/types';
+import { usePreferences } from '@/lib/preferences';
 import { Button, ButtonVariant, DatePicker, Dialog, Field, Input, Select } from '@/ui';
 import { useRangeForm } from '../hooks/useBudgetForm';
 import { PERIOD_OPTIONS } from '../forms/budgetForm';
@@ -18,6 +19,7 @@ interface Props {
 /** Add or edit one range. Ranges of a budget may not overlap; the server's 409 shows on the form. */
 export function RangeFormDialog({ open, onOpenChange, budget, range, prev }: Props) {
   const formId = useId();
+  const { prefs } = usePreferences();
   const f = useRangeForm(budget, range, prev, () => onOpenChange(false));
   const { control, register, formState } = f.form;
   const errors = formState.errors;
@@ -41,7 +43,13 @@ export function RangeFormDialog({ open, onOpenChange, budget, range, prev }: Pro
       <form id={formId} className={styles.form} onSubmit={(e) => void f.submit(e)} noValidate>
         <div className={styles.two}>
           <Field label="Limit" required error={errors.limit_amount?.message}>
-            <Input numeric inputMode="decimal" placeholder="250.00" {...register('limit_amount')} />
+            <Input
+              numeric
+              leading={prefs.default_currency}
+              inputMode="decimal"
+              placeholder="250.00"
+              {...register('limit_amount')}
+            />
           </Field>
           <Field label="Period" required error={errors.period?.message}>
             <Controller

@@ -12,11 +12,13 @@ import {
 import { toNumber } from '@/lib/format';
 import { debtTotals } from '@/lib/debtCurrency';
 import { usePreferences } from '@/lib/preferences';
+import { convert } from '@/lib/fx';
 import { txCurrency } from '@/lib/txCurrency';
 import { usePeopleWithBalances } from '@/lib/useDebtBalances';
 import { useRates } from '@/lib/useRates';
 import {
   buildAlerts,
+  LARGE_SPEND,
   countBudgets,
   latestSync,
   type BudgetCounts,
@@ -39,13 +41,13 @@ const MINUTE = 60_000;
 
 /** Everything the status strip shows. Each slot degrades to "--" on its own if its query fails. */
 export function useStatusStrip(): StatusStripData {
-  const { fmt, prefs } = usePreferences();
+  const { fmt, prefs, display, savedCurrency } = usePreferences();
   const netWorth = useNetWorthTotal();
   const recent = useRecentTransactions();
   const budgets = useBudgetList();
   const monthly = useQuery({
-    queryKey: keys.analytics.monthly(1),
-    queryFn: () => getMonthlyTotals(1),
+    queryKey: keys.analytics.monthly(1, display),
+    queryFn: () => getMonthlyTotals(1, display),
     staleTime: MINUTE,
   });
   const jobs = useQuery({
@@ -62,7 +64,9 @@ export function useStatusStrip(): StatusStripData {
     const byId = new Map((accounts.data ?? []).map((a) => [a.id, String(a.currency)] as const));
     return (id: string) => byId.get(id);
   }, [accounts.data]);
-  const foreign = !!recent.data?.some((t) => (txCurrency(t, currencyOf) ?? base) !== base);
+  const foreign =
+    base !== savedCurrency ||
+    !!recent.data?.some((t) => (txCurrency(t, currencyOf) ?? base) !== base);
   const rates = useRates(base, foreign);
 
   return useMemo(() => {
@@ -83,6 +87,9 @@ export function useStatusStrip(): StatusStripData {
         currencyOf,
         base,
         rates: rates.data,
+        inBase: !!display,
+        // Without a rate no spend can be called large.
+        largeSpend: convert(LARGE_SPEND, savedCurrency, base, rates.data) ?? Infinity,
         owedToMe: people.data ? debtTotals(people.data.map((p) => p.balance)).owedToMe : undefined,
         lastSync,
         fmt,
@@ -97,6 +104,8 @@ export function useStatusStrip(): StatusStripData {
     jobs.isSuccess,
     currencyOf,
     base,
+    display,
+    savedCurrency,
     rates.data,
     people.data,
     fmt,

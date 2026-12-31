@@ -19,18 +19,22 @@ import { getCategories } from '@/api/categories';
 import { listProviders } from '@/api/investmentProviders';
 import { keys } from '@/api/keys';
 import { getTransactions } from '@/api/transactions';
+import { usePreferences } from '@/lib/preferences';
+import { useShownBudgets } from '@/lib/useShownBudgets';
 
 const MINUTE = 60_000;
 const RECENT_PARAMS = { limit: 10 };
 const HISTORY_PARAMS = { interval: HistoryInterval.Month };
 export const MONTHS = 12;
 
-export const useNetWorthTotal = () =>
-  useQuery({
-    queryKey: keys.analytics.netWorthTotal,
-    queryFn: getNetWorthTotal,
+export function useNetWorthTotal() {
+  const { display } = usePreferences();
+  return useQuery({
+    queryKey: keys.analytics.netWorthTotal(display),
+    queryFn: () => getNetWorthTotal(display),
     staleTime: MINUTE,
   });
+}
 
 /** The latest transactions. Cached like any ledger page, so ledger writes refresh it. */
 export const useRecentTransactions = () =>
@@ -42,28 +46,36 @@ export const useRecentTransactions = () =>
   });
 
 export const useBudgetList = () =>
-  useQuery({ queryKey: keys.budgets.list(), queryFn: getBudgets, staleTime: MINUTE });
+  useShownBudgets(
+    useQuery({ queryKey: keys.budgets.list(), queryFn: getBudgets, staleTime: MINUTE })
+  );
 
-export const useCategorySpend = () =>
-  useQuery({
-    queryKey: keys.analytics.categorySpend,
-    queryFn: getCategorySpend,
+export function useCategorySpend() {
+  const { display } = usePreferences();
+  return useQuery({
+    queryKey: keys.analytics.categorySpend(display),
+    queryFn: () => getCategorySpend(display),
     staleTime: MINUTE,
   });
+}
 
-export const useNetWorthHistory = () =>
-  useQuery({
-    queryKey: keys.analytics.netWorth(HISTORY_PARAMS),
-    queryFn: () => getNetWorthHistory(HISTORY_PARAMS),
+export function useNetWorthHistory() {
+  const { display } = usePreferences();
+  return useQuery({
+    queryKey: keys.analytics.netWorth(HISTORY_PARAMS, display),
+    queryFn: () => getNetWorthHistory(HISTORY_PARAMS, display),
     staleTime: 5 * MINUTE,
   });
+}
 
-export const useMonthlyTotals = () =>
-  useQuery({
-    queryKey: keys.analytics.monthly(MONTHS),
-    queryFn: () => getMonthlyTotals(MONTHS),
+export function useMonthlyTotals() {
+  const { display } = usePreferences();
+  return useQuery({
+    queryKey: keys.analytics.monthly(MONTHS, display),
+    queryFn: () => getMonthlyTotals(MONTHS, display),
     staleTime: 5 * MINUTE,
   });
+}
 
 export const useAccountList = () => useQuery({ queryKey: keys.accounts.all, queryFn: getAccounts });
 

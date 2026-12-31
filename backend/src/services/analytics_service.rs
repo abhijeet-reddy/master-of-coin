@@ -174,13 +174,13 @@ pub async fn calculate_net_worth(
     calculate_net_worth_in(pool, user_id, currency, exchange_provider).await
 }
 
-/// Current net worth with the currency it is expressed in.
+/// Current net worth in `currency`.
 pub async fn get_net_worth_total(
     pool: &DbPool,
     user_id: Uuid,
+    currency: CurrencyCode,
     exchange_provider: &dyn ExchangeRateProvider,
 ) -> Result<NetWorthTotal, ApiError> {
-    let currency = preferences_service::user_primary_currency(pool, user_id).await;
     let net_worth = calculate_net_worth_in(pool, user_id, currency, exchange_provider).await?;
     Ok(NetWorthTotal {
         total: net_worth.total,
@@ -221,13 +221,14 @@ async fn calculate_net_worth_in(
 
 /// Net worth at each interval point between `from` and `to` (inclusive; the
 /// last point is always `to`). A point's value is today's balance minus every
-/// transaction dated after that day, converted at current FX rates.
+/// transaction dated after that day, converted into `currency` at current FX rates.
 pub async fn get_net_worth_history(
     pool: &DbPool,
     user_id: Uuid,
     from: NaiveDate,
     to: NaiveDate,
     interval: HistoryInterval,
+    currency: CurrencyCode,
     exchange_provider: &dyn ExchangeRateProvider,
 ) -> Result<Vec<NetWorthPoint>, ApiError> {
     if from > to {
@@ -235,7 +236,6 @@ pub async fn get_net_worth_history(
     }
     let points = series_points(from, to, interval)?;
 
-    let currency = preferences_service::user_primary_currency(pool, user_id).await;
     let accounts = repositories::account::list_by_user_excluding_debt(pool, user_id).await?;
     let balances = repositories::account::balances_by_account(pool, user_id).await?;
     let first_excluded_day = from.succ_opt().unwrap_or(from);
@@ -350,6 +350,7 @@ pub async fn get_monthly(
     user_id: Uuid,
     months: u32,
     today: NaiveDate,
+    currency: CurrencyCode,
     exchange_provider: &dyn ExchangeRateProvider,
 ) -> Result<Vec<MonthlyPoint>, ApiError> {
     if months == 0 || months > MAX_MONTHS {
@@ -363,7 +364,6 @@ pub async fn get_monthly(
         .checked_sub_months(Months::new(months - 1))
         .ok_or_else(|| ApiError::Validation("months is out of range".into()))?;
 
-    let currency = preferences_service::user_primary_currency(pool, user_id).await;
     let excluded = super::budget_service::excluded_category_ids(pool, user_id).await?;
     let rows =
         repositories::analytics::monthly_totals(pool, user_id, start_of_day(first_month), excluded)
@@ -405,6 +405,7 @@ pub async fn get_spending_trend(
     user_id: Uuid,
     from: NaiveDate,
     to: NaiveDate,
+    currency: CurrencyCode,
     exchange_provider: &dyn ExchangeRateProvider,
 ) -> Result<Vec<SpendingTrendPoint>, ApiError> {
     if from > to {
@@ -418,7 +419,6 @@ pub async fn get_spending_trend(
         )));
     }
 
-    let currency = preferences_service::user_primary_currency(pool, user_id).await;
     let excluded = super::budget_service::excluded_category_ids(pool, user_id).await?;
     let rows = repositories::analytics::spend_by_day(
         pool,
@@ -525,15 +525,15 @@ pub fn month_start(now: DateTime<Utc>, tz: Tz) -> DateTime<Utc> {
 }
 
 /// Spend by category for the current calendar month in `tz`, from its first
-/// instant to `now`, in the user's default currency.
+/// instant to `now`, in `currency`.
 pub async fn get_category_spend(
     pool: &DbPool,
     user_id: Uuid,
     now: DateTime<Utc>,
     tz: Tz,
+    currency: CurrencyCode,
     exchange_provider: &dyn ExchangeRateProvider,
 ) -> Result<CategorySpend, ApiError> {
-    let currency = preferences_service::user_primary_currency(pool, user_id).await;
     let categories = get_category_breakdown(
         pool,
         user_id,

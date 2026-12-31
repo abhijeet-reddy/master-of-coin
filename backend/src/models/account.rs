@@ -112,3 +112,10 @@ pub struct ListAccountsQuery {
     #[serde(default)]
     pub include_archived: bool,
 }
+
+/// Query parameters for `GET /accounts/summary`
+#[derive(Debug, Deserialize)]
+pub struct AccountsSummaryQuery {
+    /// Currency to convert into. Default: the user's default currency.
+    pub currency: Option<CurrencyCode>,
+}

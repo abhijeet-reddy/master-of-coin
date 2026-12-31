@@ -5,6 +5,7 @@ import { IconButton } from '@/ui';
 import { ResolvedTheme, useTheme } from '@/design';
 import { useBankConnectReturn } from '@/features/accounts';
 import { BottomBar } from './BottomBar';
+import { CurrencySwitch } from './CurrencySwitch';
 import { PageFrame } from './PageFrame';
 import {
   PageActionsContext,
@@ -85,6 +86,7 @@ function TopBar() {
         <StatusStrip />
       </div>
       <div className={styles.topActions}>
+        <CurrencySwitch />
         <IconButton
           label={light ? 'Switch to dark theme' : 'Switch to light theme'}
           icon={light ? <Moon /> : <Sun />}

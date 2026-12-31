@@ -1,6 +1,6 @@
 //! Analytics for charts and dashboard panels: net worth now and over time,
 //! monthly income and spend, daily spend, and this month's spend by category.
-//! All totals are in the user's default currency.
+//! Totals are in the user's default currency, or the one named by `currency`.
 
 use axum::{
     Json,
@@ -14,11 +14,21 @@ use crate::{
     AppState,
     auth::context::AuthContext,
     errors::ApiError,
-    services::analytics_service::{
-        self, CategorySpend, HistoryInterval, MonthlyPoint, NetWorthPoint, NetWorthTotal,
-        SpendingTrendPoint,
+    services::{
+        analytics_service::{
+            self, CategorySpend, HistoryInterval, MonthlyPoint, NetWorthPoint, NetWorthTotal,
+            SpendingTrendPoint,
+        },
+        preferences_service::currency_or_default,
     },
+    types::CurrencyCode,
 };
+
+#[derive(Debug, Deserialize)]
+pub struct NetWorthQuery {
+    /// Currency to convert into. Default: the user's default currency.
+    pub currency: Option<CurrencyCode>,
+}
 
 #[derive(Debug, Deserialize)]
 pub struct NetWorthHistoryQuery {
@@ -28,12 +38,16 @@ pub struct NetWorthHistoryQuery {
     pub to: Option<NaiveDate>,
     #[serde(default)]
     pub interval: HistoryInterval,
+    /// Currency to convert into. Default: the user's default currency.
+    pub currency: Option<CurrencyCode>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct MonthlyQuery {
     /// Default 12, max 120.
     pub months: Option<u32>,
+    /// Currency to convert into. Default: the user's default currency.
+    pub currency: Option<CurrencyCode>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -42,6 +56,8 @@ pub struct SpendingTrendQuery {
     pub from: Option<NaiveDate>,
     /// Default: today (UTC).
     pub to: Option<NaiveDate>,
+    /// Currency to convert into. Default: the user's default currency.
+    pub currency: Option<CurrencyCode>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -49,6 +65,8 @@ pub struct CategoryBreakdownQuery {
     /// IANA time zone (e.g. `Europe/Dublin`) that defines the current
     /// calendar month. Default: UTC.
     pub tz: Option<String>,
+    /// Currency to convert into. Default: the user's default currency.
+    pub currency: Option<CurrencyCode>,
 }
 
 /// The time zone named by a `tz` parameter; UTC when absent, 422 when unknown.
@@ -61,14 +79,16 @@ pub(super) fn parse_tz(name: Option<&str>) -> Result<Tz, ApiError> {
     }
 }
 
-/// GET /analytics/net-worth
+/// GET /analytics/net-worth?currency=GBP
 pub async fn net_worth(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    Query(query): Query<NetWorthQuery>,
 ) -> Result<Json<NetWorthTotal>, ApiError> {
     let total = analytics_service::get_net_worth_total(
         &state.db,
         auth.user_id(),
+        currency_or_default(&state.db, auth.user_id(), query.currency).await,
         &*state.exchange_rate_provider,
     )
     .await?;
@@ -86,6 +106,7 @@ pub async fn category_breakdown(
         auth.user_id(),
         Utc::now(),
         parse_tz(query.tz.as_deref())?,
+        currency_or_default(&state.db, auth.user_id(), query.currency).await,
         &*state.exchange_rate_provider,
     )
     .await?;
@@ -111,6 +132,7 @@ pub async fn net_worth_history(
         from,
         to,
         query.interval,
+        currency_or_default(&state.db, auth.user_id(), query.currency).await,
         &*state.exchange_rate_provider,
     )
     .await?;
@@ -128,6 +150,7 @@ pub async fn monthly(
         auth.user_id(),
         query.months.unwrap_or(12),
         Utc::now().date_naive(),
+        currency_or_default(&state.db, auth.user_id(), query.currency).await,
         &*state.exchange_rate_provider,
     )
     .await?;
@@ -152,6 +175,7 @@ pub async fn spending_trend(
         auth.user_id(),
         from,
         to,
+        currency_or_default(&state.db, auth.user_id(), query.currency).await,
         &*state.exchange_rate_provider,
     )
     .await?;

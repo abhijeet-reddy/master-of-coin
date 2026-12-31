@@ -1,7 +1,7 @@
 /**
  * Pure view model for the ledger: rows enriched with account and category,
- * grouped by LOCAL calendar day, each day with a subtotal in the user's
- * default currency.
+ * grouped by LOCAL calendar day, each day with a subtotal in the currency on
+ * show (the user's default, or the one picked in the header).
  */
 import type { Account, Category, Person, Transaction, TransactionSplit } from '@/api/types';
 import { toNumber } from '@/lib/format';
@@ -46,7 +46,10 @@ export interface DayGroup {
 export interface LedgerContext {
   accounts: ReadonlyMap<string, Account>;
   categories: ReadonlyMap<string, Category>;
+  /** The currency on show, which totals are in. */
   base: string;
+  /** What to call a row's currency when its account is unknown; `base` when left out. */
+  unknown?: string;
   rates: RateTable | null;
   /** Split rows from the API carry only `person_id`; names come from here. */
   people?: ReadonlyMap<string, Person>;
@@ -66,8 +69,12 @@ export function splitPersonName(
 /** The row's currency, falling back to the default when its account is unknown. */
 export const rowCurrency = (
   tx: TxCurrencySource,
-  ctx: { accounts: ReadonlyMap<string, Pick<Account, 'currency'>>; base: string }
-): string => txCurrency(tx, (id) => ctx.accounts.get(id)?.currency) ?? ctx.base;
+  ctx: {
+    accounts: ReadonlyMap<string, Pick<Account, 'currency'>>;
+    base: string;
+    unknown?: string;
+  }
+): string => txCurrency(tx, (id) => ctx.accounts.get(id)?.currency) ?? ctx.unknown ?? ctx.base;
 
 export function ledgerRow(tx: Transaction, ctx: LedgerContext): LedgerRow {
   const account = ctx.accounts.get(tx.account_id);
@@ -328,7 +335,7 @@ export interface ScopedFlows extends AccountFlows {
  */
 export function scopedFlows(
   rows: readonly (Pick<Transaction, 'amount' | 'matched'> & TxCurrencySource)[],
-  ctx: Pick<LedgerContext, 'accounts' | 'base' | 'rates'>
+  ctx: Pick<LedgerContext, 'accounts' | 'base' | 'unknown' | 'rates'>
 ): ScopedFlows {
   let inflow = 0;
   let outflow = 0;

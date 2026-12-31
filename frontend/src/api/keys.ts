@@ -14,7 +14,7 @@ export const keys = {
     all: ['accounts'] as const,
     /** Active and archived; the accounts page. */
     withArchived: ['accounts', 'with-archived'] as const,
-    /** Converted by the server, so it is read again when the default currency changes. */
+    /** Converted by the server, so it is read again when the currency on show changes. */
     summary: (currency: string) => ['accounts', 'summary', currency] as const,
     detail: (id: string) => ['accounts', id] as const,
   },
@@ -62,11 +62,16 @@ export const keys = {
   },
   analytics: {
     all: ['analytics'] as const,
-    monthly: (months: number) => ['analytics', 'monthly', months] as const,
-    netWorthTotal: ['analytics', 'net-worth-total'] as const,
-    categorySpend: ['analytics', 'category-breakdown'] as const,
-    netWorth: (params: object) => ['analytics', 'net-worth', params] as const,
-    spendingTrend: (params: object) => ['analytics', 'spending-trend', params] as const,
+    /** `currency` is the one picked in the header; null for the user's default. */
+    monthly: (months: number, currency: string | null) =>
+      ['analytics', 'monthly', months, currency] as const,
+    netWorthTotal: (currency: string | null) => ['analytics', 'net-worth-total', currency] as const,
+    categorySpend: (currency: string | null) =>
+      ['analytics', 'category-breakdown', currency] as const,
+    netWorth: (params: object, currency: string | null) =>
+      ['analytics', 'net-worth', params, currency] as const,
+    spendingTrend: (params: object, currency: string | null) =>
+      ['analytics', 'spending-trend', params, currency] as const,
   },
   exchangeRates: (base: string) => ['exchangeRates', base] as const,
   apiKeys: ['api-keys'] as const,

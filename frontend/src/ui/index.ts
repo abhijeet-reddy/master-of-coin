@@ -10,7 +10,7 @@ export { MultiCombobox, type MultiComboboxProps } from './MultiCombobox';
 export { Checkbox, type CheckboxProps, type CheckedState } from './Checkbox';
 export { Switch, type SwitchProps } from './Switch';
 export { Dialog, Drawer, Sheet, type OverlayProps } from './Overlay';
-export { Menu, MenuItem, MenuSeparator, MenuLabel, type MenuProps } from './Menu';
+export { Menu, MenuItem, MenuRadioGroup, MenuSeparator, MenuLabel, type MenuProps } from './Menu';
 export { Tabs, TabPanel, type TabItem, type TabsProps } from './Tabs';
 export { Toaster } from './Toast';
 export { toast, type ToastAction } from './toastStore';

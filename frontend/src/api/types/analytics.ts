@@ -1,5 +1,5 @@
 // Server-side aggregates (GET /analytics/*). Amounts are decimal strings in the
-// user's default currency.
+// currency asked for, or the user's default.
 
 export interface MonthlyTotals {
   /** `YYYY-MM` */

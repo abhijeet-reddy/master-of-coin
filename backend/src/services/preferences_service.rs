@@ -157,6 +157,18 @@ pub async fn user_primary_currency(pool: &DbPool, user_id: Uuid) -> CurrencyCode
     }
 }
 
+/// The currency a request asks its totals in, or the user's default when it names none.
+pub async fn currency_or_default(
+    pool: &DbPool,
+    user_id: Uuid,
+    asked: Option<CurrencyCode>,
+) -> CurrencyCode {
+    match asked {
+        Some(currency) => currency,
+        None => user_primary_currency(pool, user_id).await,
+    }
+}
+
 /// The user's week start as a chrono weekday (Monday unless they chose Sunday).
 pub async fn user_week_start(pool: &DbPool, user_id: Uuid) -> chrono::Weekday {
     match repositories::user_preferences::find(pool, user_id).await {

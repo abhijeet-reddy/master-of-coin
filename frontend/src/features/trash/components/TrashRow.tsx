@@ -31,7 +31,7 @@ export function TrashRow({
   onRestore,
   onDelete,
 }: Props) {
-  const { prefs, fmt } = usePreferences();
+  const { savedCurrency, fmt } = usePreferences();
   const days = daysLeft(tx);
   return (
     <li className={styles.row} data-selected={selected} aria-label={tx.title}>
@@ -48,7 +48,7 @@ export function TrashRow({
       <span className={styles.amount}>
         <Money
           amount={tx.amount}
-          currency={txCurrency(tx, () => account?.currency) ?? prefs.default_currency}
+          currency={txCurrency(tx, () => account?.currency) ?? savedCurrency}
           sign={SignDisplay.Always}
         />
       </span>

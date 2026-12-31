@@ -60,6 +60,7 @@ export function SearchField({ f }: { f: TransactionFiltersApi }) {
 
 /** Every filter except search. Rendered in the rail on desktop and in a sheet on phones. */
 export function FilterFields({ f }: { f: TransactionFiltersApi }) {
+  const { display } = usePreferences();
   const accounts = useAccountsInUse(f.filters.account);
   const categories = useCategories();
   const people = usePeople();
@@ -144,6 +145,11 @@ export function FilterFields({ f }: { f: TransactionFiltersApi }) {
           />
         </Field>
       </div>
+      {display ? (
+        <p className={styles.hint}>
+          Min and max match the amount as recorded, not converted to {display}.
+        </p>
+      ) : null}
       {rangeImpliesOut(v) ? (
         <p className={styles.hint}>An amount range with direction All matches money out.</p>
       ) : null}

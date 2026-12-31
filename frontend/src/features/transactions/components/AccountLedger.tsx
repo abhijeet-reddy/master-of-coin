@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { PageActions } from '@/app/shell/PageActions';
 import type { Account } from '@/api/types';
+import { usePreferences } from '@/lib/preferences';
 import { useBulkSelection } from '@/lib/useBulkSelection';
 import { Money, SignDisplay, Skeleton, Stat, StatGroup } from '@/ui';
 import { useTransactionFilters } from '../hooks/useTransactionFilters';
@@ -58,6 +59,7 @@ function AccountLedgerView({ account, canAdd }: AccountLedgerProps) {
   const groups = useMemo(() => (rows && ctx.ready ? groupByDay(rows, ctx) : []), [rows, ctx]);
   const complete = !!query.data && query.data.pagination.total <= query.data.data.length;
   const flows = rows && complete ? accountFlows(rows) : null;
+  const { display } = usePreferences();
   const cur = String(account.currency);
   const fig = (v: number | undefined) =>
     query.isLoading ? (
@@ -78,7 +80,7 @@ function AccountLedgerView({ account, canAdd }: AccountLedgerProps) {
       <section className={cx(styles.monthbar, 'moc-sweep')} aria-label="Month">
         <MonthNav f={f} />
         <div className={styles.monthStats}>
-          <StatGroup label={`This account, ${cur}, transfers included`} fit>
+          <StatGroup label={`This account, ${display ?? cur}, transfers included`} fit>
             <Stat label="Money in" value={fig(flows?.in)} />
             <Stat label="Money out" value={fig(flows?.out)} />
             <Stat

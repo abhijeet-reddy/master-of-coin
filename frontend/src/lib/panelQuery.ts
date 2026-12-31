@@ -8,13 +8,16 @@ export interface PanelQuery<T> {
   refetch: () => void;
 }
 
-type Datas<Q extends readonly UseQueryResult[]> = { [K in keyof Q]: NonNullable<Q[K]['data']> };
+/** What is read of each query, so one whose data was reworked on the way fits too. */
+type Combinable = Pick<UseQueryResult, 'data' | 'isError' | 'error' | 'refetch'>;
+
+type Datas<Q extends readonly Combinable[]> = { [K in keyof Q]: NonNullable<Q[K]['data']> };
 
 /**
  * Several queries as one: pending until all have data, failed if any failed,
  * and retry refetches only the ones that failed.
  */
-export function combineQueries<Q extends readonly UseQueryResult[]>(
+export function combineQueries<Q extends readonly Combinable[]>(
   ...queries: Q
 ): PanelQuery<Datas<Q>> {
   const failed = queries.filter((q) => q.isError);

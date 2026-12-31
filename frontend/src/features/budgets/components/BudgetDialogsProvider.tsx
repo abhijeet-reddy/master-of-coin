@@ -5,6 +5,7 @@ import {
   type BudgetDialogsApi,
   type BudgetDialogState,
 } from '../hooks/budgetDialogs';
+import { RecordedAmounts } from '@/lib/RecordedAmounts';
 import { DeleteBudgetDialog, DeleteRangeDialog } from './BudgetConfirmDialogs';
 
 const BudgetFormDialog = lazy(() =>
@@ -39,28 +40,30 @@ export function BudgetDialogsProvider({ children }: { children: ReactNode }) {
   return (
     <BudgetDialogsContext.Provider value={api}>
       {children}
-      {state && common ? (
-        <Suspense fallback={null}>
-          {state.kind === BudgetDialog.Form ? (
-            <BudgetFormDialog key={key} {...common} budget={b} />
-          ) : null}
-          {state.kind === BudgetDialog.Range && b ? (
-            <RangeFormDialog
-              key={key}
-              {...common}
-              budget={b}
-              range={state.range}
-              prev={state.prev}
-            />
-          ) : null}
-        </Suspense>
-      ) : null}
-      {state && common && b && state.kind === BudgetDialog.Delete ? (
-        <DeleteBudgetDialog key={key} {...common} budget={b} onDeleted={state.onDone} />
-      ) : null}
-      {state && common && b && state.range && state.kind === BudgetDialog.DeleteRange ? (
-        <DeleteRangeDialog key={key} {...common} budget={b} range={state.range} />
-      ) : null}
+      <RecordedAmounts>
+        {state && common ? (
+          <Suspense fallback={null}>
+            {state.kind === BudgetDialog.Form ? (
+              <BudgetFormDialog key={key} {...common} budget={b} />
+            ) : null}
+            {state.kind === BudgetDialog.Range && b ? (
+              <RangeFormDialog
+                key={key}
+                {...common}
+                budget={b}
+                range={state.range}
+                prev={state.prev}
+              />
+            ) : null}
+          </Suspense>
+        ) : null}
+        {state && common && b && state.kind === BudgetDialog.Delete ? (
+          <DeleteBudgetDialog key={key} {...common} budget={b} onDeleted={state.onDone} />
+        ) : null}
+        {state && common && b && state.range && state.kind === BudgetDialog.DeleteRange ? (
+          <DeleteRangeDialog key={key} {...common} budget={b} range={state.range} />
+        ) : null}
+      </RecordedAmounts>
     </BudgetDialogsContext.Provider>
   );
 }

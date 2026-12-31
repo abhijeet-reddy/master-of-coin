@@ -6,19 +6,24 @@ import { getCategories } from '@/api/categories';
 import { keys } from '@/api/keys';
 import { getAllTransactions } from '@/api/transactions';
 import type { BudgetFilters, QueryParams } from '@/api/types';
+import { useShownBudgets } from '@/lib/useShownBudgets';
 import { allDeleted, dropDeleted, scopeOf, type BudgetScope } from '../lib/budgetScope';
 
 const MINUTE = 60_000;
 
-export const useBudgets = () => useQuery({ queryKey: keys.budgets.list(), queryFn: getBudgets });
+export const useBudgets = () =>
+  useShownBudgets(useQuery({ queryKey: keys.budgets.list(), queryFn: getBudgets }));
 
 export const useBudget = (id: string | undefined) =>
-  useQuery({
-    queryKey: keys.budgets.detail(id ?? ''),
-    queryFn: () => getBudget(id!),
-    enabled: !!id,
-  });
+  useShownBudgets(
+    useQuery({
+      queryKey: keys.budgets.detail(id ?? ''),
+      queryFn: () => getBudget(id!),
+      enabled: !!id,
+    })
+  );
 
+/** As stored: limits are in the saved default currency, whatever is on show. */
 export const useBudgetRanges = (id: string | undefined) =>
   useQuery({
     queryKey: keys.budgets.ranges(id ?? ''),

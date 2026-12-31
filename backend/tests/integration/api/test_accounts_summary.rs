@@ -226,3 +226,76 @@ async fn test_rates_into_lists_currencies_without_a_rate() {
     let path = "/api/v1/exchange-rates/into";
     assert_status(&get_unauthenticated(&server, path).await, 401);
 }
+
+#[tokio::test]
+async fn test_totals_come_in_the_currency_a_request_names() {
+    let server = create_test_server_with_state(|state| {
+        state.exchange_rate_provider = Arc::new(RoundedTables)
+    })
+    .await;
+    let user = new_user(&server, "named").await;
+    let token = user.token();
+    let get = async |path: &str| -> Value {
+        let response = get_authenticated(&server, &format!("/api/v1{path}"), token).await;
+        assert_status(&response, 200);
+        extract_json(response)
+    };
+    let eur = account_with(&server, token, ("Everyday", "CHECKING", "EUR", 100.0)).await;
+    let uk = account_with(&server, token, ("Monzo", "CHECKING", "GBP", 1500.0)).await;
+    let now = chrono::Utc::now().to_rfc3339();
+    create_tx(&server, token, &eur, -10.0, &now, None).await;
+    create_tx(&server, token, &uk, -50.0, &now, None).await;
+
+    // Pounds stay as they are. Going through euros would make 1450 of them 1450.06.
+    let net = dec_str("1526.599"); // 1450 + 90 * 0.8511
+    let spend = dec_str("58.51"); // 50 + 10 * 0.8511, to the penny
+
+    let s = get("/accounts/summary?currency=GBP").await;
+    assert_eq!(s["currency"], json!("GBP"));
+    assert_eq!(dec(&s, "net"), net);
+    assert_eq!(dec(row(&s, &uk), "converted_balance"), dec_str("1450"));
+    assert_eq!(dec(row(&s, &eur), "rate"), dec_str("0.8511"));
+
+    let total = get("/analytics/net-worth?currency=GBP").await;
+    assert_eq!(total["currency"], json!("GBP"));
+    assert_eq!(dec(&total, "total"), net);
+
+    let history = get("/analytics/net-worth-history?currency=GBP").await;
+    let last = history.as_array().unwrap().last().unwrap().clone();
+    assert_eq!(dec(&last, "total"), dec_str("1526.60"));
+
+    let months = get("/analytics/monthly?months=1&currency=GBP").await;
+    assert_eq!(dec(&months[0], "spend"), spend);
+    let days = get("/analytics/spending-trend?currency=GBP").await;
+    let last = days.as_array().unwrap().last().unwrap().clone();
+    assert_eq!(dec(&last, "amount"), spend);
+    let categories = get("/analytics/category-breakdown?currency=GBP").await;
+    assert_eq!(categories["currency"], json!("GBP"));
+    assert_eq!(
+        dec(&categories["categories"][0], "total"),
+        dec_str("58.511")
+    );
+
+    // It is a view: nothing is saved, and a request without it answers as before.
+    assert_eq!(get("/preferences").await["default_currency"], json!("EUR"));
+    assert_eq!(get("/accounts/summary").await["currency"], json!("EUR"));
+    let total = get("/analytics/net-worth").await;
+    assert_eq!(dec(&total, "total"), dec_str("1793.75")); // 90 + 1450 * 1.175
+}
+
+#[tokio::test]
+async fn test_totals_refuse_an_unknown_currency() {
+    let server = server().await;
+    let user = new_user(&server, "unknowncur").await;
+    for path in [
+        "accounts/summary",
+        "analytics/net-worth",
+        "analytics/net-worth-history",
+        "analytics/monthly",
+        "analytics/spending-trend",
+        "analytics/category-breakdown",
+    ] {
+        let url = format!("/api/v1/{path}?currency=XYZ");
+        assert_status(&get_authenticated(&server, &url, user.token()).await, 400);
+    }
+}

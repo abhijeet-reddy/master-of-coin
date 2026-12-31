@@ -1,5 +1,6 @@
 import type { ComponentType } from 'react';
-import { createBrowserRouter, Navigate, type RouteObject } from 'react-router-dom';
+import { createBrowserRouter, Navigate, Outlet, type RouteObject } from 'react-router-dom';
+import { RecordedAmounts } from '@/lib/RecordedAmounts';
 import { RequireAuth } from './auth/RequireAuth';
 import { AppShell } from './shell/AppShell';
 import { RouteError } from './errors/RouteError';
@@ -171,44 +172,6 @@ export const routes: RouteObject[] = [
                 { title: 'Trash' }
               ),
               route(
-                'jobs',
-                page(
-                  () => import('@/features/jobs/pages/JobsPage'),
-                  (m) => m.JobsPage
-                ),
-                { title: 'Jobs' }
-              ),
-              route(
-                'jobs/:type/:id',
-                page(
-                  () => import('@/features/jobs/pages/JobDetailPage'),
-                  (m) => m.JobDetailPage
-                ),
-                {
-                  title: 'Job',
-                  crumb: parent('Jobs', '/jobs'),
-                }
-              ),
-              route(
-                'schedules',
-                page(
-                  () => import('@/features/schedules/pages/SchedulesPage'),
-                  (m) => m.SchedulesPage
-                ),
-                { title: 'Schedules' }
-              ),
-              route(
-                'schedules/:id',
-                page(
-                  () => import('@/features/schedules/pages/ScheduleDetailPage'),
-                  (m) => m.ScheduleDetailPage
-                ),
-                {
-                  title: 'Schedule',
-                  crumb: parent('Schedules', '/schedules'),
-                }
-              ),
-              route(
                 'reports',
                 page(
                   () => import('@/features/reports/pages/ReportsPage'),
@@ -216,14 +179,62 @@ export const routes: RouteObject[] = [
                 ),
                 { title: 'Reports' }
               ),
-              route(
-                'settings',
-                page(
-                  () => import('@/features/settings/pages/SettingsPage'),
-                  (m) => m.SettingsPage
+              {
+                // Sync reports and settings show amounts as recorded, whatever the header says.
+                element: (
+                  <RecordedAmounts>
+                    <Outlet />
+                  </RecordedAmounts>
                 ),
-                { title: 'Settings' }
-              ),
+                children: [
+                  route(
+                    'jobs',
+                    page(
+                      () => import('@/features/jobs/pages/JobsPage'),
+                      (m) => m.JobsPage
+                    ),
+                    { title: 'Jobs' }
+                  ),
+                  route(
+                    'jobs/:type/:id',
+                    page(
+                      () => import('@/features/jobs/pages/JobDetailPage'),
+                      (m) => m.JobDetailPage
+                    ),
+                    {
+                      title: 'Job',
+                      crumb: parent('Jobs', '/jobs'),
+                    }
+                  ),
+                  route(
+                    'schedules',
+                    page(
+                      () => import('@/features/schedules/pages/SchedulesPage'),
+                      (m) => m.SchedulesPage
+                    ),
+                    { title: 'Schedules' }
+                  ),
+                  route(
+                    'schedules/:id',
+                    page(
+                      () => import('@/features/schedules/pages/ScheduleDetailPage'),
+                      (m) => m.ScheduleDetailPage
+                    ),
+                    {
+                      title: 'Schedule',
+                      crumb: parent('Schedules', '/schedules'),
+                    }
+                  ),
+                  route(
+                    'settings',
+                    page(
+                      () => import('@/features/settings/pages/SettingsPage'),
+                      (m) => m.SettingsPage
+                    ),
+                    { title: 'Settings' }
+                  ),
+                ],
+              },
               {
                 path: '*',
                 lazy: page(

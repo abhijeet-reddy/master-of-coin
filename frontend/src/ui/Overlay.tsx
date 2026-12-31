@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import * as RDialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
+import { RecordedAmounts } from '@/lib/RecordedAmounts';
 import { IconButton } from './Button';
 import { cx } from './cx';
 import { ControlSize } from './types';
@@ -73,9 +74,16 @@ function Surface({
   );
 }
 
-/** Centred modal for short forms and confirmations; `wide` for tables (e.g. an import preview). */
+/**
+ * Centred modal for short forms and confirmations; `wide` for tables (e.g. an import preview).
+ * Modals save things, so amounts inside stay as recorded whatever the header shows.
+ */
 export function Dialog(props: OverlayProps & { hazard?: boolean; wide?: boolean }) {
-  return <Surface kind={Kind.Modal} {...props} />;
+  return (
+    <RecordedAmounts>
+      <Surface kind={Kind.Modal} {...props} />
+    </RecordedAmounts>
+  );
 }
 
 /** Right-hand panel for record detail; a bottom sheet on phones. */

@@ -69,6 +69,7 @@ mod splitpro_repayments;
 mod splitpro_replies;
 mod splitwise_friends;
 mod splitwise_marker;
+mod splitwise_token_log;
 
 // ============================================================================
 // Helpers

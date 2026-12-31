@@ -64,6 +64,7 @@ pub struct SplitwiseOAuth {
     client_id: String,
     client_secret: String,
     redirect_uri: String,
+    token_url: String,
 }
 
 impl SplitwiseOAuth {
@@ -88,12 +89,34 @@ impl SplitwiseOAuth {
             SplitwiseOAuthError::ConfigurationError("SPLITWISE_REDIRECT_URI not set".to_string())
         })?;
 
-        Ok(Self {
+        Ok(Self::new(
             http_client,
             client_id,
             client_secret,
             redirect_uri,
-        })
+        ))
+    }
+
+    /// Create a new SplitwiseOAuth instance from the app's own credentials
+    pub fn new(
+        http_client: Client,
+        client_id: String,
+        client_secret: String,
+        redirect_uri: String,
+    ) -> Self {
+        Self {
+            http_client,
+            client_id,
+            client_secret,
+            redirect_uri,
+            token_url: Self::TOKEN_URL.to_string(),
+        }
+    }
+
+    /// Ask for tokens at `token_url` instead of Splitwise (for tests)
+    pub fn with_token_url(mut self, token_url: impl Into<String>) -> Self {
+        self.token_url = token_url.into();
+        self
     }
 
     /// Generate the Splitwise OAuth authorization URL
@@ -116,6 +139,9 @@ impl SplitwiseOAuth {
     }
 
     /// Exchange authorization code for access tokens
+    ///
+    /// The answer holds the access token, so its body goes into neither the log nor an
+    /// error: errors are logged and sent to the browser (#387).
     ///
     /// # Arguments
     ///
@@ -147,29 +173,35 @@ impl SplitwiseOAuth {
 
         let response = self
             .http_client
-            .post(Self::TOKEN_URL)
+            .post(&self.token_url)
             .form(&params)
             .send()
             .await
             .map_err(|e| SplitwiseOAuthError::NetworkError(e.to_string()))?;
 
         let status = response.status();
-        let body = response
-            .text()
-            .await
-            .unwrap_or_else(|_| "Failed to read response body".to_string());
-
-        tracing::info!("Splitwise token response: HTTP {} - {}", status, body);
+        tracing::info!("Splitwise token response: HTTP {}", status);
 
         if !status.is_success() {
             return Err(SplitwiseOAuthError::OAuthError(format!(
-                "Token exchange failed: HTTP {}: {}",
-                status, body
+                "Token exchange failed: HTTP {}",
+                status
             )));
         }
 
-        serde_json::from_str(&body)
-            .map_err(|e| SplitwiseOAuthError::InvalidResponse(format!("{} (body: {})", e, body)))
+        let body = response
+            .text()
+            .await
+            .map_err(|e| SplitwiseOAuthError::NetworkError(e.to_string()))?;
+
+        // serde's own message can quote a value from the body, so only the place is given
+        serde_json::from_str(&body).map_err(|e| {
+            SplitwiseOAuthError::InvalidResponse(format!(
+                "Splitwise's token answer could not be read (line {}, column {})",
+                e.line(),
+                e.column()
+            ))
+        })
     }
 
     /// Refresh an expired access token

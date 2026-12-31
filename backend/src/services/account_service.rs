@@ -10,14 +10,16 @@ use crate::{
         Account, AccountResponse, CreateAccountRequest, NewAccount, NewTransaction,
         SetBalanceRequest, UpdateAccountRequest,
     },
-    repositories,
-    types::AccountType,
+    repositories::{self, unit_value::AccountValue},
+    services::{holding_service, price_service::PriceService},
+    types::{AccountType, ValueMethod},
     utils::decimal,
 };
 
 /// Create a new account
 pub async fn create_account(
     pool: &DbPool,
+    prices: &PriceService,
     user_id: Uuid,
     request: CreateAccountRequest,
 ) -> Result<AccountResponse, ApiError> {
@@ -36,21 +38,43 @@ pub async fn create_account(
     } else {
         None
     };
+    let opening_balance = initial_balance.filter(|balance| *balance != BigDecimal::from(0));
 
     // Create account with currency defaulting to EUR if not provided
+    let currency = request.currency.unwrap_or(crate::types::CurrencyCode::Eur);
     let new_account = NewAccount {
         user_id,
         name: request.name.clone(),
         account_type: request.account_type,
-        currency: request.currency.unwrap_or(crate::types::CurrencyCode::Eur),
+        currency,
         notes: request.notes.clone(),
     };
 
-    // The account and its opening-balance transaction are written together (#116): a
-    // failed opening balance used to leave the account behind with the wrong balance.
-    let opening_balance = initial_balance.filter(|balance| *balance != BigDecimal::from(0));
+    let start = match request.units {
+        Some(_) if request.account_type != AccountType::Investment => {
+            return Err(ApiError::Validation(
+                "Only investment accounts can be valued by units.".to_string(),
+            ));
+        }
+        Some(_) if opening_balance.is_some() => {
+            return Err(ApiError::Validation(
+                "An account valued by units has no opening balance. Enter its cash instead."
+                    .to_string(),
+            ));
+        }
+        Some(units) => {
+            Some(holding_service::prepare_start(prices, user_id, currency, units).await?)
+        }
+        None => None,
+    };
+
+    // The account and what it starts with are written together (#116): a failed opening
+    // balance used to leave the account behind with the wrong balance.
     let account = repositories::in_transaction(pool, "create_account", move |conn| {
         let account = repositories::account::create_account_conn(conn, user_id, new_account)?;
+        if let Some(start) = start {
+            holding_service::start_conn(conn, account.id, start)?;
+        }
 
         // If initial balance provided, create an initial transaction
         if let Some(balance) = opening_balance {
@@ -76,10 +100,7 @@ pub async fn create_account(
 
     tracing::info!("Created account {} for user {}", account.id, user_id);
 
-    // Calculate current balance
-    let balance = calculate_account_balance(pool, account.id).await?;
-
-    to_response(account, &balance)
+    respond(pool, account).await
 }
 
 /// Get an account with its current balance
@@ -102,10 +123,7 @@ pub async fn get_account(
         return Err(ApiError::Forbidden("Access denied".to_string()));
     }
 
-    // Calculate current balance
-    let balance = calculate_account_balance(pool, account_id).await?;
-
-    to_response(account, &balance)
+    respond(pool, account).await
 }
 
 /// List all accounts for a user with their balances.
@@ -119,14 +137,15 @@ pub async fn list_accounts(
     let accounts =
         repositories::account::list_visible_by_user(pool, user_id, include_archived).await?;
     // One grouped query for all balances (was one query per account).
-    let balances = repositories::account::balances_by_account(pool, user_id).await?;
-    let zero = BigDecimal::from(0);
+    let mut values = repositories::account::values_by_account(pool, user_id).await?;
 
     accounts
         .into_iter()
         .map(|account| {
-            let balance = balances.get(&account.id).unwrap_or(&zero).clone();
-            to_response(account, &balance)
+            let value = values
+                .remove(&account.id)
+                .unwrap_or_else(|| AccountValue::ledger(BigDecimal::from(0)));
+            to_response(account, &value)
         })
         .collect()
 }
@@ -170,6 +189,22 @@ pub async fn update_account(
         return Err(ApiError::Forbidden("Access denied".to_string()));
     }
 
+    // Its cash and exchange rates are in the account's currency, and only an investment
+    // account shows holdings.
+    let moves = request.currency.is_some_and(|c| c != account.currency)
+        || request
+            .account_type
+            .is_some_and(|t| t != account.account_type);
+    if moves {
+        let value = repositories::account::account_value(pool, account_id).await?;
+        if value.method == ValueMethod::Units {
+            return Err(ApiError::Validation(
+                "The type and currency can't change while the account is valued by its units."
+                    .to_string(),
+            ));
+        }
+    }
+
     // Create update struct
     let updates = crate::models::UpdateAccount {
         name: request.name,
@@ -199,10 +234,7 @@ pub async fn update_account(
 
     tracing::info!("Updated account {} for user {}", account_id, user_id);
 
-    // Calculate current balance
-    let balance = calculate_account_balance(pool, account_id).await?;
-
-    to_response(updated, &balance)
+    respond(pool, updated).await
 }
 
 /// Delete an account (only if it has no transactions).
@@ -302,7 +334,14 @@ pub async fn set_balance(
     }
 
     // Calculate current balance from sum of all transactions
-    let current_balance = calculate_account_balance(pool, account_id).await?;
+    let current = repositories::account::account_value(pool, account_id).await?;
+    if current.method == ValueMethod::Units {
+        return Err(ApiError::Validation(
+            "This account's value follows its units and their price. Change the units instead."
+                .to_string(),
+        ));
+    }
+    let current_balance = current.balance;
 
     // Calculate adjustment amount
     let new_balance = BigDecimal::from_str(&request.balance.to_string()).map_err(|e| {
@@ -339,22 +378,17 @@ pub async fn set_balance(
         );
     }
 
-    // Recalculate and return the updated balance
-    let final_balance = calculate_account_balance(pool, account_id).await?;
-
-    to_response(account, &final_balance)
+    respond(pool, account).await
 }
 
-/// Helper function to calculate account balance
-async fn calculate_account_balance(
-    pool: &DbPool,
-    account_id: Uuid,
-) -> Result<BigDecimal, ApiError> {
-    repositories::account::calculate_balance(pool, account_id).await
+/// The account as it is now, for the responses of the units endpoints.
+pub(crate) async fn respond(pool: &DbPool, account: Account) -> Result<AccountResponse, ApiError> {
+    let value = repositories::account::account_value(pool, account.id).await?;
+    to_response(account, &value)
 }
 
 /// Build the API response for an account and its balance.
-pub fn to_response(account: Account, balance: &BigDecimal) -> Result<AccountResponse, ApiError> {
+pub fn to_response(account: Account, value: &AccountValue) -> Result<AccountResponse, ApiError> {
     Ok(AccountResponse {
         is_active: account.is_active(),
         archived_at: account.archived_at,
@@ -364,8 +398,12 @@ pub fn to_response(account: Account, balance: &BigDecimal) -> Result<AccountResp
         name: account.name,
         account_type: account.account_type,
         currency: account.currency,
-        balance: decimal::to_f64(balance)?,
+        balance: decimal::to_f64(&value.balance)?,
         notes: account.notes,
+        value_method: value.method,
+        valued_since: value.valued_since,
+        price_day: value.price_day,
+        price_old: value.price_old,
     })
 }
 
@@ -392,8 +430,7 @@ pub async fn archive_account(
         repositories::account::set_archived_at(pool, account_id, Some(chrono::Utc::now())).await?
     };
     tracing::info!("Archived account {} for user {}", account_id, user_id);
-    let balance = calculate_account_balance(pool, account_id).await?;
-    to_response(account, &balance)
+    respond(pool, account).await
 }
 
 /// Unarchive an account. Idempotent.
@@ -409,8 +446,7 @@ pub async fn unarchive_account(
         repositories::account::set_archived_at(pool, account_id, None).await?
     };
     tracing::info!("Unarchived account {} for user {}", account_id, user_id);
-    let balance = calculate_account_balance(pool, account_id).await?;
-    to_response(account, &balance)
+    respond(pool, account).await
 }
 
 /// Fail with 422 when the account is archived (used to refuse provider syncs).

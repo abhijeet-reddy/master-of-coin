@@ -17,6 +17,8 @@ export const keys = {
     /** Converted by the server, so it is read again when the currency on show changes. */
     summary: (currency: string) => ['accounts', 'summary', currency] as const,
     detail: (id: string) => ['accounts', id] as const,
+    holdings: (id: string) => ['accounts', id, 'holdings'] as const,
+    valueHistory: (id: string, days: number) => ['accounts', id, 'value-history', days] as const,
   },
   transactions: {
     all: ['transactions'] as const,
@@ -73,6 +75,9 @@ export const keys = {
     spendingTrend: (params: object, currency: string | null) =>
       ['analytics', 'spending-trend', params, currency] as const,
   },
+  priceSources: ['price-sources'] as const,
+  /** What typed units and cash add up to. */
+  valuePreview: (params: object) => ['value-preview', params] as const,
   exchangeRates: (base: string) => ['exchangeRates', base] as const,
   apiKeys: ['api-keys'] as const,
   integrations: ['integrations'] as const,

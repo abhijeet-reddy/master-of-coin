@@ -34,9 +34,9 @@ export const RESOURCES: readonly Resource[] = [
     label: 'Accounts',
     covers: {
       [ScopePermission.Read]:
-        'See accounts and balances, bank and investment connections, and portfolio syncs.',
+        'See accounts, balances, holdings and their prices, bank and investment connections, and portfolio syncs.',
       [ScopePermission.Write]:
-        'Add, edit, archive and delete accounts, connect or disconnect banks and investment providers, and sync them.',
+        'Add, edit, archive and delete accounts and holdings, connect or disconnect banks, investment providers and price sources, and sync them.',
     },
   },
   {

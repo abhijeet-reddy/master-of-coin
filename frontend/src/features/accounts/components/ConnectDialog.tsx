@@ -1,9 +1,7 @@
 import { useId, useState } from 'react';
-import { Controller } from 'react-hook-form';
 import type { Account } from '@/api/types';
 import { typeMeta } from '@/lib/accountTypes';
-import { Button, ButtonVariant, Dialog, EmptyState, Field, Input, Select, Skeleton } from '@/ui';
-import { ENV_OPTIONS } from '../forms/accountForm';
+import { Button, ButtonVariant, Dialog, EmptyState, Field, Select, Skeleton } from '@/ui';
 import {
   useAllAccounts,
   useBankProviders,
@@ -12,9 +10,10 @@ import {
 import { useConnectForm } from '../hooks/useConnectForm';
 import { PROVIDER_NAMES, ProviderKind, providerState } from '../lib/accountsModel';
 import { isBankType } from '@/lib/accountTypes';
-import { BrokerScopeNotice } from './BrokerScopeNotice';
+import { BROKER_NAME } from '../lib/brokers';
 import { Notice } from './Notice';
 import { NoticeKind } from './noticeKind';
+import { ProviderFields } from './ProviderFields';
 import styles from './Accounts.module.css';
 
 interface Props {
@@ -36,7 +35,7 @@ function useConnectable() {
   return { list, ready, error: accounts.error ?? banks.error ?? investments.error };
 }
 
-/** Connect TrueLayer (bank accounts) or Trading 212 (investment accounts). */
+/** Connect a bank through TrueLayer, or an investment account to a provider. */
 export function ConnectDialog({ open, onOpenChange, account }: Props) {
   const formId = useId();
   const connectable = useConnectable();
@@ -62,7 +61,7 @@ export function ConnectDialog({ open, onOpenChange, account }: Props) {
       ) : null}
       {kind === ProviderKind.Investment ? (
         <Button type="submit" form={formId} variant={ButtonVariant.Primary} loading={c.pending}>
-          Connect {PROVIDER_NAMES.investment}
+          Connect {BROKER_NAME[c.form.watch('provider')]}
         </Button>
       ) : null}
     </>
@@ -101,7 +100,7 @@ export function ConnectDialog({ open, onOpenChange, account }: Props) {
           <EmptyState
             compact
             title="Nothing to connect"
-            description="Banks connect to checking, savings and credit card accounts; Trading 212 to investment accounts. Every one of those is connected already."
+            description="Banks connect to checking, savings and credit card accounts; brokerages to investment accounts. Every one of those is connected already."
           />
         ) : null}
         {kind === ProviderKind.Bank ? (
@@ -117,32 +116,7 @@ export function ConnectDialog({ open, onOpenChange, account }: Props) {
             onSubmit={(e) => void c.submitBroker(e)}
             noValidate
           >
-            <BrokerScopeNotice />
-            <p className={styles.hint}>
-              Create an API key in Trading 212 under Settings, API. Read access to the portfolio is
-              enough.
-            </p>
-            <div className={styles.two}>
-              <Field label="API key" required error={errors.api_key?.message}>
-                <Input type="password" autoComplete="off" {...c.form.register('api_key')} />
-              </Field>
-              <Field label="API secret" required error={errors.api_secret?.message}>
-                <Input type="password" autoComplete="off" {...c.form.register('api_secret')} />
-              </Field>
-            </div>
-            <Field label="Environment" required>
-              <Controller
-                control={c.form.control}
-                name="environment"
-                render={({ field }) => (
-                  <Select
-                    value={field.value}
-                    onValueChange={field.onChange}
-                    options={ENV_OPTIONS}
-                  />
-                )}
-              />
-            </Field>
+            <ProviderFields form={c.form} />
             {errors.root?.message ? <Notice reveal>{errors.root.message}</Notice> : null}
           </form>
         ) : null}

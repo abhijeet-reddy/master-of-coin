@@ -18,6 +18,10 @@ use reqwest::{Client, ClientBuilder};
 /// call that never answered would block every later sync of that transaction.
 const SPLIT_PROVIDER_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long one price lookup may take. The web app gives a request 10 seconds, and a form
+/// waits for the first price.
+const PRICE_TIMEOUT: Duration = Duration::from_secs(8);
+
 thread_local! {
     static CLIENTS_BUILT: Cell<usize> = const { Cell::new(0) };
 }
@@ -52,6 +56,8 @@ pub struct ProviderClients {
     pub splitpro: Client,
     pub truelayer: Client,
     pub trading212: Client,
+    /// Market prices, whichever source they come from
+    pub prices: Client,
 }
 
 impl ProviderClients {
@@ -62,6 +68,7 @@ impl ProviderClients {
             splitpro: build_split_client(),
             truelayer: build_client(),
             trading212: build_client(),
+            prices: build(Client::builder().timeout(PRICE_TIMEOUT)),
         }
     }
 }

@@ -10,6 +10,7 @@ export const JOB_ROUTE: Record<JobType, string> = {
   [JobType.PORTFOLIO_SYNC]: 'portfolio-sync',
   [JobType.BANK_SYNC]: 'bank-sync',
   [JobType.BANK_IMPORT]: 'bank-import',
+  [JobType.PRICE_REFRESH]: 'price-refresh',
 };
 
 export const JOB_TYPE_LABEL: Record<JobType, string> = {
@@ -18,6 +19,7 @@ export const JOB_TYPE_LABEL: Record<JobType, string> = {
   [JobType.PORTFOLIO_SYNC]: 'Portfolio Sync',
   [JobType.BANK_SYNC]: 'Bank Sync',
   [JobType.BANK_IMPORT]: 'Bank Import',
+  [JobType.PRICE_REFRESH]: 'Price Refresh',
 };
 
 export const JOB_TYPES = Object.values(JobType);
@@ -97,6 +99,13 @@ export function jobSummaryText(
       return isJobActive(job.status)
         ? importProgress({ processed: num(s.processed), total: num(s.total) })
         : importCounts(s);
+    case JobType.PRICE_REFRESH:
+      return [
+        `${num(s.updated)} updated`,
+        `${num(s.up_to_date)} up to date`,
+        ...(num(s.failed) ? [`${num(s.failed)} failed`] : []),
+        ...(num(s.by_hand) ? [`${num(s.by_hand)} typed by hand`] : []),
+      ].join(', ');
     default:
       return '';
   }

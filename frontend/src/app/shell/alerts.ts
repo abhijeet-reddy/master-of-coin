@@ -192,6 +192,8 @@ export function jobLabel(type: JobType): string {
       return 'Bank import';
     case JobType.PORTFOLIO_SYNC:
       return 'Portfolio sync';
+    case JobType.PRICE_REFRESH:
+      return 'Price refresh';
     case JobType.BULK_SYNC:
       return 'Split sync';
     case JobType.DRIFT_DETECTION:

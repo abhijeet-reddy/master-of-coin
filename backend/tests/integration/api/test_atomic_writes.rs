@@ -17,7 +17,9 @@ use master_of_coin_backend::{
     },
     repositories,
     schema::{accounts, debt_transaction_metadata, transaction_splits, transactions},
-    services::{account_service, debt_transaction_service, transaction_service},
+    services::{
+        account_service, debt_transaction_service, price_service::PriceService, transaction_service,
+    },
 };
 use std::str::FromStr;
 use uuid::Uuid;
@@ -229,7 +231,8 @@ async fn create_account_leaves_no_account_when_the_opening_balance_fails() {
             "transactions",
             &format!("NEW.user_id = '{}'", f.user_id),
         );
-        account_service::create_account(&f.pool, f.user_id, request).await
+        let prices = PriceService::new(f.pool.clone(), Default::default(), None);
+        account_service::create_account(&f.pool, &prices, f.user_id, request).await
     };
 
     assert!(result.is_err(), "the injected failure must surface");

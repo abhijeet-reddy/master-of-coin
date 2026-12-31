@@ -42,6 +42,11 @@ pub fn money_string(value: &BigDecimal) -> String {
     rounded.to_string()
 }
 
+/// Every digit and no trailing zeros, never in exponent form: `62.5`, `0.015`, `40`.
+pub fn plain_string(value: &BigDecimal) -> String {
+    value.normalized().to_plain_string()
+}
+
 /// Deserialise a money field from EITHER a JSON string or a JSON number.
 ///
 /// ⛔ A STRING IS A PRECISE ASSERTION; A NUMBER IS AN APPROXIMATION. The two forms are

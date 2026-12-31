@@ -36,6 +36,7 @@ import {
   type Converted,
   type ProviderState,
 } from '../lib/accountsModel';
+import { isUnitAccount, pricesLine } from '../lib/unitsModel';
 import styles from './Accounts.module.css';
 import { SyncRangeButton } from './SyncRangeButton';
 
@@ -120,8 +121,13 @@ function CardFoot({
 }) {
   const { fmt } = usePreferences();
   const dialogs = useAccountDialogs();
-  const status =
-    provider.kind === ProviderKind.None
+  const byUnits = isUnitAccount(account);
+  const fresh = byUnits ? !account.price_old : provider.linked;
+  const manual = !byUnits && provider.kind === ProviderKind.None;
+  const dot = manual ? styles.dotOff : fresh ? styles.dotOn : styles.dotWarn;
+  const status = byUnits
+    ? pricesLine(account, fmt)
+    : provider.kind === ProviderKind.None
       ? 'Manual ledger'
       : provider.reconnect
         ? `${provider.name}, ${RECONNECT_STATUS[provider.reconnect].toLowerCase()}`
@@ -133,16 +139,7 @@ function CardFoot({
   return (
     <div className={styles.foot}>
       <span className={styles.st}>
-        <i
-          aria-hidden
-          className={
-            provider.kind === ProviderKind.None
-              ? styles.dotOff
-              : provider.linked
-                ? styles.dotOn
-                : styles.dotWarn
-          }
-        />
+        <i aria-hidden className={dot} />
         {status}
       </span>
       {sync?.runRange ? (

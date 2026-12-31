@@ -11,7 +11,7 @@ use crate::{
     DbPool,
     errors::ApiError,
     models::AccountResponse,
-    repositories,
+    repositories::{self, unit_value::AccountValue},
     services::exchange_rate_service::{ExchangeRateProvider, rates_into},
     types::{AccountType, CurrencyCode},
 };
@@ -62,7 +62,7 @@ pub async fn get_accounts_summary(
     exchange_provider: Arc<dyn ExchangeRateProvider>,
 ) -> Result<AccountsSummary, ApiError> {
     let accounts = repositories::account::list_visible_by_user(pool, user_id, true).await?;
-    let balances = repositories::account::balances_by_account(pool, user_id).await?;
+    let mut values = repositories::account::values_by_account(pool, user_id).await?;
     let rates = rates_into(
         currency,
         accounts.iter().map(|a| a.currency).collect(),
@@ -78,9 +78,11 @@ pub async fn get_accounts_summary(
     let mut converted_accounts = Vec::with_capacity(accounts.len());
 
     for account in accounts {
-        let balance = balances.get(&account.id).unwrap_or(&zero);
+        let current = values
+            .remove(&account.id)
+            .unwrap_or_else(|| AccountValue::ledger(zero.clone()));
         let rate = rates.get(&account.currency);
-        let converted = rate.map(|rate| balance * rate);
+        let converted = rate.map(|rate| &current.balance * rate);
 
         match &converted {
             Some(value) if value.is_negative() => liabilities += value,
@@ -99,7 +101,7 @@ pub async fn get_accounts_summary(
         converted_accounts.push(ConvertedAccount {
             converted_balance: converted.map(|value| value.to_string()),
             rate: rate.map(|rate| rate.to_string()),
-            account: account_service::to_response(account, balance)?,
+            account: account_service::to_response(account, &current)?,
         });
     }
 

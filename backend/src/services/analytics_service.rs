@@ -8,7 +8,10 @@ use crate::{
     DbPool,
     errors::ApiError,
     models::{TransactionFilter, TransactionResponse},
-    repositories,
+    repositories::{
+        self,
+        unit_value::{self, Prices, Scope},
+    },
     services::exchange_rate_service::ExchangeRateProvider,
     types::{AccountType, CurrencyCode},
     utils::decimal,
@@ -222,6 +225,7 @@ async fn calculate_net_worth_in(
 /// Net worth at each interval point between `from` and `to` (inclusive; the
 /// last point is always `to`). A point's value is today's balance minus every
 /// transaction dated after that day, converted into `currency` at current FX rates.
+/// Accounts valued by units use the units held and the price stored for that day.
 pub async fn get_net_worth_history(
     pool: &DbPool,
     user_id: Uuid,
@@ -239,12 +243,21 @@ pub async fn get_net_worth_history(
     let accounts = repositories::account::list_by_user_excluding_debt(pool, user_id).await?;
     let balances = repositories::account::balances_by_account(pool, user_id).await?;
     let first_excluded_day = from.succ_opt().unwrap_or(from);
-    let daily = repositories::analytics::account_daily_sums_since(
+    let mut daily = repositories::analytics::account_daily_sums_since(
         pool,
         user_id,
         start_of_day(first_excluded_day),
     )
     .await?;
+    // An account valued by units moves with its prices, not only with its transactions.
+    let valued = repositories::in_transaction(pool, "valued_accounts", move |conn| {
+        unit_value::load_conn(conn, Scope::User(user_id), Prices::All)
+    })
+    .await?;
+    for account in &valued {
+        daily.retain(|row| row.account_id != account.account_id);
+        daily.extend(account.as_daily_totals(&points));
+    }
 
     net_worth_series(
         &accounts,

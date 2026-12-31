@@ -8,6 +8,7 @@ export { Select, type SelectProps } from './Select';
 export { Combobox, type ComboboxProps } from './Combobox';
 export { MultiCombobox, type MultiComboboxProps } from './MultiCombobox';
 export { Checkbox, type CheckboxProps, type CheckedState } from './Checkbox';
+export { ChoiceCards, type Choice, type ChoiceCardsProps } from './ChoiceCards';
 export { Switch, type SwitchProps } from './Switch';
 export { Dialog, Drawer, Sheet, type OverlayProps } from './Overlay';
 export { Menu, MenuItem, MenuRadioGroup, MenuSeparator, MenuLabel, type MenuProps } from './Menu';

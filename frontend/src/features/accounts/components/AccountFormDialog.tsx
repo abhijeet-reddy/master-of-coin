@@ -1,17 +1,46 @@
-import { useId } from 'react';
 import { Controller } from 'react-hook-form';
 import type { Account, AccountType } from '@/api/types';
 import { CurrencyCode } from '@/api/types';
 import { SELECTABLE_TYPES, typeMeta } from '@/lib/accountTypes';
-import { Button, ButtonVariant, Dialog, Field, Input, Select, Switch, Textarea } from '@/ui';
-import { ENV_OPTIONS } from '../forms/accountForm';
+import {
+  Button,
+  ButtonVariant,
+  ChoiceCards,
+  Dialog,
+  Field,
+  Input,
+  Select,
+  Textarea,
+  type Choice,
+} from '@/ui';
+import { ValueChoice } from '../forms/accountForm';
 import { useAccountForm } from '../hooks/useAccountForm';
-import { BrokerScopeNotice } from './BrokerScopeNotice';
+import { HoldingFields, ValueLine } from './HoldingFields';
 import { Notice } from './Notice';
+import { NoticeKind } from './noticeKind';
+import { ProviderFields } from './ProviderFields';
 import styles from './Accounts.module.css';
 
 const TYPE_OPTIONS = SELECTABLE_TYPES.map((t) => ({ value: t, label: typeMeta(t).label }));
 const CURRENCY_OPTIONS = Object.values(CurrencyCode).map((c) => ({ value: c as string, label: c }));
+
+const METHOD_OPTIONS: Choice<ValueChoice>[] = [
+  {
+    value: ValueChoice.Units,
+    label: 'Units x market price',
+    hint: 'Shares, funds or coins. Prices update every day.',
+  },
+  {
+    value: ValueChoice.Synced,
+    label: 'Sync from a provider',
+    hint: 'The value comes from your brokerage.',
+  },
+  {
+    value: ValueChoice.Manual,
+    label: 'Entered by hand',
+    hint: 'You update the value yourself.',
+  },
+];
 
 interface Props {
   open: boolean;
@@ -22,8 +51,8 @@ interface Props {
 
 /** The account modal, for create and edit. */
 export function AccountFormDialog({ open, onOpenChange, account, type }: Props) {
-  const formId = useId();
   const f = useAccountForm(account, type, () => onOpenChange(false));
+  const { formId } = f;
   const { control, register, formState } = f.form;
   const errors = formState.errors;
   return (
@@ -55,7 +84,12 @@ export function AccountFormDialog({ open, onOpenChange, account, type }: Props) 
               control={control}
               name="account_type"
               render={({ field }) => (
-                <Select value={field.value} onValueChange={field.onChange} options={TYPE_OPTIONS} />
+                <Select
+                  value={field.value}
+                  onValueChange={field.onChange}
+                  options={TYPE_OPTIONS}
+                  disabled={f.fixedType}
+                />
               )}
             />
           </Field>
@@ -68,12 +102,44 @@ export function AccountFormDialog({ open, onOpenChange, account, type }: Props) 
                   value={field.value}
                   onValueChange={field.onChange}
                   options={CURRENCY_OPTIONS}
+                  disabled={f.fixedType}
                 />
               )}
             />
           </Field>
         </div>
-        {f.creating ? (
+        {f.fixedType ? (
+          <Notice kind={NoticeKind.Info}>
+            The type and currency can&apos;t change while the account is valued by its units.
+          </Notice>
+        ) : null}
+        {f.picksMethod ? (
+          <Controller
+            control={control}
+            name="method"
+            render={({ field }) => (
+              <ChoiceCards
+                label="How is its value set?"
+                value={field.value}
+                options={METHOD_OPTIONS}
+                onChange={field.onChange}
+              />
+            )}
+          />
+        ) : null}
+        {f.byUnits ? (
+          <div className={styles.section}>
+            <HoldingFields cash draft={f.draft} />
+            <ValueLine value={f.draft.value} currency={f.draft.currency} />
+            <p className={styles.hint}>You can add more holdings after you create the account.</p>
+          </div>
+        ) : null}
+        {f.syncing ? (
+          <div className={styles.section}>
+            <ProviderFields form={f.brokerForm} />
+          </div>
+        ) : null}
+        {f.creating && !f.byUnits && !f.syncing ? (
           <Field
             label="Opening balance"
             error={errors.initial_balance?.message}
@@ -90,46 +156,6 @@ export function AccountFormDialog({ open, onOpenChange, account, type }: Props) 
         <Field label="Notes" error={errors.notes?.message}>
           <Textarea rows={2} {...register('notes')} />
         </Field>
-        {f.canConnect ? (
-          <Controller
-            control={control}
-            name="connect"
-            render={({ field }) => (
-              <Switch
-                checked={field.value}
-                onCheckedChange={field.onChange}
-                label="Connect Trading 212 now"
-                description="Sync the portfolio value from your brokerage. You can also connect later."
-              />
-            )}
-          />
-        ) : null}
-        {f.connecting ? (
-          <div className={styles.section}>
-            <BrokerScopeNotice />
-            <div className={styles.two}>
-              <Field label="API key" required error={errors.api_key?.message}>
-                <Input type="password" autoComplete="off" {...register('api_key')} />
-              </Field>
-              <Field label="API secret" required error={errors.api_secret?.message}>
-                <Input type="password" autoComplete="off" {...register('api_secret')} />
-              </Field>
-            </div>
-            <Field label="Environment" required>
-              <Controller
-                control={control}
-                name="environment"
-                render={({ field }) => (
-                  <Select
-                    value={field.value}
-                    onValueChange={field.onChange}
-                    options={ENV_OPTIONS}
-                  />
-                )}
-              />
-            </Field>
-          </div>
-        ) : null}
         {errors.root?.message ? <Notice reveal>{errors.root.message}</Notice> : null}
       </form>
     </Dialog>

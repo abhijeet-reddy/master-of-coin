@@ -14,6 +14,9 @@ const AccountFormDialog = lazy(() =>
 const ConnectDialog = lazy(() =>
   import('./ConnectDialog').then((m) => ({ default: m.ConnectDialog }))
 );
+const StartUnitsDialog = lazy(() =>
+  import('./HoldingDialogs').then((m) => ({ default: m.StartUnitsDialog }))
+);
 const BalanceDialog = lazy(() =>
   import('./BalanceDialog').then((m) => ({ default: m.BalanceDialog }))
 );
@@ -31,6 +34,7 @@ export function AccountDialogsProvider({ children }: { children: ReactNode }) {
       confirmDelete: (account, onDone) => show({ kind: AccountDialog.Delete, account, onDone }),
       openConnect: (account) => show({ kind: AccountDialog.Connect, account }),
       openBalance: (account) => show({ kind: AccountDialog.Balance, account }),
+      openStartUnits: (account) => show({ kind: AccountDialog.StartUnits, account }),
     };
   }, []);
   const onOpenChange = (open: boolean) => {
@@ -50,6 +54,9 @@ export function AccountDialogsProvider({ children }: { children: ReactNode }) {
             ) : null}
             {state.kind === AccountDialog.Connect ? (
               <ConnectDialog key={key} {...common} account={state.account} />
+            ) : null}
+            {state.kind === AccountDialog.StartUnits && state.account ? (
+              <StartUnitsDialog key={key} {...common} account={state.account} />
             ) : null}
             {state.kind === AccountDialog.Balance && state.account ? (
               <BalanceDialog key={key} {...common} account={state.account} />

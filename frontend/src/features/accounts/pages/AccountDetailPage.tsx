@@ -11,7 +11,9 @@ import {
   HistoryPanel,
   ProviderPanel,
   SummaryPanel,
+  ValueHistoryPanel,
 } from '../components/DetailPanels';
+import { UnitPanels } from '../components/UnitPanels';
 import {
   useAccount,
   useBankProviders,
@@ -19,10 +21,11 @@ import {
   useInvestmentProviders,
 } from '../hooks/useAccountQueries';
 import { convertedOf, providerState } from '../lib/accountsModel';
+import { isUnitAccount } from '../lib/unitsModel';
 import styles from '../components/Accounts.module.css';
 import { cx } from '@/ui/cx';
 
-/** `/accounts/:id`: summary, balance history, provider and drift, then the account's ledger. */
+/** `/accounts/:id`: summary, history, then provider and drift or the units held, and the ledger. */
 export function AccountDetailPage() {
   return (
     <AccountDialogsProvider>
@@ -57,32 +60,38 @@ function AccountDetailView() {
           <SummaryPanel account={a} converted={convertedOf(converted)} base={base} />
         </GridCell>
         <GridCell span={8} spanMd={12}>
-          <HistoryPanel account={a} />
+          {a.valued_since ? <ValueHistoryPanel account={a} /> : <HistoryPanel account={a} />}
         </GridCell>
-        <GridCell span={6} spanMd={12}>
-          {providersReady ? (
-            <ProviderPanel account={a} provider={provider} />
-          ) : (
-            <ProvidersPending
-              title="Provider"
-              error={banks.error ?? investments.error}
-              retry={retryProviders}
-            />
-          )}
-        </GridCell>
-        <GridCell span={6} spanMd={12}>
-          {providersReady ? (
-            <RecordedAmounts>
-              <DriftPanel account={a} provider={provider} />
-            </RecordedAmounts>
-          ) : (
-            <ProvidersPending
-              title="Drift"
-              error={banks.error ?? investments.error}
-              retry={retryProviders}
-            />
-          )}
-        </GridCell>
+        {isUnitAccount(a) ? (
+          <UnitPanels account={a} />
+        ) : (
+          <>
+            <GridCell span={6} spanMd={12}>
+              {providersReady ? (
+                <ProviderPanel account={a} provider={provider} />
+              ) : (
+                <ProvidersPending
+                  title="Provider"
+                  error={banks.error ?? investments.error}
+                  retry={retryProviders}
+                />
+              )}
+            </GridCell>
+            <GridCell span={6} spanMd={12}>
+              {providersReady ? (
+                <RecordedAmounts>
+                  <DriftPanel account={a} provider={provider} />
+                </RecordedAmounts>
+              ) : (
+                <ProvidersPending
+                  title="Drift"
+                  error={banks.error ?? investments.error}
+                  retry={retryProviders}
+                />
+              )}
+            </GridCell>
+          </>
+        )}
       </PanelGrid>
       <section aria-label="Transactions" className={cx(styles.ledger, 'moc-sweep')}>
         <AccountLedger account={a} canAdd={!isInvestmentType(a.account_type)} />

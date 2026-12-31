@@ -42,6 +42,9 @@ pub struct SplitMatchRow {
     pub account_id: Option<Uuid>,
     #[serde(default)]
     pub splits: Vec<TransactionSplitInput>,
+    /// It is saved with `payment` set
+    #[serde(default)]
+    pub is_payment: bool,
     /// Set instead of `account_id` and `splits` for something someone else paid
     pub paid_by_other: Option<PaidByOther>,
 }

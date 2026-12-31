@@ -621,7 +621,7 @@ async fn get_recent_transactions(
         .into_iter()
         .map(TransactionResponse::from)
         .collect();
-    super::transaction_parts::attach(pool, &mut responses, None).await?;
+    super::transaction_service::attach_details(pool, &mut responses, None).await?;
     Ok(responses)
 }
 

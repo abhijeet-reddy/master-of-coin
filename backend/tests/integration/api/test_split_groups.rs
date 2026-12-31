@@ -65,6 +65,7 @@ mod import_splits;
 mod link_choices;
 mod match_preview;
 mod part_paid;
+mod payments;
 mod pull;
 mod push_currency;
 mod repayments;

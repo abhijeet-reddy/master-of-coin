@@ -5,8 +5,9 @@
 //! rows instead of looking up the account of every transaction.
 //!
 //! Spend and income queries leave out soft-deleted rows, both legs of
-//! transfers, and categories flagged as excluded from analysis
-//! (uncategorised rows are never excluded). A transaction divided between
+//! transfers, payments between the user and other people (#364), and
+//! categories flagged as excluded from analysis (uncategorised rows are
+//! never excluded). A transaction divided between
 //! categories counts part by part, each under its own category (#348).
 
 use bigdecimal::BigDecimal;
@@ -18,7 +19,10 @@ use uuid::Uuid;
 use crate::{
     DbPool,
     errors::ApiError,
-    repositories::transaction_part::{AMOUNT, CATEGORY},
+    repositories::{
+        payment::NOT_A_PAYMENT,
+        transaction_part::{AMOUNT, CATEGORY},
+    },
     types::CurrencyCode,
 };
 
@@ -26,12 +30,13 @@ use crate::{
 const FROM: &str = "transactions t JOIN accounts a ON a.id = t.account_id \
     LEFT JOIN transaction_parts p ON p.transaction_id = t.id";
 
-/// Shared WHERE clause: the user's live, non-transfer rows outside
-/// excluded categories. `$1` is the user id, `$2` the excluded category ids.
-fn live_non_transfer() -> String {
+/// Shared WHERE clause: the user's live rows that are income or spending,
+/// outside excluded categories. `$1` is the user id, `$2` the excluded category ids.
+fn income_or_spending() -> String {
     format!(
         "t.user_id = $1 \
          AND t.is_deleted = false \
+         AND {NOT_A_PAYMENT} \
          AND ({CATEGORY} IS NULL OR {CATEGORY} <> ALL($2)) \
          AND NOT EXISTS (SELECT 1 FROM transfers tr \
                          WHERE tr.from_transaction_id = t.id OR tr.to_transaction_id = t.id)"
@@ -118,7 +123,7 @@ pub async fn spend_by_day(
          FROM {FROM} \
          WHERE {} AND t.amount < 0 AND t.date >= $3 AND t.date <= $4 \
          GROUP BY 1, 2 ORDER BY 1",
-        live_non_transfer()
+        income_or_spending()
     );
     run(pool, "spend_by_day", move |conn| {
         diesel::sql_query(sql)
@@ -144,7 +149,7 @@ pub async fn spend_by_category(
          FROM {FROM} \
          WHERE {} AND t.amount < 0 AND t.date >= $3 AND t.date <= $4 \
          GROUP BY 1, 2",
-        live_non_transfer()
+        income_or_spending()
     );
     run(pool, "spend_by_category", move |conn| {
         diesel::sql_query(sql)
@@ -172,7 +177,7 @@ pub async fn monthly_totals(
          FROM {FROM} \
          WHERE {} AND t.date >= $3 \
          GROUP BY 1, 2 ORDER BY 1",
-        live_non_transfer()
+        income_or_spending()
     );
     run(pool, "monthly_totals", move |conn| {
         diesel::sql_query(sql)

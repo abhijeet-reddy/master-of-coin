@@ -232,6 +232,26 @@ The parts of a transaction divided between categories. A transaction has none (o
 
 ---
 
+### payments
+
+Marks a transaction as a payment between the user and other people. The transaction's splits, which add up to its whole amount, say whose balances it settles. A payment counts as neither income nor spending, whatever its category.
+
+| Column         | Type | Constraints                    | Description                                               |
+| -------------- | ---- | ------------------------------ | --------------------------------------------------------- |
+| transaction_id | UUID | PRIMARY KEY, FK → transactions | The payment                                               |
+| person_id      | UUID | FK → people                    | Who sent or received the money, NULL when not recorded    |
+
+**Indexes:**
+
+- `idx_payments_person_id` on person_id
+
+**Foreign Keys:**
+
+- transaction_id → transactions(id) ON DELETE CASCADE
+- person_id → people(id) ON DELETE RESTRICT
+
+---
+
 ### budgets
 
 Stores budget definitions with flexible filtering.
@@ -320,6 +340,7 @@ Stores time-based budget limits.
 10. **people → transaction_splits**: One person can be in multiple splits
 11. **budgets → budget_ranges**: One budget can have multiple time ranges
 12. **transactions → transaction_parts**: One transaction can be divided into parts, each with its own category
+13. **transactions → payments**: A transaction has at most one row, when it is a payment
 
 ### Cascade Behaviors
 

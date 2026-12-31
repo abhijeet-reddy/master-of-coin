@@ -15,8 +15,8 @@ use crate::{
         transaction_split::{NewTransactionSplit, TransactionSplit},
     },
     schema::{
-        accounts, debt_transaction_metadata, people, transaction_parts, transaction_splits,
-        transactions, transfers,
+        accounts, debt_transaction_metadata, payments, people, transaction_parts,
+        transaction_splits, transactions, transfers,
     },
     types::CurrencyCode,
 };
@@ -61,9 +61,11 @@ macro_rules! apply_transaction_filters {
                         ),
                     ),
                 ));
+            // Nor does a payment need one (#364).
             let uncategorised = transactions::category_id
                 .is_null()
                 .and(transactions::id.ne_all(divided))
+                .and(transactions::id.ne_all(payments::table.select(payments::transaction_id)))
                 .or(transactions::id
                     .eq_any(divided.filter(transaction_parts::category_id.is_null())));
             match (cat.ids.is_empty(), cat.uncategorised) {

@@ -11,7 +11,10 @@ use crate::{
         budget::{Budget, NewBudget, UpdateBudget},
         budget_range::{BudgetRange, NewBudgetRange},
     },
-    repositories::transaction_part::{CATEGORY, PARTS_OF_T},
+    repositories::{
+        payment::NOT_A_PAYMENT,
+        transaction_part::{CATEGORY, PARTS_OF_T},
+    },
     schema::{budget_ranges, budgets},
     types::CurrencyCode,
 };
@@ -291,6 +294,8 @@ pub async fn list_ranges_for_budget(
 /// The split of a debt transaction is ignored, whoever owes whom — the transaction amount
 /// already represents the user's share.
 ///
+/// A payment to somebody is not spending, whatever its category (#364).
+///
 /// `category_ids` and `account_ids` each narrow the sum to those ids; an empty
 /// list does not narrow it.
 pub async fn calculate_spending_by_currency(
@@ -333,6 +338,7 @@ pub async fn calculate_spending_by_currency(
             WHERE t.user_id = $1 \
               AND t.amount < 0 \
               AND t.is_deleted = false \
+              AND {NOT_A_PAYMENT} \
               AND (cardinality($2) = 0 OR {CATEGORY} = ANY($2)) \
               AND ($3::timestamptz IS NULL OR t.date >= $3) \
               AND ($4::timestamptz IS NULL OR t.date <= $4) \

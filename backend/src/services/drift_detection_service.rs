@@ -26,7 +26,7 @@ use crate::models::drift_detection::{
 };
 use crate::models::split_provider::SplitProvider as SplitProviderModel;
 use crate::schema::{
-    accounts, debt_transaction_metadata, people, person_split_configs, split_providers,
+    accounts, debt_transaction_metadata, payments, people, person_split_configs, split_providers,
     split_sync_records, transaction_splits, transactions,
 };
 use crate::services::split_comparison::{DebtDetails, LocalExpense};
@@ -175,6 +175,7 @@ fn fetch_local_split_transactions(
         CurrencyCode,                                    // a.currency
         AccountType,                                     // a.type
         Option<(BigDecimal, Option<serde_json::Value>)>, // dtm.total_cost, participants
+        Option<Uuid>,                                    // set for a payment
     )> = transactions::table
         .inner_join(accounts::table.on(accounts::id.eq(transactions::account_id)))
         .inner_join(
@@ -198,6 +199,7 @@ fn fetch_local_split_transactions(
             debt_transaction_metadata::table
                 .on(debt_transaction_metadata::transaction_id.eq(transactions::id)),
         )
+        .left_join(payments::table.on(payments::transaction_id.eq(transactions::id)))
         .filter(transactions::user_id.eq(user_id))
         .filter(transactions::is_deleted.eq(false))
         .filter(transactions::date.ge(start_date))
@@ -221,6 +223,7 @@ fn fetch_local_split_transactions(
                 debt_transaction_metadata::expense_participants,
             )
                 .nullable(),
+            payments::transaction_id.nullable(),
         ))
         .order((
             transactions::date.desc(),
@@ -250,6 +253,7 @@ fn fetch_local_split_transactions(
             currency,
             account_type,
             debt_metadata,
+            payment_id,
         ) = row;
 
         // Deduplicate: a split may appear multiple times if it has multiple sync records
@@ -280,6 +284,7 @@ fn fetch_local_split_transactions(
                 currency,
                 debt: (account_type == AccountType::Debt)
                     .then(|| DebtDetails::from_stored(debt_metadata)),
+                is_payment: payment_id.is_some(),
                 splits: vec![split],
             }),
         }
@@ -719,7 +724,7 @@ fn expense_key(expense: &ExternalExpenseDetail) -> ExpenseKey<'_> {
 
 /// A transaction as each provider should hold it: whole, with only the people who are there.
 /// The others' shares are then part of the user's own, as they are in the expense a sync sends.
-/// Of a repayment they are left out of it.
+/// Of a repayment or a payment to them they are left out of it.
 fn per_provider(txn: &LocalTransactionGroup) -> Vec<(SplitProviderType, LocalTransactionGroup)> {
     let mut splits: BTreeMap<SplitProviderType, Vec<LocalSplitRow>> = BTreeMap::new();
     for split in &txn.splits {
@@ -764,6 +769,7 @@ fn as_expense(txn: &LocalTransactionGroup) -> LocalExpense<'_> {
             .map(|s| (s.external_user_id.as_str(), &s.split_amount))
             .collect(),
         debt: txn.debt.as_ref(),
+        is_payment: txn.is_payment,
     }
 }
 

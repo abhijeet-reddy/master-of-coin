@@ -47,6 +47,7 @@ mod test_import_api;
 mod test_import_service;
 mod test_import_transfers;
 mod test_jobs;
+mod test_payments;
 mod test_pending_payments;
 mod test_people;
 mod test_price_sources;

@@ -13,6 +13,7 @@ pub mod holding;
 pub mod ignored_drift;
 pub mod investment_provider;
 pub mod market_price;
+pub mod payment;
 pub mod person;
 pub mod person_split_config;
 pub mod schedule;

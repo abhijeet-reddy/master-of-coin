@@ -20,6 +20,7 @@
 //! | Group members only ([`MembershipCheck`]) | every row, nothing exempt | grandfathers stored rows unless the group changes (#120); also pre-checked before the transaction |
 //! | Share sign follows the transaction's direction ([`signed_share`]) | yes | yes, against the amount after the edit |
 //! | Shares fit the amount, 2dp ([`check_split_sum`]) | yes (the DTO validator refuses first) | yes, against the effective amount and rows |
+//! | A payment's shares are all of it, and more ([`check_payment`]) | yes, on the rows just written | yes, on the rows after the edit |
 //!
 //! Path-specific, deliberately NOT shared:
 //!
@@ -49,10 +50,15 @@ use crate::{
     DbPool,
     errors::ApiError,
     models::{
-        NewTransactionSplit, Person, Transaction, TransactionSplit, split_link::SplitLinkInput,
+        NewTransactionSplit, Person, Transaction, TransactionSplit,
+        payment::{Payment, PaymentInfo},
+        split_link::SplitLinkInput,
         transaction::TransactionSplitInput,
     },
     repositories,
+    services::split_comparison::is_between_people,
+    types::AccountType,
+    utils::decimal::money_string,
 };
 
 /// One split row as the caller asked for it: the person and the unsigned share.
@@ -300,6 +306,79 @@ pub fn check_split_sum(shares: &[BigDecimal], amount: &BigDecimal) -> Result<(),
     })
 }
 
+/// Say that a transaction is a payment. Run [`check_payment`] once its splits are written.
+pub fn store_payment(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    transaction_id: Uuid,
+    payment: &PaymentInfo,
+) -> Result<(), ApiError> {
+    if let Some(person_id) = payment.person_id {
+        let person = repositories::person::find_by_id_conn(conn, person_id)?;
+        ensure_person_belongs(&person, user_id)?;
+    }
+    repositories::payment::store_conn(
+        conn,
+        &Payment {
+            transaction_id,
+            person_id: payment.person_id,
+        },
+    )
+}
+
+/// Rule: a payment (#364) is money between an account of the user's own and other people,
+/// and every cent of it settles somebody's balance.
+///
+/// Judged on what is stored, so run it after the last write of a transaction's amount,
+/// account, splits or parts, in the same database transaction. Anything else passes.
+pub fn check_payment(conn: &mut PgConnection, transaction_id: Uuid) -> Result<(), ApiError> {
+    use crate::schema::{accounts, transactions};
+    use diesel::prelude::*;
+
+    if !repositories::payment::exists_conn(conn, transaction_id)? {
+        return Ok(());
+    }
+    let refuse = |message: &str| Err(ApiError::Validation(message.to_string()));
+    let (amount, account_type) = transactions::table
+        .inner_join(accounts::table)
+        .filter(transactions::id.eq(transaction_id))
+        .select((transactions::amount, accounts::type_))
+        .first::<(BigDecimal, AccountType)>(conn)?;
+    if account_type == AccountType::Debt {
+        return refuse("A payment needs an account of your own");
+    }
+    if repositories::transfer::find_transfer_by_transaction_id_conn(conn, transaction_id)?.is_some()
+    {
+        return refuse("A transfer between your own accounts can't be a payment");
+    }
+    if repositories::transaction_part::exist_conn(conn, transaction_id)? {
+        return refuse(
+            "A payment has no category, so it can't be divided between categories. Remove the \
+             parts first.",
+        );
+    }
+
+    let splits = repositories::transaction::list_splits_for_transaction_conn(conn, transaction_id)?;
+    if splits.is_empty() {
+        return refuse("Say whose balance the payment settles");
+    }
+    let total: BigDecimal = splits.iter().map(|split| split.amount.abs()).sum();
+    if total != amount.abs() {
+        return Err(ApiError::Validation(format!(
+            "The payment is {}, but {} of it is assigned. The two must be the same.",
+            money_string(&amount.abs()),
+            money_string(&total)
+        )));
+    }
+    if splits
+        .iter()
+        .any(|split| split.amount != signed_share(&amount, &split.amount))
+    {
+        return refuse("Send `splits` too when the money goes the other way");
+    }
+    Ok(())
+}
+
 /// The checks both paths run on `conn`, inside their database transaction and before
 /// any split row is written: every person belongs to the caller, then group
 /// membership. A refusal here rolls the whole write back.
@@ -348,6 +427,7 @@ pub struct SplitPlan {
     membership: Option<MembershipCheck>,
     sync_skipped: bool,
     links: Vec<SplitLinkInput>,
+    payment: Option<PaymentInfo>,
 }
 
 impl SplitPlan {
@@ -375,6 +455,7 @@ impl SplitPlan {
             membership,
             sync_skipped,
             links: Vec::new(),
+            payment: None,
         })
     }
 
@@ -391,6 +472,33 @@ impl SplitPlan {
             ));
         }
         Ok(Self { links, ..self })
+    }
+
+    /// Make it a payment (#364).
+    pub fn with_payment(self, payment: Option<PaymentInfo>) -> Result<Self, ApiError> {
+        if payment.is_some() && self.is_empty() {
+            return Err(ApiError::Validation(
+                "Say whose balance the payment settles".to_string(),
+            ));
+        }
+        Ok(Self { payment, ..self })
+    }
+
+    /// For imports, where nobody is asked: money that came in and belongs to other people in
+    /// full is a payment from them.
+    pub fn or_repayment(self, amount: &BigDecimal, account_type: AccountType) -> Self {
+        let shares = self.shares.iter().flatten();
+        let total: BigDecimal = shares.map(|(_, share)| share.abs()).sum();
+        if self.payment.is_some()
+            || !is_between_people(amount, account_type, false)
+            || total != *amount
+        {
+            return self;
+        }
+        Self {
+            payment: Some(PaymentInfo { person_id: None }),
+            ..self
+        }
     }
 
     /// Nobody to split with.
@@ -415,7 +523,7 @@ impl SplitPlan {
         transaction: &Transaction,
     ) -> Result<Option<Vec<TransactionSplit>>, ApiError> {
         let sync_skipped = self.sync_skipped;
-        let (user_id, links) = (self.user_id, self.links);
+        let (user_id, links, payment) = (self.user_id, self.links, self.payment);
         let splits = self
             .shares
             .map(|shares| {
@@ -437,6 +545,10 @@ impl SplitPlan {
             .transpose()?;
         if splits.as_ref().is_none_or(Vec::is_empty) {
             return Ok(splits);
+        }
+        if let Some(payment) = &payment {
+            store_payment(conn, user_id, transaction.id, payment)?;
+            check_payment(conn, transaction.id)?;
         }
         repositories::split_link_review::store_conn(conn, user_id, transaction.id, Some(&links))?;
         // Keeping it here marks the rows just written.

@@ -44,6 +44,7 @@ fn make_local_txn(
         transaction_date: Utc::now(),
         currency: CurrencyCode::Usd,
         debt: None,
+        is_payment: false,
         splits: vec![LocalSplitRow {
             _split_id: Uuid::new_v4(),
             person_name: person_name.to_string(),

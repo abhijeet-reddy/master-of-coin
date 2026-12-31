@@ -35,7 +35,7 @@ use crate::services::balance_check_service::{describe_failure, open};
 use crate::services::debt_split::BillPeople;
 use crate::services::exchange_rate_service::rates_into;
 use crate::services::external_writes::provider_name;
-use crate::services::split_comparison::{DebtDetails, LocalExpense, is_repayment};
+use crate::services::split_comparison::{DebtDetails, LocalExpense, is_between_people};
 use crate::services::split_provider::{
     ExternalExpenseDetail, ExternalExpenseUser, SplitProviderError, expense_url,
 };
@@ -104,6 +104,7 @@ struct Wanted<'a> {
     /// The people who are on this provider, by their id there
     splits: Vec<(&'a str, &'a BigDecimal)>,
     debt: Option<&'a DebtDetails>,
+    is_payment: bool,
     transaction_id: Option<Uuid>,
 }
 
@@ -197,7 +198,8 @@ pub async fn preview(
             .filter(|id| !configs.contains_key(id))
             .collect();
         // The rule the sync refuses by (#106, #363): an expense can't leave somebody out.
-        let blocked = !not_connected.is_empty() && !is_repayment(&row.amount, account_type);
+        let blocked = !not_connected.is_empty()
+            && !is_between_people(&row.amount, account_type, row.is_payment);
         let mut on_row = Vec::new();
         for provider in &providers {
             let splits: Vec<(&str, &BigDecimal)> = splits
@@ -246,6 +248,7 @@ pub async fn preview(
                     debt: debts[index]
                         .as_ref()
                         .filter(|_| account_type == AccountType::Debt),
+                    is_payment: row.is_payment,
                     transaction_id: row.transaction_id,
                 },
             ));
@@ -546,6 +549,7 @@ impl Wanted<'_> {
             currency: self.currency,
             splits: self.splits.clone(),
             debt: self.debt,
+            is_payment: self.is_payment,
         }
     }
 

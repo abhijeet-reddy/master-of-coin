@@ -18,7 +18,7 @@ use crate::{
         split_sync_records, transaction_splits, transactions,
     },
     services::external_writes::provider_name,
-    services::split_comparison::is_repayment,
+    services::split_comparison::is_between_people,
     types::{AccountType, CurrencyCode, SplitProviderType},
     utils::decimal::money_string,
 };
@@ -192,7 +192,8 @@ fn ask_unstated_conn(
     let somebody_is_nowhere = splits
         .iter()
         .any(|(id, _)| parts.values().all(|part| !part.split_ids.contains(id)));
-    if somebody_is_nowhere && !is_repayment(&amount, account_type) {
+    let is_payment = super::payment::exists_conn(conn, transaction_id)?;
+    if somebody_is_nowhere && !is_between_people(&amount, account_type, is_payment) {
         return Ok(());
     }
     for (provider_id, part) in open {

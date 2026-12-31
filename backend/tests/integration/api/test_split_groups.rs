@@ -65,6 +65,7 @@ mod import_splits;
 mod pull;
 mod push_currency;
 mod repayments;
+mod splitpro_pages;
 mod splitpro_repayments;
 mod splitpro_replies;
 mod splitwise_friends;

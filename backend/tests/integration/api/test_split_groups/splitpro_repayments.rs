@@ -17,24 +17,40 @@ use master_of_coin_backend::services::split_provider::SplitProProvider;
 use serde_json::Value;
 use std::sync::Mutex;
 
-const ME: i64 = 900001;
-const ARYA: i64 = 900002;
+pub(super) const ME: i64 = 900001;
+pub(super) const ARYA: i64 = 900002;
 const BRAN: i64 = 900003;
 
 #[derive(Clone, Debug, PartialEq)]
-struct Expense {
-    paid_by: i64,
-    amount: i64,
+pub(super) struct Expense {
+    pub(super) paid_by: i64,
+    pub(super) amount: i64,
     /// What each person gets back, in cents. Negative when they owe it.
-    people: Vec<(i64, i64)>,
-    date: String,
-    deleted: bool,
+    pub(super) people: Vec<(i64, i64)>,
+    pub(super) date: String,
+    pub(super) deleted: bool,
+}
+
+/// How a friend's expenses are answered.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Listing {
+    /// SplitPro 2.1: all of them, in a list.
+    Whole,
+    /// SplitPro 2.2: `{ items, nextCursor }`, 50 at a time.
+    Pages,
+    /// Neither: an object without `items`.
+    Unknown,
+    /// Neither: not even an object.
+    Text,
+    /// Pages whose cursor never moves on.
+    Stuck,
 }
 
 /// The expenses are never removed: the id of one is its place in the list.
-struct SplitPro {
+pub(super) struct SplitPro {
     friends: Vec<i64>,
-    expenses: Mutex<Vec<Expense>>,
+    pub(super) expenses: Mutex<Vec<Expense>>,
+    pub(super) listing: Mutex<Listing>,
 }
 
 type Answer = Result<Json<Value>, (StatusCode, String)>;
@@ -69,6 +85,7 @@ impl SplitPro {
         let this = Arc::new(Self {
             friends: friends.to_vec(),
             expenses: Mutex::default(),
+            listing: Mutex::new(Listing::Whole),
         });
         let app = Router::new()
             .route("/api/trpc/user.getFriends", get(Self::friends))
@@ -123,17 +140,38 @@ impl SplitPro {
         State(this): State<Arc<Self>>,
         Query(query): Query<HashMap<String, String>>,
     ) -> Answer {
-        let friend = Self::input(&query)["friendId"].as_i64().unwrap();
+        let input = Self::input(&query);
+        let friend = input["friendId"].as_i64().unwrap();
         let expenses = this.expenses.lock().unwrap();
         let shared = expenses.iter().enumerate().filter(|(_, expense)| {
             let has = |id| expense.people.iter().any(|p| p.0 == id && p.1 != 0);
             !expense.deleted && has(ME) && has(friend) && [ME, friend].contains(&expense.paid_by)
         });
-        answer(
-            shared
-                .map(|(id, expense)| Self::render(id, expense, Some([ME, friend])))
-                .collect(),
-        )
+        let mut listed: Vec<Value> = shared
+            .map(|(id, expense)| Self::render(id, expense, Some([ME, friend])))
+            .collect();
+        // Newest first, as SplitPro sorts them
+        listed.sort_by_key(|e| std::cmp::Reverse(e["expenseDate"].as_str().map(str::to_string)));
+
+        let cursor_of =
+            |expense: &Value| json!({ "date": expense["expenseDate"], "id": expense["id"] });
+        match *this.listing.lock().unwrap() {
+            Listing::Whole => answer(listed.into()),
+            Listing::Unknown => answer(json!({ "expenses": listed })),
+            Listing::Text => answer(json!("expenses")),
+            Listing::Stuck => answer(json!({
+                "items": listed,
+                "nextCursor": { "date": DATE, "id": "expense-0" },
+            })),
+            Listing::Pages => {
+                let after = listed.iter().position(|e| cursor_of(e) == input["cursor"]);
+                let rest = listed.split_off(after.map_or(0, |last| last + 1));
+                let items = &rest[..rest.len().min(50)];
+                let more = rest.len() > items.len();
+                let next = items.last().filter(|_| more).map(cursor_of);
+                answer(json!({ "items": items, "nextCursor": next }))
+            }
+        }
     }
 
     async fn details(
@@ -201,20 +239,21 @@ impl SplitPro {
         })
     }
 
-    fn saved(&self) -> Vec<Expense> {
+    pub(super) fn saved(&self) -> Vec<Expense> {
         self.expenses.lock().unwrap().clone()
     }
 }
 
 /// A user whose Arya and Bran are on the fake SplitPro.
-struct Scene {
-    fx: GroupFixture,
-    splitpro: Arc<SplitPro>,
-    provider: Arc<dyn SplitProviderImpl>,
+pub(super) struct Scene {
+    pub(super) fx: GroupFixture,
+    pub(super) splitpro: Arc<SplitPro>,
+    pub(super) provider: Arc<dyn SplitProviderImpl>,
+    pub(super) credentials: Value,
 }
 
 impl Scene {
-    async fn new(friends: &[i64]) -> Self {
+    pub(super) async fn new(friends: &[i64]) -> Self {
         let mut fx = fixture(SplitProviderType::SplitPro);
         let (splitpro, base_url) = SplitPro::start(friends).await;
         let credentials = json!({
@@ -246,6 +285,7 @@ impl Scene {
             fx,
             splitpro,
             provider,
+            credentials,
         }
     }
 

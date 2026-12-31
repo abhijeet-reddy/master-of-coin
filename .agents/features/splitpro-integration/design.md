@@ -186,6 +186,8 @@ An expense has one `paidBy`. A payment from several people to one person is sent
 
 `expense.getExpensesWithFriend` lists only the user and that friend as participants, whoever else is on the expense. The rest come from the other friends' lists or from `expense.getExpenseDetails`.
 
+SplitPro 2.2 answers it with pages, `{ items, nextCursor }`, 50 expenses at a time; older versions send the whole list (#392). `expenses_with_friend` reads both, and passes `nextCursor` back as `cursor` until there is none. Any other answer is an error, never "no expenses".
+
 ### 4.7 Authentication Flow
 
 ```mermaid

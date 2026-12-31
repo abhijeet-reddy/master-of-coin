@@ -1,8 +1,12 @@
 import type { CSSProperties } from 'react';
 import { usePreferences } from '@/lib/preferences';
 import { Sign, SignDisplay, signOf, toNumber, type Decimalish } from '@/lib/format';
+import { figurePair } from '@/lib/figurePair';
+import { useShownCurrency } from '@/lib/useShownCurrency';
 import { cx } from './cx';
 import { ForeignMoney } from './ForeignMoney';
+import { Skeleton } from './Skeleton';
+import { Tooltip } from './Tooltip';
 import { useCountUp } from './useCountUp';
 import { MoneySize } from './types';
 import styles from './Money.module.css';
@@ -21,6 +25,9 @@ export interface MoneyProps {
    * Converted equivalent shown under the native amount, e.g. `approx. €41.20`. Leave it out and
    * a figure in another currency shows its equivalent on hover instead. Pass null for neither,
    * when the equivalent is already printed next to the figure.
+   *
+   * With a currency picked in the header the two swap: the converted figure leads, and the
+   * recorded one is underneath or on hover.
    */
   converted?: { amount: Decimalish; currency: string } | null;
   size?: MoneySize;
@@ -34,14 +41,42 @@ function toneClass(sign: Sign, display: SignDisplay): string | undefined {
 }
 
 /** A money figure: tabular numerals, a real sign character, colour only as reinforcement. */
-export function Money({
+export function Money(props: MoneyProps) {
+  const { prefs, display } = usePreferences();
+  const { amount, currency = prefs.default_currency, converted } = props;
+  if (!display || currency === prefs.default_currency) return <Figure {...props} />;
+  if (converted === undefined) return <ShownMoney {...props} currency={currency} />;
+  const { lead, second } = figurePair({ amount, currency }, converted, display);
+  return <Figure {...props} {...lead} converted={second} word="from" />;
+}
+
+/** A figure recorded in another currency than the one picked in the header. */
+function ShownMoney({ amount, currency, ...rest }: MoneyProps & { currency: string }) {
+  const { fmt } = usePreferences();
+  const shown = useShownCurrency(currency);
+  if (shown.pending) return <Skeleton width={72} height={12} />;
+  // Without a rate the recorded figure stays, and its hover says why.
+  if (shown.missing) return <Figure amount={amount} currency={currency} {...rest} />;
+  const from = `from ${fmt.money(amount, currency, { sign: rest.sign })} at ${shown.rate.toFixed(4)}`;
+  return (
+    <Tooltip content={from}>
+      <span className={styles.foreign} data-shown-money>
+        <Figure amount={toNumber(amount) * shown.rate} currency={shown.currency} {...rest} />
+        <span className="sr-only">, {from}</span>
+      </span>
+    </Tooltip>
+  );
+}
+
+function Figure({
   amount,
   currency,
   sign = SignDisplay.Auto,
   converted,
   size = MoneySize.Inline,
   className,
-}: MoneyProps) {
+  word = 'approx.',
+}: MoneyProps & { word?: string }) {
   const { fmt, prefs } = usePreferences();
   const code = currency ?? prefs.default_currency;
   const text = fmt.money(amount, code, { sign });
@@ -66,7 +101,7 @@ export function Money({
       </data>
       {showEq ? (
         <span className={styles.eq}>
-          approx. {fmt.money(converted.amount, converted.currency, { sign })}
+          {word} {fmt.money(converted.amount, converted.currency, { sign })}
         </span>
       ) : null}
     </>

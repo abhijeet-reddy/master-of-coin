@@ -95,7 +95,7 @@ export function RecentActivityPanel() {
 }
 
 function ActivityTable({ rows, rates }: { rows: ActivityRow[]; rates: RateTable | null }) {
-  const { fmt, prefs } = usePreferences();
+  const { fmt, prefs, savedCurrency } = usePreferences();
   const base = prefs.default_currency;
   return (
     <Table caption="Recent transactions" hideCaption>
@@ -153,7 +153,7 @@ function ActivityTable({ rows, rates }: { rows: ActivityRow[]; rates: RateTable 
               <Td align={CellAlign.End}>
                 <Money
                   amount={r.amount}
-                  currency={r.currency || undefined}
+                  currency={r.currency || savedCurrency}
                   sign={SignDisplay.Always}
                   converted={eq != null ? { amount: eq, currency: base } : null}
                 />

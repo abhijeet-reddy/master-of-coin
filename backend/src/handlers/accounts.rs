@@ -4,11 +4,12 @@ use crate::{
     errors::ApiError,
     models::{
         AccountResponse, CreateAccountRequest, SetBalanceRequest, UpdateAccountRequest,
-        account::ListAccountsQuery,
+        account::{AccountsSummaryQuery, ListAccountsQuery},
     },
     services::{
         account_service,
         account_summary_service::{self, AccountsSummary},
+        preferences_service,
     },
 };
 use axum::{
@@ -34,15 +35,20 @@ pub async fn list(
     Ok(Json(accounts))
 }
 
-/// Every account converted into the user's default currency, with the totals
-/// GET /accounts/summary
+/// Every account converted into one currency (the user's default), with the totals
+/// GET /accounts/summary?currency=GBP
 pub async fn summary(
     State(state): State<AppState>,
     Extension(auth_context): Extension<AuthContext>,
+    Query(query): Query<AccountsSummaryQuery>,
 ) -> Result<Json<AccountsSummary>, ApiError> {
+    let user_id = auth_context.user_id();
+    let currency =
+        preferences_service::currency_or_default(&state.db, user_id, query.currency).await;
     let summary = account_summary_service::get_accounts_summary(
         &state.db,
-        auth_context.user_id(),
+        user_id,
+        currency,
         state.exchange_rate_provider.clone(),
     )
     .await?;

@@ -2,6 +2,7 @@ import { Pencil, Trash2 } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { PageActions } from '@/app/shell/PageActions';
 import { useSetPageMeta } from '@/app/shell/routeMeta';
+import { RecordedAmounts } from '@/lib/RecordedAmounts';
 import { PersonLedger } from '@/features/transactions';
 import { toApiError } from '@/api/client';
 import {
@@ -90,7 +91,9 @@ function PersonDetailView() {
         <GridCell span={8} spanMd={12}>
           <DebtHistoryPanel person={p} rates={q.rates} />
         </GridCell>
-        <BalanceCheckPanel person={p} />
+        <RecordedAmounts>
+          <BalanceCheckPanel person={p} />
+        </RecordedAmounts>
       </PanelGrid>
       <section
         aria-label={`Transactions shared with ${p.name}`}

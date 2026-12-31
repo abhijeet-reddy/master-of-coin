@@ -57,8 +57,8 @@ export function DeleteRangeDialog({
       onConfirm={() => del.mutateAsync(range)}
     >
       <p className={styles.confirmText}>
-        {span}, {fmt.money(Number(range.limit_amount), budget.currency ?? undefined)} limit.
-        Spending in those dates stops counting toward {budget.name}.
+        {span}, {fmt.money(range.limit_amount)} limit. Spending in those dates stops counting toward{' '}
+        {budget.name}.
       </p>
     </ConfirmDialog>
   );

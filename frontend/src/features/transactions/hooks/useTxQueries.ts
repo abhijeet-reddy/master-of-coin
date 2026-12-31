@@ -60,13 +60,14 @@ export const useTransaction = (id: string | null | undefined) =>
     enabled: !!id,
   });
 
-/** Income, spend and net for one month from the analytics endpoint (default currency, no transfers). */
+/** Income, spend and net for one month from the analytics endpoint (currency on show, no transfers). */
 export function useMonthTotals(month: string) {
+  const { display } = usePreferences();
   // At least 12 so the current year shares the dashboard's cache entry.
   const months = Math.min(Math.max(monthsAgo(month) + 1, 12), MAX_MONTHS);
   const query = useQuery({
-    queryKey: keys.analytics.monthly(months),
-    queryFn: () => getMonthlyTotals(months),
+    queryKey: keys.analytics.monthly(months, display),
+    queryFn: () => getMonthlyTotals(months, display),
     staleTime: 5 * MINUTE,
     enabled: monthsAgo(month) >= 0 && monthsAgo(month) < MAX_MONTHS,
   });
@@ -89,7 +90,7 @@ export const useSplitSyncStatus = (splitId: string) =>
 export function useLedgerContext(
   rows: readonly Transaction[] | undefined
 ): LedgerContext & { ready: boolean } {
-  const { prefs } = usePreferences();
+  const { prefs, savedCurrency } = usePreferences();
   const base = prefs.default_currency;
   const accounts = useAccountsWithArchived();
   const categories = useCategories();
@@ -103,10 +104,11 @@ export function useLedgerContext(
       categories: byId(categories.data),
       people: byId(people.data),
       base,
+      unknown: savedCurrency,
       rates: rates.data ?? null,
       ready: accounts.data !== undefined && categories.data !== undefined,
     }),
-    [accounts.data, categories.data, people.data, base, rates.data]
+    [accounts.data, categories.data, people.data, base, savedCurrency, rates.data]
   );
 }
 

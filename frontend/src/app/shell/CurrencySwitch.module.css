@@ -1,0 +1,107 @@
+.trigger {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  align-self: stretch;
+  min-width: 104px;
+  padding: 0 12px;
+  background: none;
+  border: 0;
+  border-right: 1px solid var(--line);
+  color: var(--ink);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--d1) ease;
+}
+.trigger:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.trigger[data-state='open'] {
+  background: var(--panel-2);
+}
+@media (hover: hover) and (pointer: fine) {
+  .trigger:hover {
+    background: var(--panel-2);
+  }
+}
+.k {
+  font: 500 9.5px / 1 var(--mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.v {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font: 600 12px / 1 var(--mono);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.coins {
+  display: none;
+  width: 16px;
+  height: 16px;
+}
+.chevron {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin-left: auto;
+  color: var(--ink-2);
+  transition: transform var(--d2) var(--ease-out);
+}
+.trigger[data-state='open'] .chevron {
+  transform: rotate(180deg);
+}
+.trigger[aria-busy='true'] .code {
+  opacity: 0.5;
+}
+
+/* A picked currency changes every figure on the page, so it is marked for as long as it is on. */
+.trigger::before {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  background: var(--accent);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform var(--d3) var(--ease-flow);
+}
+.trigger[data-on]::before {
+  transform: none;
+}
+.code {
+  animation: global(moc-roll-in) var(--d3) var(--ease-flow) backwards;
+}
+
+@media (max-width: 760px) {
+  .trigger {
+    min-width: 44px;
+    padding: 0 8px;
+    border-left: 0;
+  }
+  .k {
+    display: none;
+  }
+  .trigger:not([data-on]) .code {
+    display: none;
+  }
+  .coins {
+    display: block;
+  }
+}
+/* The alert beside it needs the room more. */
+@media (max-width: 360px) {
+  .chevron {
+    display: none;
+  }
+  .v {
+    justify-content: center;
+  }
+}

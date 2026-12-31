@@ -145,8 +145,8 @@ describe('dashboard sections (#54)', () => {
 
 describe('a write marks only what it changed as stale (#54)', () => {
   const WATCHED = {
-    netWorth: keys.analytics.netWorthTotal,
-    spend: keys.analytics.categorySpend,
+    netWorth: keys.analytics.netWorthTotal(null),
+    spend: keys.analytics.categorySpend(null),
     recent: keys.transactions.list({ limit: 10 }),
     budgets: keys.budgets.list(),
     accounts: keys.accounts.all,

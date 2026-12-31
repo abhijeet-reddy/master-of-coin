@@ -27,17 +27,17 @@ export const useBankProviders = () =>
 export const useInvestmentProviders = () =>
   useQuery({ queryKey: keys.investmentProviders, queryFn: listProviders });
 
-/** Every account and the totals, converted by the server into the user's default currency. */
+/** Every account and the totals, converted by the server into the currency on show. */
 export function useAccountsSummary(enabled = true) {
-  const { prefs } = usePreferences();
+  const { prefs, display } = usePreferences();
   return useQuery({
     queryKey: keys.accounts.summary(prefs.default_currency),
-    queryFn: getAccountsSummary,
+    queryFn: () => getAccountsSummary(display),
     enabled,
   });
 }
 
-/** The server's conversion of one account, for an account that is not in the default currency. */
+/** The server's conversion of one account, for an account that is not in the currency on show. */
 export function useConvertedAccount(account: Account | undefined) {
   const { prefs } = usePreferences();
   const base = prefs.default_currency;

@@ -39,7 +39,7 @@ export interface AlertInputs {
   recent?: Transaction[];
   /** Account id to currency, for large-spend amounts. */
   currencyOf?: (accountId: string) => string | undefined;
-  /** The default currency, which `largeSpend` is in. */
+  /** The currency on show, which `largeSpend` is in. */
   base: string;
   /** Rates into `base`, to judge a foreign spend and show its converted figure. */
   rates?: RateTable | null;
@@ -48,9 +48,14 @@ export interface AlertInputs {
   fmt: Formatters;
   /** Absolute spend, converted into `base`, that counts as large. */
   largeSpend?: number;
+  /** Show a foreign spend in `base` instead of its own currency. */
+  inBase?: boolean;
   /** Budget use (percent) that raises a warning. */
   warnAt?: number;
 }
+
+/** What counts as a large spend, in the user's saved default currency. */
+export const LARGE_SPEND = 500;
 
 export const SYNC_JOB_TYPES: readonly JobType[] = [
   JobType.BANK_SYNC,
@@ -73,7 +78,7 @@ export function budgetHealth(b: Budget, warnAt = 80): BudgetHealth | null {
 }
 
 export function buildAlerts(input: AlertInputs): StripAlert[] {
-  const { fmt, base, largeSpend = 500, warnAt = 80 } = input;
+  const { fmt, base, largeSpend = LARGE_SPEND, warnAt = 80 } = input;
   const out: StripAlert[] = [];
 
   if (input.lastSync?.status === JobStatus.FAILED) {
@@ -97,7 +102,7 @@ export function buildAlerts(input: AlertInputs): StripAlert[] {
         id: `budget-${b.id}`,
         tone: AlertTone.Crit,
         lead: `${b.name} over by`,
-        value: Number.isFinite(over) ? fmt.money(over) : `${Math.round(pct)}%`,
+        value: Number.isFinite(over) ? fmt.money(over, b.currency ?? base) : `${Math.round(pct)}%`,
         href: `/budgets/${b.id}`,
       });
     } else if (health === BudgetHealth.Warning) {
@@ -122,8 +127,8 @@ export function buildAlerts(input: AlertInputs): StripAlert[] {
       id: `tx-${t.id}`,
       tone: AlertTone.Info,
       lead: 'Large spend',
-      value: `${t.title} ${fmt.money(t.amount, currency)}`,
-      tail: currency === base ? undefined : `approx. ${fmt.money(inBase, base)}`,
+      value: `${t.title} ${input.inBase ? fmt.money(inBase, base) : fmt.money(t.amount, currency)}`,
+      tail: currency === base || input.inBase ? undefined : `approx. ${fmt.money(inBase, base)}`,
       href: `/transactions/${t.id}`,
     });
   }

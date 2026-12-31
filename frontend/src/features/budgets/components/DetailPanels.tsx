@@ -149,7 +149,7 @@ function rangeSpan(r: BudgetRange, date: (d: string) => string) {
 
 /** Every stored range, newest first, with add, edit and delete. `compact` is the list page's read-only view. */
 export function RangeHistory({ budget, compact = false }: { budget: Budget; compact?: boolean }) {
-  const { fmt } = usePreferences();
+  const { fmt, savedCurrency } = usePreferences();
   const dialogs = useBudgetDialogs();
   const ranges = useBudgetRanges(budget.id);
   const date = (d: string) => fmt.date(d, DateStyle.Medium);
@@ -216,7 +216,7 @@ export function RangeHistory({ budget, compact = false }: { budget: Budget; comp
               </Td>
               {compact ? null : <Td>{PERIOD_LABEL[r.period]}</Td>}
               <Td align={CellAlign.End}>
-                {fmt.money(Number(r.limit_amount), budget.currency ?? undefined)}
+                <Money amount={r.limit_amount} currency={savedCurrency} />
               </Td>
               {compact ? null : (
                 <Td align={CellAlign.End}>
@@ -278,7 +278,7 @@ export function RangeHistoryPanel({ budget }: { budget: Budget }) {
 
 /** The latest few transactions counting toward the budget, for the list page's side panel. */
 export function CountingList({ s }: { s: BudgetStats }) {
-  const { fmt } = usePreferences();
+  const { fmt, savedCurrency } = usePreferences();
   const scope = useCountedScope(s.budget.filters);
   const txs = usePeriodSpend(windowOf(s), s.budget.filters);
   const accounts = useAccounts();
@@ -309,7 +309,7 @@ export function CountingList({ s }: { s: BudgetStats }) {
             <span className={styles.txAmt}>
               <Money
                 amount={-spendOf(t)}
-                currency={txCurrency(t, (id) => cur.get(id))}
+                currency={txCurrency(t, (id) => cur.get(id)) ?? savedCurrency}
                 sign={SignDisplay.Always}
               />
             </span>

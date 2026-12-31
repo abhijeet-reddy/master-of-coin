@@ -3,6 +3,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import type { Transaction, TransferInfo } from '@/api/types';
 import { DateStyle } from '@/lib/format';
+import { figurePair } from '@/lib/figurePair';
 import { rateBetween } from '@/lib/fx';
 import { usePreferences } from '@/lib/preferences';
 import { useAccountCurrencies } from '@/lib/useAccountCurrencies';
@@ -38,12 +39,17 @@ const sw = (c: string) => ({ '--c': c }) as CSSProperties;
 
 /** The transaction's full picture; shared by the drawer and `/transactions/:id`. */
 export function TxDetail({ tx, ctx }: { tx: Transaction; ctx: LedgerContext }) {
-  const { fmt } = usePreferences();
+  const { fmt, display } = usePreferences();
   const restore = useRestore();
   const row = ledgerRow(tx, ctx);
   const account = ctx.accounts.get(tx.account_id);
   const out = row.amount < 0;
   const rate = row.currency !== ctx.base ? rateBetween(row.currency, ctx.base, ctx.rates) : null;
+  const { lead, second, word } = figurePair(
+    { amount: row.amount, currency: row.currency },
+    row.converted === null ? null : { amount: row.converted, currency: ctx.base },
+    display
+  );
   const split = splitLines(tx, ctx.people);
   const participants = tx.debt_metadata?.expense_participants ?? [];
   const parts = partViews(tx, ctx.categories);
@@ -87,17 +93,11 @@ export function TxDetail({ tx, ctx }: { tx: Transaction; ctx: LedgerContext }) {
           {row.transfer ? (out ? 'Transfer out' : 'Transfer in') : out ? 'Money out' : 'Money in'}
         </p>
         <div className={styles.ddFig}>
-          <Money
-            amount={row.amount}
-            currency={row.currency}
-            sign={SignDisplay.Always}
-            size={MoneySize.Large}
-            converted={null}
-          />
+          <Money {...lead} sign={SignDisplay.Always} size={MoneySize.Large} converted={null} />
         </div>
-        {row.converted != null ? (
+        {second ? (
           <span className={styles.eq}>
-            approx. {fmt.money(row.converted, ctx.base, { sign: SignDisplay.Always })}
+            {word} {fmt.money(second.amount, second.currency, { sign: SignDisplay.Always })}
             {rate ? ` at ${rate.toFixed(4)}` : ''}
           </span>
         ) : row.currency !== ctx.base ? (

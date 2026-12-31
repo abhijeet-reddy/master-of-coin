@@ -1,6 +1,7 @@
-//! `GET /accounts/summary`: every account with its balance in the user's default
-//! currency, and the totals the accounts page shows. The conversion and the sums
-//! are the ones behind net worth, so the two pages always agree (#28).
+//! `GET /accounts/summary`: every account with its balance in one currency, and the
+//! totals the accounts page shows. That is the user's default currency unless the
+//! request names another. The conversion and the sums are the ones behind net worth, so
+//! the two pages always agree (#28).
 
 use bigdecimal::{BigDecimal, Signed};
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use crate::{
     types::{AccountType, CurrencyCode},
 };
 
-use super::{account_service, preferences_service};
+use super::account_service;
 
 /// An account with its balance in the summary's currency.
 #[derive(Debug, serde::Serialize)]
@@ -57,9 +58,9 @@ pub struct AccountsSummary {
 pub async fn get_accounts_summary(
     pool: &DbPool,
     user_id: Uuid,
+    currency: CurrencyCode,
     exchange_provider: Arc<dyn ExchangeRateProvider>,
 ) -> Result<AccountsSummary, ApiError> {
-    let currency = preferences_service::user_primary_currency(pool, user_id).await;
     let accounts = repositories::account::list_visible_by_user(pool, user_id, true).await?;
     let balances = repositories::account::balances_by_account(pool, user_id).await?;
     let rates = rates_into(

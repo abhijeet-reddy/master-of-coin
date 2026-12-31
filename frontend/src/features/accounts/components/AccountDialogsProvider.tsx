@@ -5,6 +5,7 @@ import {
   type AccountDialogsApi,
   type AccountDialogState,
 } from '../hooks/accountDialogs';
+import { RecordedAmounts } from '@/lib/RecordedAmounts';
 import { ArchiveAccountDialog, DeleteAccountDialog } from './AccountConfirmDialogs';
 
 const AccountFormDialog = lazy(() =>
@@ -41,30 +42,32 @@ export function AccountDialogsProvider({ children }: { children: ReactNode }) {
   return (
     <AccountDialogsContext.Provider value={api}>
       {children}
-      {state && common ? (
-        <Suspense fallback={null}>
-          {state.kind === AccountDialog.Form ? (
-            <AccountFormDialog key={key} {...common} account={state.account} type={state.type} />
-          ) : null}
-          {state.kind === AccountDialog.Connect ? (
-            <ConnectDialog key={key} {...common} account={state.account} />
-          ) : null}
-          {state.kind === AccountDialog.Balance && state.account ? (
-            <BalanceDialog key={key} {...common} account={state.account} />
-          ) : null}
-        </Suspense>
-      ) : null}
-      {state && common && state.account && state.kind === AccountDialog.Archive ? (
-        <ArchiveAccountDialog key={key} {...common} account={state.account} />
-      ) : null}
-      {state && common && state.account && state.kind === AccountDialog.Delete ? (
-        <DeleteAccountDialog
-          key={key}
-          {...common}
-          account={state.account}
-          onDeleted={state.onDone}
-        />
-      ) : null}
+      <RecordedAmounts>
+        {state && common ? (
+          <Suspense fallback={null}>
+            {state.kind === AccountDialog.Form ? (
+              <AccountFormDialog key={key} {...common} account={state.account} type={state.type} />
+            ) : null}
+            {state.kind === AccountDialog.Connect ? (
+              <ConnectDialog key={key} {...common} account={state.account} />
+            ) : null}
+            {state.kind === AccountDialog.Balance && state.account ? (
+              <BalanceDialog key={key} {...common} account={state.account} />
+            ) : null}
+          </Suspense>
+        ) : null}
+        {state && common && state.account && state.kind === AccountDialog.Archive ? (
+          <ArchiveAccountDialog key={key} {...common} account={state.account} />
+        ) : null}
+        {state && common && state.account && state.kind === AccountDialog.Delete ? (
+          <DeleteAccountDialog
+            key={key}
+            {...common}
+            account={state.account}
+            onDeleted={state.onDone}
+          />
+        ) : null}
+      </RecordedAmounts>
     </AccountDialogsContext.Provider>
   );
 }

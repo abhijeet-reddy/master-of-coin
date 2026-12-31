@@ -1,6 +1,7 @@
 import { useParams } from 'react-router-dom';
 import { useSetPageMeta } from '@/app/shell/routeMeta';
 import { isInvestmentType } from '@/lib/accountTypes';
+import { RecordedAmounts } from '@/lib/RecordedAmounts';
 import { AccountLedger } from '@/features/transactions';
 import { ErrorState, GridCell, Panel, PanelGrid, Skeleton } from '@/ui';
 import { AccountDialogsProvider } from '../components/AccountDialogsProvider';
@@ -71,7 +72,9 @@ function AccountDetailView() {
         </GridCell>
         <GridCell span={6} spanMd={12}>
           {providersReady ? (
-            <DriftPanel account={a} provider={provider} />
+            <RecordedAmounts>
+              <DriftPanel account={a} provider={provider} />
+            </RecordedAmounts>
           ) : (
             <ProvidersPending
               title="Drift"

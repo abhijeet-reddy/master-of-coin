@@ -16,8 +16,10 @@ import { AreaChart } from '@/charts';
 import type { Account } from '@/api/types';
 import { isInvestmentType, typeMeta } from '@/lib/accountTypes';
 import { combineQueries } from '@/lib/panelQuery';
+import { figurePair } from '@/lib/figurePair';
 import { DateStyle, SignDisplay, toNumber } from '@/lib/format';
 import { usePreferences } from '@/lib/preferences';
+import { useShownCurrency } from '@/lib/useShownCurrency';
 import {
   Badge,
   Button,
@@ -80,11 +82,16 @@ export function SummaryPanel({
   converted: Converted;
   base: string;
 }) {
-  const { fmt } = usePreferences();
+  const { fmt, display } = usePreferences();
   const dialogs = useAccountDialogs();
   const meta = typeMeta(account.account_type);
   const archived = isArchived(account);
   const cur = String(account.currency);
+  const { lead, second, word } = figurePair(
+    { amount: account.balance, currency: cur },
+    cur === base || converted.value === null ? null : { amount: converted.value, currency: base },
+    display
+  );
   return (
     <Panel title="Account" actions={<SummaryMenu account={account} />} flush>
       <div className={styles.pad}>
@@ -100,15 +107,11 @@ export function SummaryPanel({
             {archived ? <Badge tone={Tone.Warn}>Archived</Badge> : null}
           </div>
           <span className={styles.kicker}>{meta.liability ? 'Owed' : 'Balance'}</span>
-          <Money
-            amount={account.balance}
-            currency={cur}
-            size={MoneySize.Large}
-            converted={cur !== base && converted.value !== null ? null : undefined}
-          />
-          {cur !== base && converted.value !== null ? (
+          <Money {...lead} size={MoneySize.Large} converted={second ? null : undefined} />
+          {second ? (
             <span className={styles.eq}>
-              approx. {fmt.money(converted.value, base)} at {(converted.rate ?? 0).toFixed(4)}
+              {word} {fmt.money(second.amount, second.currency)} at{' '}
+              {(converted.rate ?? 0).toFixed(4)}
             </span>
           ) : null}
         </div>
@@ -187,21 +190,21 @@ function SummaryMenu({ account }: { account: Account }) {
 export function HistoryPanel({ account }: { account: Account }) {
   const { fmt } = usePreferences();
   const txs = useHistoryTransactions(account.id);
-  const cur = String(account.currency);
+  const { currency: cur, rate, pending } = useShownCurrency(String(account.currency));
   return (
     <Panel
       title="Balance history"
       actions={<span className={styles.meta}>{`${cur}, ${HISTORY_DAYS} days`}</span>}
     >
       <PanelState
-        query={txs}
+        query={{ ...txs, data: pending ? undefined : txs.data }}
         skeleton={<Skeleton height={220} />}
         empty={(page) =>
           page.data.length === 0 ? (
             <EmptyState
               compact
               title="No movement in 90 days"
-              description={`The balance has been ${fmt.money(toNumber(account.balance), cur)} throughout.`}
+              description={`The balance has been ${fmt.money(toNumber(account.balance) * rate, cur)} throughout.`}
             />
           ) : null
         }
@@ -218,7 +221,7 @@ export function HistoryPanel({ account }: { account: Account }) {
             <div className={styles.stack}>
               <p className={h.change >= 0 ? styles.deltaUp : styles.deltaDown}>
                 <span>{h.change >= 0 ? 'Up' : 'Down'}</span>
-                <Money amount={Math.abs(h.change)} currency={cur} sign={SignDisplay.Never} />
+                <Money amount={Math.abs(h.change) * rate} currency={cur} sign={SignDisplay.Never} />
                 <span className={styles.since}>
                   since {fmt.date(h.points[0]?.day, DateStyle.DayMonth)}
                 </span>
@@ -231,7 +234,7 @@ export function HistoryPanel({ account }: { account: Account }) {
                 axisFormat={(n) => fmt.money(n, cur, { compact: true })}
                 data={h.points.map((p) => ({
                   label: fmt.date(p.day, DateStyle.DayMonth),
-                  value: p.balance,
+                  value: p.balance * rate,
                 }))}
               />
               {!h.complete ? (

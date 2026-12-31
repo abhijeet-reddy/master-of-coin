@@ -12,6 +12,7 @@ import {
 import { Link, useNavigate } from 'react-router-dom';
 import type { Account } from '@/api/types';
 import { typeMeta } from '@/lib/accountTypes';
+import { figurePair } from '@/lib/figurePair';
 import { SignDisplay } from '@/lib/format';
 import { usePreferences } from '@/lib/preferences';
 import {
@@ -47,12 +48,17 @@ export interface AccountCardProps {
 
 /** One account: name and tags, balance (with the base-currency equivalent), provider footer, actions menu. */
 export function AccountCard({ account, provider, converted, base }: AccountCardProps) {
-  const { fmt } = usePreferences();
+  const { fmt, display } = usePreferences();
   const meta = typeMeta(account.account_type);
   const cur = String(account.currency);
   const archived = isArchived(account);
   const headingId = `acc-${account.id}`;
   const sync = useAccountSync(account, provider);
+  const { lead, second, word } = figurePair(
+    { amount: account.balance, currency: cur },
+    cur === base || converted.value === null ? null : { amount: converted.value, currency: base },
+    display
+  );
   return (
     <article
       className={`moc-sweep ${styles.card} ${meta.liability ? styles.liab : ''} ${archived ? styles.archivedCard : ''}`}
@@ -84,16 +90,15 @@ export function AccountCard({ account, provider, converted, base }: AccountCardP
         <span className={styles.kicker}>{meta.liability ? 'Owed' : 'Balance'}</span>
         <Money
           className={styles.balFig}
-          amount={account.balance}
-          currency={cur}
+          {...lead}
           sign={meta.liability ? SignDisplay.Auto : SignDisplay.Always}
           converted={null}
         />
         {cur !== base ? (
           <span className={styles.eq}>
-            {converted.value === null
-              ? `No ${cur} to ${base} rate yet`
-              : `approx. ${fmt.money(converted.value, base)} at ${(converted.rate ?? 0).toFixed(4)}`}
+            {second
+              ? `${word} ${fmt.money(second.amount, second.currency)} at ${(converted.rate ?? 0).toFixed(4)}`
+              : `No ${cur} to ${base} rate yet`}
           </span>
         ) : null}
       </div>

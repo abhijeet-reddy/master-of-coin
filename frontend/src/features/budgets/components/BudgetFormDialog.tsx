@@ -1,6 +1,7 @@
 import { useId, useMemo } from 'react';
 import { Controller } from 'react-hook-form';
 import type { Budget, BudgetRange } from '@/api/types';
+import { usePreferences } from '@/lib/preferences';
 import {
   Button,
   ButtonVariant,
@@ -64,6 +65,7 @@ export function BudgetFormDialog({ open, onOpenChange, budget }: Props) {
 
 function BudgetForm({ open, onOpenChange, budget, range }: Props & { range?: BudgetRange }) {
   const formId = useId();
+  const { prefs } = usePreferences();
   const f = useBudgetForm(budget, range, () => onOpenChange(false));
   const { control, register, formState } = f.form;
   const errors = formState.errors;
@@ -172,7 +174,13 @@ function BudgetForm({ open, onOpenChange, budget, range }: Props & { range?: Bud
             />
           </Field>
           <Field label="Limit" required error={errors.limit_amount?.message}>
-            <Input numeric inputMode="decimal" placeholder="250.00" {...register('limit_amount')} />
+            <Input
+              numeric
+              leading={prefs.default_currency}
+              inputMode="decimal"
+              placeholder="250.00"
+              {...register('limit_amount')}
+            />
           </Field>
         </div>
         <Field

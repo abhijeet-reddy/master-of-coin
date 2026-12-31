@@ -267,8 +267,8 @@
 .topActions {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 10px;
+  gap: 10px;
+  padding-right: 10px;
   border-left: 1px solid var(--line);
 }
 .mobBrand {

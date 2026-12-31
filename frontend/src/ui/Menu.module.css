@@ -50,6 +50,24 @@
   overflow-wrap: anywhere;
   color: var(--ink-2);
 }
+.tick {
+  display: grid;
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.radio .tick svg {
+  display: block;
+  color: var(--ink);
+}
+.hint {
+  margin-left: auto;
+  padding-left: 16px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--ink-3);
+}
 .danger,
 .danger svg {
   color: var(--crit);

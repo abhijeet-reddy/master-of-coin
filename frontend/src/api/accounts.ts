@@ -17,9 +17,11 @@ export async function getAccountsWithArchived(): Promise<Account[]> {
   return response.data;
 }
 
-/** Every account converted into the user's default currency, with the totals. */
-export async function getAccountsSummary(): Promise<AccountsSummary> {
-  const response = await apiClient.get<AccountsSummary>('/accounts/summary');
+/** Every account converted into `currency` (null: the user's default), with the totals. */
+export async function getAccountsSummary(currency: string | null = null): Promise<AccountsSummary> {
+  const response = await apiClient.get<AccountsSummary>('/accounts/summary', {
+    params: currency ? { currency } : {},
+  });
   return response.data;
 }
 

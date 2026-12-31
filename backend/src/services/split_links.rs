@@ -317,6 +317,7 @@ pub fn row_for_create(request: &CreateTransactionRequest) -> SplitMatchRow {
         date: request.date,
         account_id: Some(request.account_id),
         splits: request.splits.clone().unwrap_or_default(),
+        is_payment: request.payment.is_some(),
         paid_by_other: None,
     }
 }
@@ -331,6 +332,7 @@ pub fn row_for_debt(request: &CreateDebtTransactionRequest) -> ApiResult<SplitMa
         date: request.date,
         account_id: None,
         splits: Vec::new(),
+        is_payment: false,
         paid_by_other: Some(PaidByOther {
             payer_person_id: request.payer_person_id,
             currency: request.currency,
@@ -358,6 +360,7 @@ pub async fn row_for_edit(
         date: edit.date.unwrap_or(stored.date),
         account_id: Some(edit.account_id.unwrap_or(stored.account_id)),
         splits: Vec::new(),
+        is_payment: false,
         paid_by_other: None,
     };
 
@@ -404,6 +407,15 @@ pub async fn row_for_edit(
         return Ok(row);
     }
 
+    row.is_payment = match &edit.payment {
+        Some(payment) => payment.is_some(),
+        None => {
+            repositories::in_transaction(pool, "read payment", move |conn| {
+                repositories::payment::exists_conn(conn, transaction_id)
+            })
+            .await?
+        }
+    };
     row.splits = match &edit.splits {
         Some(splits) => splits.clone(),
         None => repositories::transaction::list_splits_for_transaction(pool, transaction_id)

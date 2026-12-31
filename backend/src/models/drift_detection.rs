@@ -233,6 +233,7 @@ pub struct LocalTransactionGroup {
     pub currency: CurrencyCode,
     /// Set for a transaction on a debt account ("paid by others")
     pub debt: Option<DebtDetails>,
+    pub is_payment: bool,
     pub splits: Vec<LocalSplitRow>,
 }
 

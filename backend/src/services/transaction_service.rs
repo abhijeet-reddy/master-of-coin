@@ -15,13 +15,15 @@ use crate::{
     models::{
         BankLinkError, BankSyncMetadata, BulkCreateRow, CreateTransactionRequest, NewTransaction,
         NewTransactionSplit, TransactionFilter, TransactionResponse, UpdateTransactionRequest,
-        account::Account, bank_import::BankImportRow, transfer::ConvertToTransferRequest,
+        account::Account, bank_import::BankImportRow, payment::PaymentInfo,
+        transaction::CategoryFilter, transfer::ConvertToTransferRequest,
     },
     repositories::{
         self,
         transfer::{ImportRow, OtherLeg},
     },
     services::transfer_service,
+    types::AccountType,
 };
 
 /// Compute the date when a soft-deleted transaction will be permanently purged.
@@ -322,6 +324,8 @@ pub async fn create_transaction_idempotent(
     //   4. every person is the caller's, (`check_split_rows`, inside the transaction,
     //      then group members only          before the first write; nothing grandfathered)
     //   5. share sign follows direction  (`signed_share`, at write time)
+    //   6. a payment's shares are all of it, on an own account
+    //                                    (`check_payment`, on the rows just written)
     let plan = SplitPlan::new(
         user_id,
         request.splits,
@@ -329,7 +333,8 @@ pub async fn create_transaction_idempotent(
         group_member_ids.as_deref(),
         request.skip_split_sync,
     )?
-    .with_links(request.split_links)?;
+    .with_links(request.split_links)?
+    .with_payment(request.payment)?;
     let part_plan = PartPlan::new(request.parts.unwrap_or_default(), &amount)?;
 
     let new_transaction = NewTransaction {
@@ -374,10 +379,11 @@ pub async fn create_transaction_idempotent(
                 return Err(ApiError::Conflict(IDEMPOTENCY_KEY_TAKEN.to_string()));
             }
 
-            let splits = plan.write(conn, &transaction)?;
+            // The parts go first: `check_payment` refuses a payment that has any.
             if !part_plan.is_empty() {
                 part_plan.write(conn, user_id, transaction.id)?;
             }
+            let splits = plan.write(conn, &transaction)?;
 
             Ok((transaction, splits))
         },
@@ -417,12 +423,43 @@ pub async fn create_transaction_idempotent(
     // Build response
     let mut response = TransactionResponse::from(transaction);
     response.splits = splits.map(|s| s.into_iter().map(|split| split.into()).collect());
-    parts::attach(pool, std::slice::from_mut(&mut response), None).await?;
+    attach_details(pool, std::slice::from_mut(&mut response), None).await?;
 
     Ok(CreatedTransaction {
         transaction: response,
         replayed: false,
     })
+}
+
+/// Fill in what the row of a transaction doesn't hold: its parts, and whether it is a
+/// payment. See [`parts::attach`] for `filter`.
+pub async fn attach_details(
+    pool: &DbPool,
+    transactions: &mut [TransactionResponse],
+    filter: Option<&CategoryFilter>,
+) -> Result<(), ApiError> {
+    parts::attach(pool, transactions, filter).await?;
+    let ids: Vec<Uuid> = transactions.iter().map(|t| t.id).collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut payments: HashMap<Uuid, PaymentInfo> =
+        repositories::in_transaction(pool, "list payments", move |conn| {
+            repositories::payment::list_conn(conn, &ids)
+        })
+        .await?
+        .into_iter()
+        .map(|payment| {
+            let info = PaymentInfo {
+                person_id: payment.person_id,
+            };
+            (payment.transaction_id, info)
+        })
+        .collect();
+    for transaction in transactions {
+        transaction.payment = payments.remove(&transaction.id);
+    }
+    Ok(())
 }
 
 /// Get a transaction by ID with splits, debt metadata, and transfer info.
@@ -470,7 +507,7 @@ pub async fn get_transaction(
             Some(compute_permanent_delete_at(deleted_at, retention_days));
     }
 
-    parts::attach(pool, std::slice::from_mut(&mut response), None).await?;
+    attach_details(pool, std::slice::from_mut(&mut response), None).await?;
 
     // Fetch transfer info if this transaction is part of a transfer
     let transfer_map =
@@ -542,7 +579,7 @@ pub async fn list_transactions(
         responses.push(response);
     }
 
-    parts::attach(pool, &mut responses, category_filter.as_ref()).await?;
+    attach_details(pool, &mut responses, category_filter.as_ref()).await?;
 
     // Batch-fetch transfer info for all transactions in the result set
     let transaction_ids: Vec<Uuid> = responses.iter().map(|r| r.id).collect();
@@ -801,6 +838,7 @@ pub async fn update_transaction(
 
     let request_splits = request.splits;
     let request_links = request.split_links;
+    let request_payment = request.payment;
     let members_for_closure = effective_members.clone();
 
     let (updated, splits) = repositories::in_transaction(
@@ -849,6 +887,9 @@ pub async fn update_transaction(
             //   5. every person is the caller's, (`check_split_rows`, here, on the re-read rows,
             //      then group members only          before the first split write)
             //   6. share sign follows direction  (`signed_share`, against the edited amount)
+            //
+            //   7. a payment's shares are all of it, on an own account
+            //                                    (`check_payment`, on what the edit leaves)
             //
             // Omitting `splits` means "leave the split rows alone": nothing is re-derived
             // from the group or the new amount (the 2026-12-12 ruling: the frontend
@@ -1188,6 +1229,15 @@ pub async fn update_transaction(
                 )
             };
 
+            match &request_payment {
+                Some(Some(payment)) => {
+                    rules::store_payment(conn, user_id, transaction_id, payment)?
+                }
+                Some(None) => repositories::payment::delete_conn(conn, transaction_id)?,
+                None => {}
+            }
+            rules::check_payment(conn, transaction_id)?;
+
             repositories::split_link_review::store_conn(
                 conn,
                 user_id,
@@ -1208,7 +1258,7 @@ pub async fn update_transaction(
 
     let mut response = TransactionResponse::from(updated);
     response.splits = splits;
-    parts::attach(pool, std::slice::from_mut(&mut response), None).await?;
+    attach_details(pool, std::slice::from_mut(&mut response), None).await?;
 
     Ok(response)
 }
@@ -1272,7 +1322,7 @@ pub async fn delete_transaction(
     let updated_result =
         repositories::transaction::find_by_id_including_deleted(pool, transaction_id).await?;
     let mut response = TransactionResponse::from(updated_result);
-    parts::attach(pool, std::slice::from_mut(&mut response), None).await?;
+    attach_details(pool, std::slice::from_mut(&mut response), None).await?;
 
     // Compute permanent_delete_at
     if let Some(deleted_at) = response.deleted_at {
@@ -1355,7 +1405,7 @@ pub async fn restore_transaction(
         .collect::<Vec<_>>();
 
     let mut response = TransactionResponse::from(restored_result);
-    parts::attach(pool, std::slice::from_mut(&mut response), None).await?;
+    attach_details(pool, std::slice::from_mut(&mut response), None).await?;
     response.splits = if splits.is_empty() {
         None
     } else {
@@ -1592,6 +1642,7 @@ pub async fn bulk_create_transactions(
             link_errors.len()
         );
 
+        attach_details(pool, &mut created, None).await?;
         return Ok(BulkCreated {
             transactions: created,
             transfers: created_transfers,
@@ -1604,7 +1655,7 @@ pub async fn bulk_create_transactions(
     // 4b. Single multi-row INSERT, or row by row in one DB transaction when some
     // rows are transfers or have splits.
     let created_transfers = is_transfer.iter().filter(|t| **t).count();
-    let responses: Vec<TransactionResponse> = if rows.iter().all(ImportRow::is_plain) {
+    let mut responses: Vec<TransactionResponse> = if rows.iter().all(ImportRow::is_plain) {
         let rows = rows.into_iter().map(|r| r.transaction).collect();
         repositories::transaction::bulk_create_transactions(pool, rows)
             .await?
@@ -1626,6 +1677,7 @@ pub async fn bulk_create_transactions(
         account_id
     );
 
+    attach_details(pool, &mut responses, None).await?;
     Ok(BulkCreated {
         transactions: responses,
         transfers: created_transfers,
@@ -1644,7 +1696,8 @@ async fn check_bulk_rows(
     transfers: Vec<Option<ConvertToTransferRequest>>,
 ) -> Result<Vec<ImportRow>, ApiError> {
     // 1. Validate all requests upfront. The splits go first: their refusals name the row.
-    let plans = plan_splits(pool, user_id, &requests, &transfers).await?;
+    let account = repositories::account::find_by_id(pool, account_id).await?;
+    let plans = plan_splits(pool, user_id, account.account_type, &requests, &transfers).await?;
     for (index, request) in requests.iter().enumerate() {
         request.validate().map_err(|e| {
             tracing::warn!(
@@ -1719,6 +1772,7 @@ async fn check_bulk_rows(
 async fn plan_splits(
     pool: &DbPool,
     user_id: Uuid,
+    account_type: AccountType,
     requests: &[CreateTransactionRequest],
     transfers: &[Option<ConvertToTransferRequest>],
 ) -> Result<Vec<SplitPlan>, ApiError> {
@@ -1744,6 +1798,8 @@ async fn plan_splits(
             request.skip_split_sync,
         )
         .and_then(|plan| plan.with_links(request.split_links.clone()))
+        .and_then(|plan| plan.with_payment(request.payment.clone()))
+        .map(|plan| plan.or_repayment(&request.amount, account_type))
         .map_err(|e| e.about(&request.title))?;
         if transfer.is_some() && !plan.is_empty() {
             return Err(ApiError::Validation(

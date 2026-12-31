@@ -375,6 +375,13 @@ diesel::table! {
 }
 
 diesel::table! {
+    payments (transaction_id) {
+        transaction_id -> Uuid,
+        person_id -> Nullable<Uuid>,
+    }
+}
+
+diesel::table! {
     transaction_parts (id) {
         id -> Uuid,
         transaction_id -> Uuid,
@@ -622,6 +629,8 @@ diesel::joinable!(ignored_drift_items -> transactions (transaction_id));
 diesel::joinable!(ignored_drift_items -> users (user_id));
 diesel::joinable!(investment_providers -> accounts (account_id));
 diesel::joinable!(investment_providers -> users (user_id));
+diesel::joinable!(payments -> people (person_id));
+diesel::joinable!(payments -> transactions (transaction_id));
 diesel::joinable!(people -> users (user_id));
 diesel::joinable!(person_split_configs -> people (person_id));
 diesel::joinable!(person_split_configs -> split_providers (split_provider_id));
@@ -672,6 +681,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     debt_transaction_metadata,
     ignored_drift_items,
     investment_providers,
+    payments,
     people,
     person_split_configs,
     schedules,

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use validator::Validate;
 
+use super::payment::PaymentInfo;
 use super::transaction_part::{MatchedParts, TransactionPartInput, TransactionPartResponse};
 use super::transaction_split::{self, TransactionSplitResponse};
 use crate::schema::transactions;
@@ -148,6 +149,11 @@ pub struct CreateTransactionRequest {
     #[serde(default)]
     pub parts: Option<Vec<TransactionPartInput>>,
 
+    /// Makes it a payment between the user and other people (#364), which counts as neither
+    /// income nor spending. `splits` must then add up to `amount` exactly.
+    #[serde(default)]
+    pub payment: Option<PaymentInfo>,
+
     /// What to do with the split on each provider (#365), in place of `skip_split_sync`.
     #[serde(default)]
     pub split_links: Vec<super::split_link::SplitLinkInput>,
@@ -207,7 +213,7 @@ pub struct UpdateTransactionRequest {
     pub account_id: Option<Uuid>,
 
     /// Absent leaves the category alone, `null` removes it, a value sets it (#324).
-    #[serde(default, deserialize_with = "deserialize_optional_uuid_field")]
+    #[serde(default, deserialize_with = "deserialize_nullable")]
     pub category_id: Option<Option<Uuid>>,
 
     #[validate(length(
@@ -248,7 +254,7 @@ pub struct UpdateTransactionRequest {
     /// is accepted, dropped, and answered with a 200. Second, a plain `Option` could
     /// not express "clear", because the repository applies updates under
     /// `if let Some(..)`, which makes a JSON `null` a no-op.
-    #[serde(default, deserialize_with = "deserialize_optional_uuid_field")]
+    #[serde(default, deserialize_with = "deserialize_nullable")]
     pub split_group_id: Option<Option<Uuid>>,
 
     /// New expense details of a "paid by others" transaction, applied before the rest.
@@ -268,20 +274,22 @@ pub struct UpdateTransactionRequest {
     #[serde(default)]
     pub parts: Option<Vec<TransactionPartInput>>,
 
+    /// Absent leaves it what it is, `null` makes a payment an ordinary transaction again, a
+    /// value makes it a payment (#364).
+    #[serde(default, deserialize_with = "deserialize_nullable")]
+    pub payment: Option<Option<PaymentInfo>>,
+
     /// What to do with the split on a provider it is not linked on yet (#365). Absent
     /// states nothing.
     pub split_links: Option<Vec<super::split_link::SplitLinkInput>>,
 }
 
-/// Deserialize a double-`Option` UUID: absent stays `None`, `null` becomes
-/// `Some(None)`, a value becomes `Some(Some(v))`.
-///
-/// The `Uuid` counterpart of `models::person::deserialize_optional_field`.
-fn deserialize_optional_uuid_field<'de, D>(
-    deserializer: D,
-) -> Result<Option<Option<Uuid>>, D::Error>
+/// Deserialize a double-`Option`: absent stays `None`, `null` becomes `Some(None)`, a value
+/// becomes `Some(Some(v))`.
+fn deserialize_nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
 {
     Ok(Some(Option::deserialize(deserializer)?))
 }
@@ -488,6 +496,10 @@ pub struct TransactionResponse {
     /// transaction was deleted. One sync record per expense, with the reason (#262).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remaining_expenses: Vec<super::split_sync_record::SplitSyncStatusResponse>,
+    /// Set when it is a payment between the user and other people, so neither income nor
+    /// spending (#364).
+    #[serde(default)]
+    pub payment: Option<PaymentInfo>,
     /// The parts it is divided into, each with its own category (#348). Empty when it has
     /// one category.
     #[serde(default)]
@@ -521,6 +533,7 @@ impl From<Transaction> for TransactionResponse {
             permanent_delete_at: None, // Computed in service layer
             split_group_id: transaction.split_group_id,
             remaining_expenses: Vec::new(), // Populated by the handler for the trash
+            payment: None,                  // Populated by `transaction_service::attach_details`
             parts: Vec::new(),              // Populated by `transaction_parts::attach`
             matched: None,
             split_links: Vec::new(),
@@ -577,6 +590,7 @@ impl From<crate::repositories::transaction::TransactionWithDebtInfo> for Transac
             permanent_delete_at: None, // Computed in service layer
             split_group_id: info.transaction.split_group_id,
             remaining_expenses: Vec::new(), // Populated by the handler for the trash
+            payment: None,                  // Populated by `transaction_service::attach_details`
             parts: Vec::new(),              // Populated by `transaction_parts::attach`
             matched: None,
             split_links: Vec::new(),

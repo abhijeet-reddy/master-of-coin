@@ -18,6 +18,7 @@ pub mod import;
 pub mod investment_provider;
 pub mod job_summary;
 pub mod parser_error;
+pub mod payment;
 pub mod person;
 pub mod person_split_config;
 pub mod portfolio_sync;

@@ -7,6 +7,7 @@ import { DateStyle } from '@/lib/format';
 import { convert } from '@/lib/fx';
 import type { PanelQuery } from '@/lib/panelQuery';
 import { usePreferences } from '@/lib/preferences';
+import { txCurrency } from '@/lib/txCurrency';
 import { useAccountCurrencies } from '@/lib/useAccountCurrencies';
 import {
   Button,
@@ -224,7 +225,7 @@ export function DebtHistoryPanel({
     if (!q.data || pending) return undefined;
     // Each change is converted from its own currency so the line ends at the converted net.
     const toBase = (tx: Transaction, change: number) => {
-      const from = tx.debt_metadata?.currency ?? currencyOf(tx.account_id);
+      const from = txCurrency(tx, currencyOf);
       if (!from || from === base) return change;
       return convert(change, from, base, rates) ?? 0;
     };

@@ -5,6 +5,7 @@ import type { Budget, BudgetRange } from '@/api/types';
 import { PaceChart } from '@/charts';
 import { DateStyle } from '@/lib/format';
 import { usePreferences } from '@/lib/preferences';
+import { txCurrency } from '@/lib/txCurrency';
 import {
   Badge,
   Button,
@@ -308,7 +309,7 @@ export function CountingList({ s }: { s: BudgetStats }) {
             <span className={styles.txAmt}>
               <Money
                 amount={-spendOf(t)}
-                currency={cur.get(t.account_id)}
+                currency={txCurrency(t, (id) => cur.get(id))}
                 sign={SignDisplay.Always}
               />
             </span>

@@ -22,8 +22,8 @@ function DetailView() {
   const { id } = useParams();
   const navigate = useNavigate();
   const query = useTransaction(id);
-  const ctx = useLedgerContext();
   const tx = query.data;
+  const ctx = useLedgerContext(tx && [tx]);
   const state: unknown = useLocation().state;
   // Opened from an account or budget ledger: crumb back there, not to Transactions.
   const origin = useMemo(() => readOrigin(state), [state]);

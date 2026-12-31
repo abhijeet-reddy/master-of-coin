@@ -55,10 +55,10 @@ function BudgetLedgerView({ start, end, categoryIds, accountIds }: BudgetLedgerP
     emptyNote: 'Nothing spent toward this budget in the current period.',
   });
   const query = useTransactionList(f.params);
-  const ctx = useLedgerContext();
+  const rows = query.data?.data;
+  const ctx = useLedgerContext(rows);
   const selection = useBulkSelection();
   const drawer = useTxDrawer();
-  const rows = query.data?.data;
   const groups = useMemo(() => (rows && ctx.ready ? groupByDay(rows, ctx) : []), [rows, ctx]);
 
   return (

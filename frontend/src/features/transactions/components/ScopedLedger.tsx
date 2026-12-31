@@ -40,10 +40,10 @@ function ScopedLedger({ origin, scope, monthLabel }: ScopedProps) {
 function ScopedLedgerView({ scope, monthLabel }: Omit<ScopedProps, 'origin'>) {
   const f = useTransactionFilters(scope);
   const query = useTransactionList(f.params);
-  const ctx = useLedgerContext();
+  const rows = query.data?.data;
+  const ctx = useLedgerContext(rows);
   const selection = useBulkSelection();
   const drawer = useTxDrawer();
-  const rows = query.data?.data;
   const groups = useMemo(() => (rows && ctx.ready ? groupByDay(rows, ctx) : []), [rows, ctx]);
   const complete = !!query.data && query.data.pagination.total <= query.data.data.length;
   const flows = useMemo(

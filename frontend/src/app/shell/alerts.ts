@@ -6,6 +6,8 @@ import { BudgetHealth as ServerHealth, type Budget, type Transaction } from '@/a
 import { JobStatus, JobType, type BackgroundJobSummary } from '@/api/types/jobs';
 import { jobPath } from '@/features/jobs/lib/jobModel';
 import { toNumber, type Formatters } from '@/lib/format';
+import { convert, type RateTable } from '@/lib/fx';
+import { txCurrency } from '@/lib/txCurrency';
 
 export enum AlertTone {
   Crit = 'crit',
@@ -37,6 +39,8 @@ export interface AlertInputs {
   recent?: Transaction[];
   /** Account id to currency, for large-spend amounts. */
   currencyOf?: (accountId: string) => string | undefined;
+  /** Rates into the default currency, for the converted figure of a foreign large spend. */
+  rates?: RateTable | null;
   owedToMe?: string | number;
   lastSync?: BackgroundJobSummary | null;
   fmt: Formatters;
@@ -64,6 +68,17 @@ export function budgetHealth(b: Budget, warnAt = 80): BudgetHealth | null {
   if (b.status === ServerHealth.Over || pct > 100) return BudgetHealth.Over;
   if (pct >= warnAt) return BudgetHealth.Warning;
   return BudgetHealth.Ok;
+}
+
+/** `approx. -€200.00` for a foreign amount; nothing without a rate. */
+function equivalent(
+  amount: number,
+  currency: string | undefined,
+  { rates, fmt }: Pick<AlertInputs, 'rates' | 'fmt'>
+): string | undefined {
+  if (!rates || !currency || currency === rates.base) return undefined;
+  const value = convert(amount, currency, rates.base, rates);
+  return value === null ? undefined : `approx. ${fmt.money(value, rates.base)}`;
 }
 
 export function buildAlerts(input: AlertInputs): StripAlert[] {
@@ -109,11 +124,13 @@ export function buildAlerts(input: AlertInputs): StripAlert[] {
   for (const t of input.recent ?? []) {
     const amount = toNumber(t.amount);
     if (t.transfer_info || !Number.isFinite(amount) || amount > -largeSpend) continue;
+    const currency = txCurrency(t, (id) => input.currencyOf?.(id));
     out.push({
       id: `tx-${t.id}`,
       tone: AlertTone.Info,
       lead: 'Large spend',
-      value: `${t.title} ${fmt.money(amount, input.currencyOf?.(t.account_id))}`,
+      value: `${t.title} ${fmt.money(amount, currency)}`,
+      tail: equivalent(amount, currency, input),
       href: `/transactions/${t.id}`,
     });
   }

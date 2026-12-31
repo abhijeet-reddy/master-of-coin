@@ -60,6 +60,23 @@ test.describe("Debt amount display", () => {
     await expect(detail).toContainText(person.name);
   });
 
+  test("a foreign one keeps its own currency (#350)", async ({
+    authenticatedPage: page,
+  }) => {
+    const person = await createPerson(page, tag("Payer "));
+    const title = tag("E2E Goa trip ");
+    const tx = await createDebtTx(page, person.id, title, -20000, "INR");
+    await openLedger(page, `q=${encodeURIComponent(title)}`);
+    await expect(rowButton(page, title)).toBeVisible();
+    await expect(ledger(page)).toContainText("₹20,000.00");
+    await expect(ledger(page)).not.toContainText("€20,000.00");
+
+    await page.goto(`/transactions/${tx.id}`);
+    const detail = page.getByRole("article", { name: title });
+    await expect(detail).toContainText("₹20,000.00");
+    await expect(detail).not.toContainText("€20,000.00");
+  });
+
   test("a regular expense has no payer badge", async ({
     authenticatedPage: page,
   }) => {

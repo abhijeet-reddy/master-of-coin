@@ -6,12 +6,13 @@
 import type { Account, Category, Person, Transaction, TransactionSplit } from '@/api/types';
 import { toNumber } from '@/lib/format';
 import { convert, sumConverted, type RateTable } from '@/lib/fx';
+import { txCurrency, type TxCurrencySource } from '@/lib/txCurrency';
 import { localDay } from './datetime';
 
 export interface LedgerRow {
   tx: Transaction;
   amount: number;
-  /** The account's currency; the default currency when the account is unknown. */
+  /** The transaction's currency; the default currency when it is not known. */
   currency: string;
   /** In the default currency; null when native is already the default or no rate exists. */
   converted: number | null;
@@ -53,9 +54,15 @@ export function splitPersonName(
   return split.person_name ?? people?.get(split.person_id)?.name ?? 'Someone';
 }
 
+/** The row's currency, falling back to the default when its account is unknown. */
+export const rowCurrency = (
+  tx: TxCurrencySource,
+  ctx: { accounts: ReadonlyMap<string, Pick<Account, 'currency'>>; base: string }
+): string => txCurrency(tx, (id) => ctx.accounts.get(id)?.currency) ?? ctx.base;
+
 export function ledgerRow(tx: Transaction, ctx: LedgerContext): LedgerRow {
   const account = ctx.accounts.get(tx.account_id);
-  const currency = account ? String(account.currency) : ctx.base;
+  const currency = rowCurrency(tx, ctx);
   const amount = toNumber(tx.amount);
   const splits = tx.splits ?? [];
   return {
@@ -249,15 +256,14 @@ export interface ScopedFlows extends AccountFlows {
  * whose currency has no rate are left out and their currency listed in `missing`.
  */
 export function scopedFlows(
-  rows: readonly Pick<Transaction, 'amount' | 'account_id'>[],
+  rows: readonly (Pick<Transaction, 'amount'> & TxCurrencySource)[],
   ctx: Pick<LedgerContext, 'accounts' | 'base' | 'rates'>
 ): ScopedFlows {
   let inflow = 0;
   let outflow = 0;
   const missing = new Set<string>();
   for (const r of rows) {
-    const account = ctx.accounts.get(r.account_id);
-    const currency = account ? String(account.currency) : ctx.base;
+    const currency = rowCurrency(r, ctx);
     const n = convert(r.amount, currency, ctx.base, ctx.rates);
     if (n === null || !Number.isFinite(n)) {
       missing.add(currency);

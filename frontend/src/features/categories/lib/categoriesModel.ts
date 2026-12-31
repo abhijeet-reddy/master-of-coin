@@ -6,6 +6,7 @@ import type { Account, Category, Transaction } from '@/api/types';
 import { toNumber } from '@/lib/format';
 import { convert, type RateTable } from '@/lib/fx';
 import { localDay } from '@/features/transactions/lib/datetime';
+import { rowCurrency } from '@/features/transactions/lib/ledger';
 
 export const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -56,8 +57,7 @@ function spendOf(
 ): { value: number | null; currency: string } | null {
   const amount = toNumber(tx.amount);
   if (!(amount < 0) || tx.transfer_info) return null;
-  const account = ctx.accounts.get(tx.account_id);
-  const currency = account ? String(account.currency) : ctx.base;
+  const currency = rowCurrency(tx, ctx);
   return { value: convert(-amount, currency, ctx.base, ctx.rates), currency };
 }
 

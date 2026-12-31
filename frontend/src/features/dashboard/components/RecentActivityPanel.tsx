@@ -24,7 +24,8 @@ import {
   useRecentTransactions,
 } from '../hooks/useDashboardQueries';
 import { combineQueries } from '@/lib/panelQuery';
-import { activityRows, type ActivityRow } from '../lib/dashboardModel';
+import { activityRows, UNCATEGORISED, type ActivityRow } from '../lib/dashboardModel';
+import { Uncategorised } from '@/features/transactions/components/Uncategorised';
 import { usePeople } from '@/features/transactions/hooks/useTxQueries';
 import { byId } from '@/features/transactions/lib/ledger';
 import { hasForeignDebt } from '@/lib/txCurrency';
@@ -122,11 +123,18 @@ function ActivityTable({ rows, rates }: { rows: ActivityRow[]; rates: RateTable 
                 </Link>
                 <span className={styles.narrowOnly}>
                   {fmt.date(r.date, DateStyle.DayMonth)}, {r.accountName}
+                  {r.uncategorised ? (
+                    <span className={styles.needsCategory}>
+                      <Uncategorised text={r.categoryName} />
+                    </span>
+                  ) : null}
                 </span>
                 <TxBadges row={r} />
               </Td>
               <Td className={styles.wideOnly}>
-                {r.categoryName ? (
+                {r.uncategorised ? (
+                  <Uncategorised text={r.categoryName} />
+                ) : r.categoryName ? (
                   <span className={styles.cat}>
                     <i
                       className={styles.swatch}
@@ -136,7 +144,7 @@ function ActivityTable({ rows, rates }: { rows: ActivityRow[]; rates: RateTable 
                     {r.categoryName}
                   </span>
                 ) : (
-                  <span className={styles.dim}>Uncategorised</span>
+                  <span className={styles.dim}>{UNCATEGORISED}</span>
                 )}
               </Td>
               <Td className={styles.wideOnly}>{r.accountName}</Td>

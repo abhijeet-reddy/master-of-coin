@@ -1,4 +1,4 @@
-import { useImperativeHandle, useRef, useState, type Ref } from 'react';
+import { useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import { Command } from 'cmdk';
 import { Check, ChevronDown, Search } from 'lucide-react';
@@ -13,7 +13,7 @@ export interface ComboboxProps<V extends string> {
   value: V | null;
   onChange: (value: V | null) => void;
   options: ReadonlyArray<SelectOption<V>>;
-  placeholder?: string;
+  placeholder?: ReactNode;
   searchPlaceholder?: string;
   emptyText?: string;
   /** Show a "None" row that clears the value. */

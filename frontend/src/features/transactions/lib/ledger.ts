@@ -8,7 +8,7 @@ import { toNumber } from '@/lib/format';
 import { convert, sumConverted, type RateTable } from '@/lib/fx';
 import { txCurrency, type TxCurrencySource } from '@/lib/txCurrency';
 import { localDay } from './datetime';
-import { categoryText, countedAmount } from './parts';
+import { categoryText, countedAmount, needsCategory } from './parts';
 
 export interface LedgerRow {
   tx: Transaction;
@@ -22,6 +22,8 @@ export interface LedgerRow {
   category: Category | null;
   /** The category, or those of the parts, in words; null when uncategorised. */
   categoryText: string | null;
+  /** It, or a part of it, still needs a category (#369). Never true of a transfer. */
+  uncategorised: boolean;
   /** What it adds to the totals of its list, when that is not the whole amount (#348). */
   counted: number | null;
   split: { name: string; count: number; othersTotal: number } | null;
@@ -82,6 +84,7 @@ export function ledgerRow(tx: Transaction, ctx: LedgerContext): LedgerRow {
       : (account?.name ?? 'Unknown account'),
     category: tx.category_id ? (ctx.categories.get(tx.category_id) ?? null) : null,
     categoryText: categoryText(tx, ctx.categories),
+    uncategorised: needsCategory(tx),
     counted: counted === amount ? null : counted,
     split: splits.length
       ? {

@@ -324,6 +324,10 @@ a.rowName:hover,
 .narrowOnly {
   display: none;
 }
+.needsCategory {
+  display: block;
+  margin-top: 3px;
+}
 /* The panel's width, not the window's: beside the sidebar it can be as narrow as on a phone. */
 .activity {
   container-type: inline-size;

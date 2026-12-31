@@ -15,6 +15,15 @@ const NEWER: i64 = 120;
 /// last page. The newer ones are 10.00 each, half of it Arya's, and more than the three days
 /// from the dinner in which a sync looks for it.
 async fn scene(listing: Listing) -> Scene {
+    scene_with(listing, NEWER, chrono::Duration::days(5)).await
+}
+
+/// The same dinner with `newer` expenses in the hours after it, where a sync looks too.
+pub(super) async fn busy_week(listing: Listing, newer: i64) -> Scene {
+    scene_with(listing, newer, chrono::Duration::zero()).await
+}
+
+async fn scene_with(listing: Listing, newer: i64, after: chrono::Duration) -> Scene {
     let scene = Scene::new(&[ARYA]).await;
     *scene.splitpro.listing.lock().unwrap() = listing;
     let expense = |amount: i64, date: DateTime<Utc>| Expense {
@@ -25,9 +34,9 @@ async fn scene(listing: Listing) -> Scene {
         deleted: false,
     };
     let day: DateTime<Utc> = DATE.parse().unwrap();
-    let later = day + chrono::Duration::days(5);
+    let later = day + after;
     let mut expenses = vec![expense(4000, day)];
-    expenses.extend((1..=NEWER).map(|i| expense(1000, later + chrono::Duration::minutes(i))));
+    expenses.extend((1..=newer).map(|i| expense(1000, later + chrono::Duration::minutes(i))));
     *scene.splitpro.expenses.lock().unwrap() = expenses;
     scene
 }

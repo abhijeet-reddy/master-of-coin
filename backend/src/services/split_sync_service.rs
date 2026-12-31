@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
@@ -42,6 +42,9 @@ use crate::utils::encryption;
 
 /// Maximum number of retry attempts for failed syncs
 const MAX_RETRY_COUNT: i32 = 5;
+
+/// How many expenses a search asks for at a time
+const SEARCH_PAGE_SIZE: u32 = 200;
 
 /// One provider's share of a transaction's splits: the provider id and the rows whose
 /// people map to it.
@@ -536,24 +539,14 @@ impl SplitSyncService {
                 provider_id,
             )
             .map_err(|e| e.to_string())?;
-        let dated_after = (sent.date - chrono::Duration::days(3))
-            .format("%Y-%m-%dT00:00:00Z")
-            .to_string();
-        let dated_before = (sent.date + chrono::Duration::days(3))
-            .format("%Y-%m-%dT23:59:59Z")
-            .to_string();
-        let expenses = provider
-            .get_expenses(
-                &credentials,
-                Some(&friend.external_user_id),
-                Some(&dated_after),
-                Some(&dated_before),
-                Some(50),
-                None,
-            )
-            .await
-            .map_err(|e| e.to_string())?
-            .expenses;
+        let expenses = expenses_around(
+            provider.as_ref(),
+            &credentials,
+            Some(&friend.external_user_id),
+            sent.date,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
 
         let mut candidates = CreateCandidates::default();
         for expense in expenses {
@@ -2663,27 +2656,15 @@ impl SplitSyncService {
                 .first()
                 .map(|(_, config)| config.external_user_id.clone());
 
-            // Search for expenses around the transaction date (±3 days)
-            let tx_date = transaction.date;
-            let dated_after = (tx_date - chrono::Duration::days(3))
-                .format("%Y-%m-%dT00:00:00Z")
-                .to_string();
-            let dated_before = (tx_date + chrono::Duration::days(3))
-                .format("%Y-%m-%dT23:59:59Z")
-                .to_string();
-
-            match provider
-                .get_expenses(
-                    &credentials,
-                    friend_id.as_deref(),
-                    Some(&dated_after),
-                    Some(&dated_before),
-                    Some(50),
-                    None,
-                )
-                .await
+            match expenses_around(
+                provider.as_ref(),
+                &credentials,
+                friend_id.as_deref(),
+                transaction.date,
+            )
+            .await
             {
-                Ok(page) => {
+                Ok(expenses) => {
                     // Filter by the cost a push would send (numeric) in the same currency,
                     // and exclude expenses already claimed by another transaction
                     let local_cost = if is_repayment(&transaction.amount, account.account_type) {
@@ -2691,7 +2672,7 @@ impl SplitSyncService {
                     } else {
                         transaction.amount.abs()
                     };
-                    for expense in page.expenses {
+                    for expense in expenses {
                         let cost_matches = expense
                             .cost
                             .parse::<BigDecimal>()
@@ -4490,34 +4471,22 @@ impl SplitSyncService {
                 provider_id,
             )?;
 
-        // Search for expenses around the transaction date (±3 days)
-        let tx_date = transaction.date;
-        let dated_after = (tx_date - chrono::Duration::days(3))
-            .format("%Y-%m-%dT00:00:00Z")
-            .to_string();
-        let dated_before = (tx_date + chrono::Duration::days(3))
-            .format("%Y-%m-%dT23:59:59Z")
-            .to_string();
-
         let mut all_matches: Vec<ExternalExpenseDetail> = Vec::new();
 
-        match provider
-            .get_expenses(
-                &credentials,
-                friend_id.as_deref(),
-                Some(&dated_after),
-                Some(&dated_before),
-                Some(50),
-                None,
-            )
-            .await
+        match expenses_around(
+            provider.as_ref(),
+            &credentials,
+            friend_id.as_deref(),
+            transaction.date,
+        )
+        .await
         {
-            Ok(page) => {
+            Ok(expenses) => {
                 // For debt transactions, we don't filter by total cost matching
                 // because the Splitwise expense cost may be larger (e.g., EUR 100 total
                 // where the user's share is EUR 40). Instead, we'll compare in
                 // compare_debt_splits() which checks the user's owed_share.
-                for expense in page.expenses {
+                for expense in expenses {
                     if !claimed_by_others.contains(&expense.external_expense_id) {
                         all_matches.push(expense);
                     }
@@ -4938,6 +4907,57 @@ fn combine_provider_results(
         object.insert("providers".to_string(), serde_json::Value::Array(providers));
     }
     Ok(top)
+}
+
+/// Every expense with a friend dated within 3 days of `date`, each once.
+///
+/// It reads on to the last page: an expense left unread is one the sync creates again (#403).
+async fn expenses_around(
+    provider: &dyn SplitProvider,
+    credentials: &serde_json::Value,
+    friend_id: Option<&str>,
+    date: chrono::DateTime<Utc>,
+) -> Result<Vec<ExternalExpenseDetail>, SplitProviderError> {
+    let dated_after = (date - chrono::Duration::days(3))
+        .format("%Y-%m-%dT00:00:00Z")
+        .to_string();
+    let dated_before = (date + chrono::Duration::days(3))
+        .format("%Y-%m-%dT23:59:59Z")
+        .to_string();
+
+    let mut expenses: Vec<ExternalExpenseDetail> = Vec::new();
+    let mut found_ids: HashSet<String> = HashSet::new();
+    let mut listed_ids: HashSet<String> = HashSet::new();
+    let mut offset = 0;
+    loop {
+        let page = provider
+            .get_expenses(
+                credentials,
+                friend_id,
+                Some(&dated_after),
+                Some(&dated_before),
+                Some(SEARCH_PAGE_SIZE),
+                Some(offset),
+            )
+            .await?;
+
+        // A page with nothing new on it ends the list, so a provider that ignores the
+        // offset cannot keep this going.
+        let listed_before = listed_ids.len();
+        listed_ids.extend(page.listed_ids);
+        let nothing_new = listed_ids.len() == listed_before;
+
+        for expense in page.expenses {
+            if found_ids.insert(expense.external_expense_id.clone()) {
+                expenses.push(expense);
+            }
+        }
+
+        match page.next_offset {
+            Some(next_offset) if !nothing_new => offset = next_offset,
+            _ => return Ok(expenses),
+        }
+    }
 }
 
 /// The error for a provider that could not be searched for an existing expense.

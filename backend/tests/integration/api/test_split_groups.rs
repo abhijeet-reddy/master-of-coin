@@ -65,6 +65,7 @@ mod import_splits;
 mod pull;
 mod push_currency;
 mod repayments;
+mod search_pages;
 mod splitpro_pages;
 mod splitpro_repayments;
 pub(crate) mod splitpro_replies;

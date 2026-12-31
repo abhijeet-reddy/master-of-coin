@@ -51,7 +51,7 @@ export function MenuItem({ children, onSelect, icon, danger, disabled, blocked }
       className={cx(styles.item, danger && styles.danger, blocked && styles.blocked)}
       onSelect={(e) => (blocked ? e.preventDefault() : onSelect())}
       disabled={disabled}
-      aria-disabled={!!blocked || undefined}
+      aria-disabled={disabled || !!blocked || undefined}
     >
       {icon}
       <span>

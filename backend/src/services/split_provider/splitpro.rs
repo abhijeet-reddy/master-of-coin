@@ -150,16 +150,7 @@ impl SplitProProvider {
             encoded_input
         );
 
-        tracing::debug!(
-            "SplitPro query request: {} with cookie: next-auth.session-token={}...{}",
-            url,
-            &session_token[..std::cmp::min(8, session_token.len())],
-            if session_token.len() > 8 {
-                "(truncated)"
-            } else {
-                ""
-            }
-        );
+        tracing::debug!("SplitPro query request: {}", url);
 
         let response = self
             .http_client
@@ -1093,11 +1084,7 @@ impl SplitProvider for SplitProProvider {
         let base_url = Self::get_base_url(credentials)?;
         let session_token = Self::get_session_token(credentials)?;
 
-        tracing::info!(
-            "Validating SplitPro credentials: base_url={}, session_token_prefix={}",
-            base_url,
-            &session_token[..std::cmp::min(12, session_token.len())]
-        );
+        tracing::info!("Validating SplitPro credentials: base_url={}", base_url);
 
         let input = json!({});
 

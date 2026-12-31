@@ -68,6 +68,7 @@ async-trait = "0.1"
 urlencoding = "2.1"
 cron = "0.15"
 tokio-postgres = "0.7"
+bytes = "1"
 hex = "0.4"
 chrono-tz = "0.10"
 

@@ -11,6 +11,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tracing::subscriber::NoSubscriber;
 use tracing::{Dispatch, Level};
+use tracing_subscriber::util::SubscriberInitExt;
 
 /// Log output kept in memory.
 #[derive(Clone, Default)]
@@ -33,6 +34,8 @@ impl CapturedLog {
     /// While only one subscriber exists, `tracing` lets the first thread that reaches a log
     /// line decide for all of them whether it is logged. A test without a subscriber then
     /// switches it off here too. A second subscriber that is never dropped prevents that.
+    ///
+    /// Libraries that log through the `log` crate are captured as well, as in the server.
     pub(super) fn start(level: Level) -> (Self, tracing::subscriber::DefaultGuard) {
         static SECOND: LazyLock<Dispatch> = LazyLock::new(|| Dispatch::new(NoSubscriber::new()));
         LazyLock::force(&SECOND);
@@ -43,7 +46,7 @@ impl CapturedLog {
             .with_max_level(level)
             .with_writer(move || writer.clone())
             .finish();
-        (log, tracing::subscriber::set_default(subscriber))
+        (log, subscriber.set_default())
     }
 
     pub(super) fn text(&self) -> String {
@@ -52,7 +55,7 @@ impl CapturedLog {
 }
 
 /// A SplitPro that gives every request the same answer. Returns its base URL.
-async fn splitpro_answering(status: &'static str, body: String) -> String {
+pub(super) async fn splitpro_answering(status: &'static str, body: String) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {

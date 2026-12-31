@@ -1,10 +1,10 @@
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { getAccounts } from '@/api/accounts';
 import { getMonthlyTotals } from '@/api/analytics';
 import { listJobs } from '@/api/jobs';
 import { keys } from '@/api/keys';
 import {
+  useAccountsWithArchived,
   useBudgetList,
   useNetWorthTotal,
   useRecentTransactions,
@@ -54,7 +54,8 @@ export function useStatusStrip(): StatusStripData {
     staleTime: MINUTE,
     refetchInterval: 5 * MINUTE,
   });
-  const accounts = useQuery({ queryKey: keys.accounts.all, queryFn: getAccounts });
+  // Archived ones too: their recent spends need a currency to be judged.
+  const accounts = useAccountsWithArchived();
   const people = usePeopleWithBalances();
   const base = prefs.default_currency;
   const currencyOf = useMemo(() => {
@@ -80,6 +81,7 @@ export function useStatusStrip(): StatusStripData {
         budgets: budgets.data,
         recent: recent.data,
         currencyOf,
+        base,
         rates: rates.data,
         owedToMe: people.data ? debtTotals(people.data.map((p) => p.balance)).owedToMe : undefined,
         lastSync,
@@ -94,6 +96,7 @@ export function useStatusStrip(): StatusStripData {
     jobs.data,
     jobs.isSuccess,
     currencyOf,
+    base,
     rates.data,
     people.data,
     fmt,

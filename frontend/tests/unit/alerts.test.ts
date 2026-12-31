@@ -59,12 +59,15 @@ function job(id: string, type: JobType, status: JobStatus, at: string): Backgrou
 
 describe('buildAlerts', () => {
   it('returns nothing when all is well', () => {
-    expect(buildAlerts({ fmt, budgets: [budget('b', 'Food', 40, '40', '100')] })).toEqual([]);
+    expect(
+      buildAlerts({ fmt, base: 'EUR', budgets: [budget('b', 'Food', 40, '40', '100')] })
+    ).toEqual([]);
   });
 
   it('raises over and warning budgets with amounts and percentages', () => {
     const alerts = buildAlerts({
       fmt,
+      base: 'EUR',
       budgets: [
         budget('a', 'Groceries', 85, '425', '500'),
         budget('b', 'Dining', 125, '250', '200'),
@@ -80,6 +83,7 @@ describe('buildAlerts', () => {
   it('flags large spends but not transfers or income', () => {
     const alerts = buildAlerts({
       fmt,
+      base: 'EUR',
       recent: [
         tx('1', 'Laptop', '-1200'),
         tx('2', 'To savings', '-2000', true),
@@ -96,11 +100,57 @@ describe('buildAlerts', () => {
     });
   });
 
+  describe('a foreign spend (#382)', () => {
+    const alertsFor = (
+      amount: string,
+      currency: string | undefined,
+      rates: Record<string, number> | null,
+      base = 'EUR'
+    ) =>
+      buildAlerts({
+        fmt,
+        base,
+        recent: [tx('1', 'Lunch', amount)],
+        currencyOf: () => currency,
+        rates: rates && { base, rates },
+      }).map((a) => [a.value, a.tail]);
+
+    it('is not large when its converted amount is small', () => {
+      expect(alertsFor('-600', 'INR', { INR: 0.0093 })).toEqual([]);
+    });
+
+    it('is large when its converted amount is, even if its own figure is under the limit', () => {
+      expect(alertsFor('-450', 'GBP', { GBP: 1.2 })).toEqual([
+        [`Lunch ${MINUS}£450.00`, `approx. ${MINUS}€540.00`],
+      ]);
+    });
+
+    it('counts from exactly the limit', () => {
+      expect(alertsFor('-50000', 'INR', { INR: 0.01 })).toHaveLength(1);
+      expect(alertsFor('-49999', 'INR', { INR: 0.01 })).toEqual([]);
+    });
+
+    it('raises no alert without a rate, however big the figure', () => {
+      expect(alertsFor('-90000', 'INR', null)).toEqual([]);
+      expect(alertsFor('-90000', 'INR', { GBP: 1.2 })).toEqual([]);
+    });
+
+    it('raises no alert while the currency is not known', () => {
+      expect(alertsFor('-600', undefined, { INR: 0.01 })).toEqual([]);
+    });
+
+    it('needs no rate in the default currency, whichever that is', () => {
+      expect(alertsFor('-600', 'GBP', null, 'GBP')).toEqual([[`Lunch ${MINUS}£600.00`, undefined]]);
+    });
+  });
+
   it('orders crit, warn, info, pos and keeps input order within a tone', () => {
     const alerts = buildAlerts({
       fmt,
+      base: 'EUR',
       owedToMe: '42',
       recent: [tx('1', 'Rent', '-900')],
+      currencyOf: () => 'EUR',
       budgets: [budget('w', 'Fuel', 90, '90', '100')],
       lastSync: job('j', JobType.BANK_SYNC, JobStatus.FAILED, '2026-09-27T08:00:00Z'),
     });
@@ -117,6 +167,7 @@ describe('buildAlerts', () => {
   it.each(SYNC_JOB_TYPES)('links a failed %s to a route the job page knows', (type) => {
     const [alert] = buildAlerts({
       fmt,
+      base: 'EUR',
       lastSync: job('j', type, JobStatus.FAILED, '2026-09-27T08:00:00Z'),
     });
     const [, root, segment, id] = alert.href.split('/');
@@ -126,6 +177,7 @@ describe('buildAlerts', () => {
   it('never uses arrow or dash glyphs in its copy', () => {
     const alerts = buildAlerts({
       fmt,
+      base: 'EUR',
       owedToMe: 5,
       budgets: [budget('a', 'A', 99, '99', '100'), budget('b', 'B', 150, '150', '100')],
       lastSync: job('j', JobType.PORTFOLIO_SYNC, JobStatus.FAILED, '2026-09-27T08:00:00Z'),

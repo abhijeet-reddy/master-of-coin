@@ -2,6 +2,7 @@ import { RotateCcw, Trash2 } from 'lucide-react';
 import type { Account, Category, Transaction } from '@/api/types';
 import { DateStyle } from '@/lib/format';
 import { usePreferences } from '@/lib/preferences';
+import { txCurrency } from '@/lib/txCurrency';
 import { Button, Checkbox, ControlSize, IconButton, Money, SignDisplay } from '@/ui';
 import { daysLeft, isSoon, purgeLabel } from '../lib/trashModel';
 import { RemainingExpense } from './RemainingExpense';
@@ -46,7 +47,7 @@ export function TrashRow({
       <span className={styles.amount}>
         <Money
           amount={tx.amount}
-          currency={account?.currency ?? prefs.default_currency}
+          currency={txCurrency(tx, () => account?.currency) ?? prefs.default_currency}
           sign={SignDisplay.Always}
         />
       </span>

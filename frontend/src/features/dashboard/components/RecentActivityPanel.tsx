@@ -27,6 +27,7 @@ import { combineQueries } from '@/lib/panelQuery';
 import { activityRows, type ActivityRow } from '../lib/dashboardModel';
 import { usePeople } from '@/features/transactions/hooks/useTxQueries';
 import { byId } from '@/features/transactions/lib/ledger';
+import { hasForeignDebt } from '@/lib/txCurrency';
 import { useRates } from '@/lib/useRates';
 import { PanelState } from '@/ui/PanelState';
 import styles from './Dashboard.module.css';
@@ -41,7 +42,9 @@ export function RecentActivityPanel() {
   const people = usePeople();
   const { prefs } = usePreferences();
   const base = prefs.default_currency;
-  const foreign = (query.data?.[1] ?? []).some((a) => String(a.currency) !== base);
+  const foreign =
+    (query.data?.[1] ?? []).some((a) => String(a.currency) !== base) ||
+    hasForeignDebt(query.data?.[0], base);
   const rates = useRates(base, foreign);
   return (
     <Panel

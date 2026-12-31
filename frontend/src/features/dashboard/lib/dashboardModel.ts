@@ -16,6 +16,7 @@ import {
   type Transaction,
 } from '@/api/types';
 import { splitPersonName } from '@/features/transactions/lib/ledger';
+import { txCurrency } from '@/lib/txCurrency';
 import type { CategoryBreakdownItem, MonthlyTotals, NetWorthPoint } from '@/api/types/analytics';
 import type { PersonWithBalance } from '@/lib/debtCurrency';
 
@@ -394,7 +395,7 @@ export function activityRows(
       date: t.date,
       title: t.title,
       amount: t.amount,
-      currency: a?.currency ?? '',
+      currency: txCurrency(t, () => a?.currency) ?? '',
       accountName: a?.name ?? 'Unknown account',
       categoryName: t.transfer_info ? 'Transfer' : (c?.name ?? null),
       categoryColor: c?.color || null,

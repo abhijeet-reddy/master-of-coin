@@ -15,7 +15,7 @@ import { spendingAccounts } from '../lib/options';
 import { useAccounts } from './useTxQueries';
 import { useSaveTransaction } from './useTxMutations';
 
-export type TxFormInput = Omit<TxFormSource, 'baseCurrency' | 'sourceCurrency' | 'copyAccountId'>;
+export type TxFormInput = Omit<TxFormSource, 'baseCurrency' | 'copyAccountId'>;
 
 const FIELDS = new Set(Object.keys(txFormSchema.shape));
 
@@ -28,9 +28,6 @@ export function useTransactionForm(input: TxFormInput, onSaved: () => void) {
   const accounts = useAccounts();
   const save = useSaveTransaction();
   const editing = input.mode === TxFormMode.Edit ? input.tx : undefined;
-  const debtAccount = input.tx?.debt_metadata
-    ? accounts.data?.find((a) => a.id === input.tx?.account_id)
-    : undefined;
   // The account the form would start on, and whether the picker still offers it (#254): a
   // copy's source account, or the default account of the default currency for a new one (#42).
   let wanted: string | undefined;
@@ -47,7 +44,6 @@ export function useTransactionForm(input: TxFormInput, onSaved: () => void) {
         ...input,
         defaultAccountId: input.defaultAccountId ?? startAccountId,
         baseCurrency: prefs.default_currency,
-        sourceCurrency: debtAccount ? String(debtAccount.currency) : undefined,
         copyAccountId: startAccountId,
       }),
     // Defaults are read once per opening; the dialog is keyed per opening.
@@ -59,13 +55,6 @@ export function useTransactionForm(input: TxFormInput, onSaved: () => void) {
     resolver: zodResolver(txFormSchema),
     defaultValues: defaults,
   });
-
-  // A duplicated paid-by-others row keeps the payer's currency once accounts load.
-  const debtCurrency = debtAccount ? String(debtAccount.currency) : null;
-  useEffect(() => {
-    if (debtCurrency && !form.getFieldState('payer_currency').isDirty)
-      form.setValue('payer_currency', debtCurrency);
-  }, [debtCurrency, form]);
 
   // Accounts can load or change after the form opens: fill in the wanted account once it
   // is known to be offered, and drop it if it no longer is. A picked account is left alone.

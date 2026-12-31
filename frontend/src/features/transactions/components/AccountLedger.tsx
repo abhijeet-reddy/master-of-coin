@@ -51,10 +51,10 @@ function AccountLedgerView({ account, canAdd }: AccountLedgerProps) {
   const archived = !!account.archived_at;
   const f = useTransactionFilters({ accountId: account.id, canAdd: canAdd && !archived });
   const query = useTransactionList(f.params);
-  const ctx = useLedgerContext();
+  const rows = query.data?.data;
+  const ctx = useLedgerContext(rows);
   const selection = useBulkSelection();
   const drawer = useTxDrawer();
-  const rows = query.data?.data;
   const groups = useMemo(() => (rows && ctx.ready ? groupByDay(rows, ctx) : []), [rows, ctx]);
   const complete = !!query.data && query.data.pagination.total <= query.data.data.length;
   const flows = rows && complete ? accountFlows(rows) : null;

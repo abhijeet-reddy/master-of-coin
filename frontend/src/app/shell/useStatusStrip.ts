@@ -12,7 +12,9 @@ import {
 import { toNumber } from '@/lib/format';
 import { debtTotals } from '@/lib/debtCurrency';
 import { usePreferences } from '@/lib/preferences';
+import { txCurrency } from '@/lib/txCurrency';
 import { usePeopleWithBalances } from '@/lib/useDebtBalances';
+import { useRates } from '@/lib/useRates';
 import {
   buildAlerts,
   countBudgets,
@@ -37,7 +39,7 @@ const MINUTE = 60_000;
 
 /** Everything the status strip shows. Each slot degrades to "--" on its own if its query fails. */
 export function useStatusStrip(): StatusStripData {
-  const { fmt } = usePreferences();
+  const { fmt, prefs } = usePreferences();
   const netWorth = useNetWorthTotal();
   const recent = useRecentTransactions();
   const budgets = useBudgetList();
@@ -54,11 +56,17 @@ export function useStatusStrip(): StatusStripData {
   });
   const accounts = useQuery({ queryKey: keys.accounts.all, queryFn: getAccounts });
   const people = usePeopleWithBalances();
+  const base = prefs.default_currency;
+  const currencyOf = useMemo(() => {
+    const byId = new Map((accounts.data ?? []).map((a) => [a.id, String(a.currency)] as const));
+    return (id: string) => byId.get(id);
+  }, [accounts.data]);
+  const foreign = !!recent.data?.some((t) => (txCurrency(t, currencyOf) ?? base) !== base);
+  const rates = useRates(base, foreign);
 
   return useMemo(() => {
     const month = monthly.data?.[monthly.data.length - 1];
     const lastSync = latestSync(jobs.data);
-    const currency = new Map((accounts.data ?? []).map((a) => [a.id, a.currency] as const));
     const nw = toNumber(netWorth.data?.total);
     const net = toNumber(month?.net);
     return {
@@ -71,7 +79,8 @@ export function useStatusStrip(): StatusStripData {
       alerts: buildAlerts({
         budgets: budgets.data,
         recent: recent.data,
-        currencyOf: (id) => currency.get(id),
+        currencyOf,
+        rates: rates.data,
         owedToMe: people.data ? debtTotals(people.data.map((p) => p.balance)).owedToMe : undefined,
         lastSync,
         fmt,
@@ -84,7 +93,8 @@ export function useStatusStrip(): StatusStripData {
     monthly.data,
     jobs.data,
     jobs.isSuccess,
-    accounts.data,
+    currencyOf,
+    rates.data,
     people.data,
     fmt,
   ]);

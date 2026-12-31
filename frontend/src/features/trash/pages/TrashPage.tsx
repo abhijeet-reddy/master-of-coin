@@ -31,7 +31,7 @@ export function TrashPage() {
   const [params, setParams] = useUrlState(schema);
   const page = Math.max(1, Math.floor(params.page));
   const trash = useTrash(page);
-  const ctx = useLedgerContext();
+  const ctx = useLedgerContext(trash.data?.data);
   const selection = useBulkSelection();
   const restore = useRestore();
   const del = useDeleteForever();

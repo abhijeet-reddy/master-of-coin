@@ -86,9 +86,11 @@ export async function createDebtTx(
   payerId: string,
   title: string,
   amount: number,
+  currency?: string,
 ): Promise<TxData> {
   return call<TxData>(page, "POST", "/debt-transactions", {
     payer_person_id: payerId,
+    currency,
     title,
     amount,
     date: new Date().toISOString(),

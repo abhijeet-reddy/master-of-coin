@@ -12,8 +12,8 @@ import styles from './Transactions.module.css';
 export function TxDrawer() {
   const { id, close } = useTxDrawer();
   const query = useTransaction(id);
-  const ctx = useLedgerContext();
   const tx = query.data;
+  const ctx = useLedgerContext(tx && [tx]);
   const origin = useTxOrigin();
 
   return (

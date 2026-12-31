@@ -164,7 +164,7 @@ describe('transactions of an archived account (#225)', () => {
   });
 
   it('totals built from the ledger context convert it', async () => {
-    const { result } = renderHook(() => useLedgerContext(), { wrapper: wrap() });
+    const { result } = renderHook(() => useLedgerContext(ROWS), { wrapper: wrap() });
     await waitFor(() => expect(result.current.rates).not.toBeNull());
     expect(scopedFlows(ROWS, result.current)).toMatchObject({ out: -30, missing: [] });
     const month = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;

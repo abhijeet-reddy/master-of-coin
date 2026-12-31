@@ -89,8 +89,6 @@ export interface TxFormSource {
   defaultAccountId?: string;
   /** The currency to preselect for "someone else paid" (the user's default). */
   baseCurrency: string;
-  /** For duplicates of paid-by-others rows: the payer's currency. */
-  sourceCurrency?: string;
   /** For duplicates: the source's account, only when the account picker offers it. */
   copyAccountId?: string;
 }
@@ -136,7 +134,7 @@ export function txFormDefaults(src: TxFormSource, now: Date = new Date()): TxFor
     payer: debt ? ('other' as const) : ('self' as const),
     account_id: debt ? '' : accountId,
     payer_person_id: tx.debt_metadata?.payer_person_id ?? '',
-    payer_currency: debt ? (src.sourceCurrency ?? src.baseCurrency) : src.baseCurrency,
+    payer_currency: tx.debt_metadata?.currency ?? src.baseCurrency,
     category_id: tx.category_id ?? '',
     notes: tx.notes ?? '',
   };

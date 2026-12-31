@@ -37,7 +37,7 @@ export function useSpend(months: number, categoryId?: string) {
     queryFn: () => getTransactions(params),
     placeholderData: keepPreviousData,
   });
-  const ctx = useLedgerContext();
+  const ctx = useLedgerContext(query.data?.data);
   const truncated = !!query.data && query.data.pagination.total > query.data.data.length;
   return { query, axis, ctx, truncated };
 }

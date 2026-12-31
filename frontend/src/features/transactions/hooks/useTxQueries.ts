@@ -12,8 +12,9 @@ import { getPeople } from '@/api/people';
 import { getSyncStatus } from '@/api/splitSync';
 import { getTransaction, getTransactions } from '@/api/transactions';
 import { getConvertCandidates } from '@/api/transfers';
-import type { Account } from '@/api/types';
+import type { Account, Transaction } from '@/api/types';
 import { usePreferences } from '@/lib/preferences';
+import { hasForeignDebt } from '@/lib/txCurrency';
 import { useRates } from '@/lib/useRates';
 import { monthsAgo, type TxListParams } from '../lib/filters';
 import { byId, type LedgerContext } from '../lib/ledger';
@@ -82,15 +83,19 @@ export const useSplitSyncStatus = (splitId: string) =>
 
 /**
  * Accounts, categories and FX rates as the ledger needs them. Archived accounts are included,
- * because their transactions stay in the ledger. Rates load only with foreign accounts.
+ * because their transactions stay in the ledger. Rates load only with foreign accounts, or when
+ * someone else paid one of `rows` in a foreign currency: no account in the list shows those.
  */
-export function useLedgerContext(): LedgerContext & { ready: boolean } {
+export function useLedgerContext(
+  rows: readonly Transaction[] | undefined
+): LedgerContext & { ready: boolean } {
   const { prefs } = usePreferences();
   const base = prefs.default_currency;
   const accounts = useAccountsWithArchived();
   const categories = useCategories();
   const people = usePeople();
-  const foreign = (accounts.data ?? []).some((a) => String(a.currency) !== base);
+  const foreign =
+    (accounts.data ?? []).some((a) => String(a.currency) !== base) || hasForeignDebt(rows, base);
   const rates = useRates(base, foreign);
   return useMemo(
     () => ({

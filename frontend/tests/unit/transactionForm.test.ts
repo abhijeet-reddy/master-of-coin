@@ -66,6 +66,21 @@ describe('txFormDefaults', () => {
       splits: [],
     });
   });
+  it('keeps the currency of an expense someone else paid (#350)', () => {
+    const debt_metadata = {
+      payer_person_id: 'p1',
+      payer_person_name: 'Robin',
+      currency: 'INR',
+      total_cost: '30.00',
+    };
+    for (const mode of [TxFormMode.Edit, TxFormMode.Duplicate]) {
+      const tx = { ...existing, debt_metadata };
+      expect(txFormDefaults({ mode, tx, baseCurrency: 'EUR' }, now).payer_currency).toBe('INR');
+      expect(txFormDefaults({ mode, tx: existing, baseCurrency: 'EUR' }, now).payer_currency).toBe(
+        'EUR'
+      );
+    }
+  });
   it('duplicate keeps the account only when the picker offers it (#254)', () => {
     const src = { mode: TxFormMode.Duplicate, tx: existing, baseCurrency: 'EUR' };
     expect(txFormDefaults(src, now).account_id).toBe('');

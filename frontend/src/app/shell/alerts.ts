@@ -2,7 +2,12 @@
  * Pure builders for the status strip: the fixed slot values and the rotating
  * alerts. Everything is worked out on the client from data the app already has.
  */
-import { BudgetHealth as ServerHealth, type Budget, type Transaction } from '@/api/types';
+import {
+  BudgetHealth as ServerHealth,
+  type Budget,
+  type DueVest,
+  type Transaction,
+} from '@/api/types';
 import { JobStatus, JobType, type BackgroundJobSummary } from '@/api/types/jobs';
 import { jobPath } from '@/features/jobs/lib/jobModel';
 import { toNumber, type Formatters } from '@/lib/format';
@@ -44,6 +49,8 @@ export interface AlertInputs {
   /** Rates into `base`, to judge a foreign spend and show its converted figure. */
   rates?: RateTable | null;
   owedToMe?: string | number;
+  /** Vests whose day has come, not answered yet. */
+  dueVests?: Pick<DueVest, 'account_id'>[];
   lastSync?: BackgroundJobSummary | null;
   fmt: Formatters;
   /** Absolute spend, converted into `base`, that counts as large. */
@@ -88,6 +95,18 @@ export function buildAlerts(input: AlertInputs): StripAlert[] {
       lead: 'Last sync failed:',
       value: jobLabel(input.lastSync.job_type),
       href: jobPath(input.lastSync),
+    });
+  }
+
+  if (input.dueVests?.length) {
+    // To the account when they are all in one; the accounts page lists the rest.
+    const accounts = new Set(input.dueVests.map((v) => v.account_id));
+    out.push({
+      id: 'vests-due',
+      tone: AlertTone.Warn,
+      lead: 'Vests to confirm',
+      value: String(input.dueVests.length),
+      href: accounts.size === 1 ? `/accounts/${[...accounts][0]}` : '/accounts',
     });
   }
 

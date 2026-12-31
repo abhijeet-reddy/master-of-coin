@@ -28,12 +28,12 @@ Those of the issue, split over two pull requests.
 
 **PR 2, vesting schedule**
 
-- [ ] Unvested units are visible and excluded from the balance and net worth.
-- [ ] On a vest date the user is notified, and the warning stays until it is answered.
-- [ ] Confirming 11 of 20 adds 11, takes 20 off unvested, and can't be applied twice.
-- [ ] Confirming with cash now 40.00 (it was 25.00) sets cash to 40.00, not 65.00, and is not
+- [x] Unvested units are visible and excluded from the balance and net worth.
+- [x] On a vest date the user is notified, and the warning stays until it is answered.
+- [x] Confirming 11 of 20 adds 11, takes 20 off unvested, and can't be applied twice.
+- [x] Confirming with cash now 40.00 (it was 25.00) sets cash to 40.00, not 65.00, and is not
       income. Submitting twice changes nothing more.
-- [ ] "Not yet" asks again on the chosen day. "Didn't vest" only removes the units.
+- [x] "Not yet" asks again on the chosen day. "Didn't vest" only removes the units.
 
 ## Out of scope
 

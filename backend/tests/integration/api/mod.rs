@@ -73,4 +73,5 @@ mod test_v2_budgets;
 mod test_v2_jobs;
 mod test_v2_profile_preferences;
 mod test_v2_transactions;
+mod test_vests;
 mod v2_helpers;

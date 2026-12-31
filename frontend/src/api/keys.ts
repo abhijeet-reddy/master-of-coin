@@ -17,6 +17,8 @@ export const keys = {
     /** Converted by the server, so it is read again when the currency on show changes. */
     summary: (currency: string) => ['accounts', 'summary', currency] as const,
     detail: (id: string) => ['accounts', id] as const,
+    /** Under accounts, so every account write reads it again. */
+    dueVests: ['accounts', 'vests-due'] as const,
     holdings: (id: string) => ['accounts', id, 'holdings'] as const,
     valueHistory: (id: string, days: number) => ['accounts', id, 'value-history', days] as const,
   },

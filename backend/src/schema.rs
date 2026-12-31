@@ -496,6 +496,22 @@ diesel::table! {
         #[max_length = 500]
         note -> Nullable<Varchar>,
         created_at -> Timestamptz,
+        vest_id -> Nullable<Uuid>,
+    }
+}
+
+diesel::table! {
+    vests (id) {
+        id -> Uuid,
+        holding_id -> Uuid,
+        #[max_length = 100]
+        grant_name -> Nullable<Varchar>,
+        day -> Date,
+        units -> Numeric,
+        status -> Text,
+        ask_again_on -> Nullable<Date>,
+        answered_at -> Nullable<Timestamptz>,
+        created_at -> Timestamptz,
     }
 }
 
@@ -565,6 +581,7 @@ diesel::joinable!(account_value_periods -> accounts (account_id));
 diesel::joinable!(holding_changes -> account_value_periods (period_id));
 diesel::joinable!(holding_changes -> holdings (holding_id));
 diesel::joinable!(holdings -> account_value_periods (period_id));
+diesel::joinable!(vests -> holdings (holding_id));
 diesel::joinable!(market_prices -> users (user_id));
 diesel::joinable!(price_checks -> users (user_id));
 diesel::joinable!(price_source_keys -> users (user_id));
@@ -616,6 +633,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     account_value_periods,
     holding_changes,
     holdings,
+    vests,
     market_prices,
     price_checks,
     price_source_keys,

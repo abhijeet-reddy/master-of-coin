@@ -26,7 +26,10 @@ use crate::{
         account, holding, in_transaction, investment_provider, market_price,
         unit_value::{self, Prices, ValuedAccount},
     },
-    services::price_service::{PriceService, parse_instrument},
+    services::{
+        price_service::{PriceService, parse_instrument},
+        vest_service,
+    },
     types::{AccountType, CurrencyCode, HoldingChangeKind, ValueMethod},
     utils::decimal::{is_finer_than_cents, money_string, plain_string},
 };
@@ -68,7 +71,7 @@ fn check_units(units: &BigDecimal) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn check_some_units(units: &BigDecimal) -> Result<(), ApiError> {
+pub(super) fn check_some_units(units: &BigDecimal) -> Result<(), ApiError> {
     check_units(units)?;
     if units.is_zero() {
         return invalid("Enter the number of units.");
@@ -76,7 +79,7 @@ fn check_some_units(units: &BigDecimal) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn check_cash(cash: &BigDecimal) -> Result<(), ApiError> {
+pub(super) fn check_cash(cash: &BigDecimal) -> Result<(), ApiError> {
     if cash.is_negative() || cash >= &BigDecimal::from(MAX_AMOUNT) {
         return invalid("Enter an amount of cash, 0 or more.");
     }
@@ -132,7 +135,8 @@ async fn prepare_holding(
     account_currency: CurrencyCode,
     request: HoldingRequest,
 ) -> Result<PreparedHolding, ApiError> {
-    check_some_units(&request.units)?;
+    // 0 is for a grant of which nothing has vested yet.
+    check_units(&request.units)?;
     let instrument = parse_instrument(request.instrument)?;
     let rate = prices.rate(instrument.currency, account_currency).await?;
     match request.price {
@@ -180,6 +184,7 @@ pub fn start_conn(
         units,
         cash_amount,
         note: None,
+        vest_id: None,
     };
     if !start.cash.is_zero() {
         holding::insert_change_conn(conn, change(None, BigDecimal::zero(), start.cash))?;
@@ -187,7 +192,9 @@ pub fn start_conn(
     for prepared in start.holdings {
         let units = prepared.units.clone();
         let id = insert_holding(conn, period.id, prepared, today)?;
-        holding::insert_change_conn(conn, change(Some(id), units, BigDecimal::zero()))?;
+        if !units.is_zero() {
+            holding::insert_change_conn(conn, change(Some(id), units, BigDecimal::zero()))?;
+        }
     }
     Ok(())
 }
@@ -288,7 +295,7 @@ pub async fn set_method(
 }
 
 /// Lock an account and load it, refusing one that isn't valued by units.
-fn lock_valued(
+pub(super) fn lock_valued(
     conn: &mut PgConnection,
     user_id: Uuid,
     account_id: Uuid,
@@ -363,6 +370,9 @@ pub async fn add_holding(
             }
             None => insert_holding(conn, period_id, prepared, Utc::now().date_naive())?,
         };
+        if units.is_zero() && cash.is_zero() {
+            return Ok(());
+        }
         holding::insert_change_conn(
             conn,
             NewHoldingChange {
@@ -373,6 +383,7 @@ pub async fn add_holding(
                 units,
                 cash_amount: -cash,
                 note: None,
+                vest_id: None,
             },
         )?;
         Ok(())
@@ -456,6 +467,7 @@ fn new_change(
         units,
         cash_amount,
         note: None,
+        vest_id: None,
     }
 }
 
@@ -484,7 +496,7 @@ fn moved_units(
 }
 
 /// A holding the account has now, not one from before an earlier switch.
-fn current_holding(valued: &ValuedAccount, id: Uuid) -> Result<Uuid, ApiError> {
+pub(super) fn current_holding(valued: &ValuedAccount, id: Uuid) -> Result<Uuid, ApiError> {
     valued
         .holding(id)
         .filter(|holding| holding.period_id == valued.current_period().id)
@@ -546,6 +558,7 @@ pub async fn view(
                 cash: money_string(&BigDecimal::zero()),
                 holdings: Vec::new(),
                 changes: Vec::new(),
+                vests: Vec::new(),
                 has_price_key,
             });
         };
@@ -598,6 +611,13 @@ pub async fn view(
                 note: change.note.clone(),
             })
             .collect();
+        // An account that left units x price has no schedule any more.
+        let vests = valued
+            .vests()
+            .iter()
+            .filter(|_| by_units)
+            .map(|vest| vest_service::response(&valued, vest, today))
+            .collect();
         let cash = if by_units {
             valued.cash(None)
         } else {
@@ -610,6 +630,7 @@ pub async fn view(
             cash: money_string(&cash),
             holdings,
             changes,
+            vests,
             has_price_key,
         })
     })

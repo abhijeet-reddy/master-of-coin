@@ -9,6 +9,7 @@ import {
   useNetWorthTotal,
   useRecentTransactions,
 } from '@/features/dashboard/hooks/useDashboardQueries';
+import { useDueVests } from '@/features/accounts/hooks/useVests';
 import { toNumber } from '@/lib/format';
 import { debtTotals } from '@/lib/debtCurrency';
 import { usePreferences } from '@/lib/preferences';
@@ -59,6 +60,7 @@ export function useStatusStrip(): StatusStripData {
   // Archived ones too: their recent spends need a currency to be judged.
   const accounts = useAccountsWithArchived();
   const people = usePeopleWithBalances();
+  const dueVests = useDueVests();
   const base = prefs.default_currency;
   const currencyOf = useMemo(() => {
     const byId = new Map((accounts.data ?? []).map((a) => [a.id, String(a.currency)] as const));
@@ -91,6 +93,7 @@ export function useStatusStrip(): StatusStripData {
         // Without a rate no spend can be called large.
         largeSpend: convert(LARGE_SPEND, savedCurrency, base, rates.data) ?? Infinity,
         owedToMe: people.data ? debtTotals(people.data.map((p) => p.balance)).owedToMe : undefined,
+        dueVests: dueVests.data,
         lastSync,
         fmt,
       }),
@@ -108,6 +111,7 @@ export function useStatusStrip(): StatusStripData {
     savedCurrency,
     rates.data,
     people.data,
+    dueVests.data,
     fmt,
   ]);
 }

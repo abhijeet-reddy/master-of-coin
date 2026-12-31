@@ -31,3 +31,4 @@ pub mod splitwise_integration;
 pub mod transactions;
 pub mod transfers;
 pub mod version;
+pub mod vests;

@@ -1,4 +1,4 @@
-import { MoreHorizontal, Pencil, Plus, Tag, Trash2 } from 'lucide-react';
+import { CalendarClock, MoreHorizontal, Pencil, Plus, Tag, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import type { Account, AccountHoldings, Holding, HoldingChange } from '@/api/types';
 import { RecordedAmounts } from '@/lib/RecordedAmounts';
@@ -32,6 +32,8 @@ import {
   RemoveHoldingDialog,
   StopUnitsDialog,
 } from './HoldingDialogs';
+import { UnvestedPanel } from './UnvestedPanel';
+import { ScheduleDialog } from './VestDialogs';
 import acc from './Accounts.module.css';
 import styles from './Units.module.css';
 
@@ -42,6 +44,7 @@ enum UnitDialog {
   Remove = 'remove',
   Cash = 'cash',
   Stop = 'stop',
+  Schedule = 'schedule',
 }
 
 interface DialogState {
@@ -90,6 +93,13 @@ export function UnitPanels({ account }: { account: Account }) {
         </Panel>
       </GridCell>
       <GridCell span={5} spanMd={12}>
+        <UnvestedPanel
+          query={query}
+          archived={archived}
+          onEdit={(holding) => show(UnitDialog.Schedule, holding)}
+        />
+      </GridCell>
+      <GridCell span={12}>
         <Panel title="Unit changes" flush>
           <PanelState query={query} skeleton={skeleton}>
             {(data) => <ChangeList changes={data.changes} currency={String(data.currency)} />}
@@ -134,6 +144,14 @@ function OpenDialog({
       return holding ? <ChangeUnitsDialog {...common} holding={holding} /> : null;
     case UnitDialog.Price:
       return holding ? <PriceDialog {...common} holding={holding} /> : null;
+    case UnitDialog.Schedule:
+      return holding ? (
+        <ScheduleDialog
+          {...common}
+          holding={holding}
+          vests={data.vests.filter((v) => v.holding_id === holding.id)}
+        />
+      ) : null;
     case UnitDialog.Remove:
       return holding ? <RemoveHoldingDialog {...common} holding={holding} /> : null;
   }
@@ -216,6 +234,12 @@ function HoldingRow({
         </MenuItem>
         <MenuItem icon={<Tag aria-hidden />} onSelect={() => show(UnitDialog.Price, h)}>
           Type a price
+        </MenuItem>
+        <MenuItem
+          icon={<CalendarClock aria-hidden />}
+          onSelect={() => show(UnitDialog.Schedule, h)}
+        >
+          Vesting schedule
         </MenuItem>
         <MenuSeparator />
         <MenuItem icon={<Trash2 aria-hidden />} danger onSelect={() => show(UnitDialog.Remove, h)}>

@@ -3,6 +3,7 @@ import { apiClient } from './client';
 import type {
   AccountHoldings,
   AddHoldingRequest,
+  DueVest,
   HoldingChangeRequest,
   InstrumentMatch,
   InstrumentPrice,
@@ -14,6 +15,8 @@ import type {
   ValueHistory,
   ValueMethod,
   ValuePreview,
+  VestAnswer,
+  VestRequest,
 } from './types/holding';
 
 /** Fetching a price can mean asking two sources, so allow longer than the usual 10 seconds. */
@@ -58,6 +61,22 @@ export async function removeHolding(holdingId: string): Promise<AccountHoldings>
 
 export async function setHoldingPrice(holdingId: string, price: string): Promise<AccountHoldings> {
   return (await apiClient.put<AccountHoldings>(`/holdings/${holdingId}/price`, { price })).data;
+}
+
+/** Every vest of a holding still to come; one left out is removed. */
+export async function setSchedule(
+  holdingId: string,
+  vests: VestRequest[]
+): Promise<AccountHoldings> {
+  return (await apiClient.put<AccountHoldings>(`/holdings/${holdingId}/vests`, { vests })).data;
+}
+
+export async function getDueVests(): Promise<DueVest[]> {
+  return (await apiClient.get<DueVest[]>('/vests/due')).data;
+}
+
+export async function answerVest(vestId: string, answer: VestAnswer): Promise<AccountHoldings> {
+  return (await apiClient.post<AccountHoldings>(`/vests/${vestId}/answer`, answer)).data;
 }
 
 export async function refreshPrices(accountId: string): Promise<PriceRefreshReport> {

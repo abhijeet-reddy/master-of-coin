@@ -15,7 +15,7 @@ pub use bank_provider_type::BankProviderType;
 pub use budget_period::BudgetPeriod;
 pub use confidence_level::ConfidenceLevel;
 pub use currency_code::CurrencyCode;
-pub use holding_types::{HoldingChangeKind, HoldingKind, PriceSourceType, ValueMethod};
+pub use holding_types::{HoldingChangeKind, HoldingKind, PriceSourceType, ValueMethod, VestStatus};
 pub use investment_provider_type::InvestmentProviderType;
 pub use job_types::{JobStatus, JobType};
 pub use split_provider_type::SplitProviderType;

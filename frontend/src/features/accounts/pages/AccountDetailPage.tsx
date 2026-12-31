@@ -14,6 +14,7 @@ import {
   ValueHistoryPanel,
 } from '../components/DetailPanels';
 import { UnitPanels } from '../components/UnitPanels';
+import { VestBanner } from '../components/VestBanner';
 import {
   useAccount,
   useBankProviders,
@@ -55,6 +56,7 @@ function AccountDetailView() {
 
   return (
     <div className={styles.page}>
+      {isUnitAccount(a) ? <VestBanner accountId={a.id} /> : null}
       <PanelGrid>
         <GridCell span={4} spanMd={12}>
           <SummaryPanel account={a} converted={convertedOf(converted)} base={base} />

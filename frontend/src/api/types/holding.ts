@@ -19,6 +19,7 @@ export enum HoldingChangeKind {
   Sell = 'SELL',
   Correction = 'CORRECTION',
   Cash = 'CASH',
+  Vest = 'VEST',
 }
 
 export enum PriceSourceType {
@@ -97,8 +98,47 @@ export interface AccountHoldings {
   holdings: Holding[];
   /** Newest first. */
   changes: HoldingChange[];
+  /** Units still to arrive, soonest first. In no balance. */
+  vests: Vest[];
   has_price_key: boolean;
 }
+
+/** Units that arrive on a later day, not answered yet. */
+export interface Vest {
+  id: string;
+  holding_id: string;
+  symbol: string;
+  grant_name: string | null;
+  day: string;
+  units: string;
+  /** "Not yet" was answered: the day to ask again. */
+  ask_again_on: string | null;
+  /** Its day has come, so the user is asked how many arrived. */
+  due: boolean;
+}
+
+/** `GET /vests/due` */
+export interface DueVest extends Vest {
+  account_id: string;
+  account_name: string;
+  currency: CurrencyCode;
+  /** The cash recorded in the account. */
+  cash: string;
+}
+
+export interface VestRequest {
+  /** Absent for a new one. */
+  id?: string;
+  day: string;
+  units: string;
+  grant_name?: string;
+}
+
+export type VestAnswer =
+  /** `cash` is the account's new total. Absent leaves it as it is. */
+  | { answer: 'RECEIVED'; units: string; cash?: string }
+  | { answer: 'NOT_YET'; ask_again_on: string }
+  | { answer: 'NOT_VESTED' };
 
 export interface HoldingRequest extends InstrumentMatch {
   units: string;

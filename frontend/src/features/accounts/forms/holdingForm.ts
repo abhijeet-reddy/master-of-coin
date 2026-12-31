@@ -50,7 +50,8 @@ export type HoldingErrors = Partial<Record<keyof HoldingValues, string>>;
 export function holdingErrors(v: HoldingValues): HoldingErrors {
   const out: HoldingErrors = {};
   if (!v.instrument) out.instrument = 'Find what you hold, then pick it from the list';
-  if (!isPositive(v.units)) out.units = UNITS_ERROR;
+  // 0 is for a grant of which nothing has vested yet.
+  if (!isUnits(v.units)) out.units = UNITS_ERROR;
   if (needsPrice(v) && !isPositive(v.price)) out.price = PRICE_ERROR;
   if (v.cash.trim() && !isCash(v.cash)) out.cash = CASH_ERROR;
   return out;

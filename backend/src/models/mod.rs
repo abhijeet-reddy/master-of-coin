@@ -34,6 +34,7 @@ pub mod transaction_split;
 pub mod transfer;
 pub mod user;
 pub mod user_preferences;
+pub mod vest;
 
 // Re-export base models
 pub use account::{Account, CreateAccount, UpdateAccount};

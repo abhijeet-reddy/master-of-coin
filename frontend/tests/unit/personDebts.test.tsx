@@ -110,6 +110,14 @@ describe('people with debts in two currencies', () => {
     expect(requested).not.toContain('/transactions');
   });
 
+  it.each(['/people', '/people/p1'])('says which way each currency runs on %s', async (path) => {
+    answerRates({ INR: '0.011' });
+    open(path);
+    expect(await screen.findByText('Owes you €900.00')).toBeTruthy();
+    expect(screen.getByText('You owe ₹20,000.00')).toBeTruthy();
+    expect(document.body.textContent).not.toContain('₹20,000.00 + €900.00');
+  });
+
   it('offers no way to settle from the list menu', async () => {
     answerRates({ INR: '0.011' });
     open('/people');

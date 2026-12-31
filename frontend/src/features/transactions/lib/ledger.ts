@@ -127,6 +127,64 @@ export function userShare(amount: number, splitAmounts: readonly (string | numbe
   return round2(Math.max(Math.abs(amount) - others, 0));
 }
 
+export interface SplitLines {
+  /** The user's part of the money; null when none of it is theirs. */
+  own: { label: string; amount: number } | null;
+  others: { id: string; label: string; amount: number }[];
+  /** What the lines add up to; null when they don't: a share and the debt for it are one sum. */
+  total: number | null;
+  /** How many people the total is divided between. */
+  people: number;
+}
+
+/**
+ * A transaction's split in words (#380). Someone else paid: the split's sign says who owes
+ * whom. The user paid: the others owe their part. Money that came in was paid back.
+ */
+export function splitLines(
+  tx: Pick<Transaction, 'amount' | 'splits' | 'debt_metadata'>,
+  people: LedgerContext['people']
+): SplitLines | null {
+  const splits = tx.splits ?? [];
+  if (!splits.length) return null;
+  const amount = toNumber(tx.amount);
+  const size = round2(Math.abs(amount));
+  const others = (label: (name: string, split: number) => string) =>
+    splits.map((s) => ({
+      id: s.id,
+      label: label(splitPersonName(s, people), toNumber(s.amount)),
+      amount: Math.abs(toNumber(s.amount)),
+    }));
+
+  if (tx.debt_metadata) {
+    return {
+      own: { label: 'Your share', amount: size },
+      others: others((name, split) => (split < 0 ? `You owe ${name}` : `${name} owes you`)),
+      total: null,
+      people: splits.length + 1,
+    };
+  }
+  const rest = userShare(
+    amount,
+    splits.map((s) => s.amount)
+  );
+  if (amount > 0) {
+    const own = rest > 0 ? { label: 'The rest is yours', amount: rest } : null;
+    return {
+      own,
+      others: others((name) => `${name} paid you back`),
+      total: size,
+      people: splits.length + (own ? 1 : 0),
+    };
+  }
+  return {
+    own: { label: 'You', amount: rest },
+    others: others((name) => `${name} owes you`),
+    total: size,
+    people: splits.length + 1,
+  };
+}
+
 /**
  * Split `total` equally between the user and `people` others, in cents.
  * Returns the others' shares; remainder pennies go to the others in order

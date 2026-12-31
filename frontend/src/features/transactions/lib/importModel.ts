@@ -104,11 +104,14 @@ export function editSelected(
   return next;
 }
 
-/** Valid rows start selected, unless they look like a transaction the user already has. */
+/**
+ * Valid rows start selected, unless they look like a transaction the user already has, or are
+ * still pending at the bank.
+ */
 export function defaultSelection(rows: readonly ParsedTransaction[]): Set<string> {
   return new Set(
     rows
-      .filter((r) => r.is_valid && !r.is_potential_duplicate && !hasMatches(r))
+      .filter((r) => r.is_valid && !r.is_potential_duplicate && !r.is_pending && !hasMatches(r))
       .map((r) => r.temp_id)
   );
 }

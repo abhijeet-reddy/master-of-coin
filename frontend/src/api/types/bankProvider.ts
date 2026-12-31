@@ -56,7 +56,12 @@ export interface FetchedBankTransaction {
   merchant_name: string | null;
   category: string | null;
   already_imported: boolean;
+  /** The bank has not settled this payment yet. */
+  pending: boolean;
 }
+
+/** Whether the bank told us about its pending payments: `UNSUPPORTED` banks never do. */
+export type PendingStatus = 'AVAILABLE' | 'UNSUPPORTED' | 'FAILED';
 
 /** Balance information from the bank provider */
 export interface BankBalanceInfo {
@@ -70,7 +75,10 @@ export interface BankBalanceInfo {
 export interface BankSyncSummary {
   total_fetched: number;
   already_imported: number;
+  /** Settled and not imported. */
   new_transactions: number;
+  /** Pending at the bank and not imported. */
+  pending: number;
 }
 
 /** The full bank sync report stored in job result */
@@ -83,6 +91,8 @@ export interface BankSyncReport {
   balance: BankBalanceInfo | null;
   transactions: FetchedBankTransaction[];
   summary: BankSyncSummary;
+  /** Null on reports from before pending payments were read. */
+  pending_status: PendingStatus | null;
 }
 
 /** Response for GET /bank-providers/sync/:job_id */
@@ -160,12 +170,45 @@ export interface BankImportReport {
   items: BankImportItem[];
 }
 
+export interface PendingPayment {
+  title: string;
+  amount: string;
+  currency: string;
+  date: string;
+  /** The transaction in the ledger that already is this payment. */
+  ledger_transaction: { id: string; title: string } | null;
+}
+
+/** Payments the bank has not settled. The figures are null when they are not known, never 0. */
+export interface BankPending {
+  status: PendingStatus;
+  count: number | null;
+  /** Also null when a payment is in another currency than the balance. */
+  total: string | null;
+  /** Newest first. */
+  payments: PendingPayment[] | null;
+}
+
+/** The ledger against the bank, without the pending payments. */
+export interface BankComparison {
+  ledger: string;
+  /** Bank minus ledger. For `UNCERTAIN` the plain difference of the two balances. */
+  difference: string;
+  /** `UNCERTAIN`: the bank's figures don't tell whether its balance counts pending payments. */
+  status: 'IN_SYNC' | 'DIFFERENT' | 'UNCERTAIN';
+  /** `UNCERTAIN` only: the pending payments would account for the whole difference. */
+  explained_by_pending: boolean;
+}
+
 /** Response for GET /bank-providers/:id/balance */
 export interface BankBalanceResponse {
   current: string;
   available: string | null;
   currency: string;
+  /** When the bank data was read; it can be up to an hour old. */
   updated_at: string;
+  pending: BankPending;
+  comparison: BankComparison;
 }
 
 /** External bank account from provider (for linking) */

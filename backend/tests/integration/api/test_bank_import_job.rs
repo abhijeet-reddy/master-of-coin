@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use uuid::Uuid;
 
-fn row(id: &str, title: &str, amount: &str) -> Value {
+pub(super) fn row(id: &str, title: &str, amount: &str) -> Value {
     json!({ "external_transaction_id": id, "title": title, "amount": amount, "date": DAY })
 }
 
@@ -58,7 +58,7 @@ impl Bank {
     }
 
     /// Queue an import and return its job id.
-    async fn queue(&self, sync_job: Uuid, rows: Vec<Value>, links: &[(&str, Uuid)]) -> Uuid {
+    pub async fn queue(&self, sync_job: Uuid, rows: Vec<Value>, links: &[(&str, Uuid)]) -> Uuid {
         let links: Vec<Value> = links
             .iter()
             .map(|(id, txn)| json!({ "external_transaction_id": id, "transaction_id": txn }))
@@ -79,7 +79,7 @@ impl Bank {
     }
 
     /// Do what the worker does with a queued job, then read it back through the API.
-    async fn work(&self, job_id: Uuid) -> Value {
+    pub async fn work(&self, job_id: Uuid) -> Value {
         let pool = get_test_db_pool();
         let job = BackgroundJobRepository::update_running(&pool, job_id).unwrap();
         match bank_import_service::run_job(&pool, None, job.id, job.user_id, job.input).await {

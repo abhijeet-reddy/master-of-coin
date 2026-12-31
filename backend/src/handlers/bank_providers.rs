@@ -12,6 +12,7 @@ use crate::{
     auth::context::AuthContext,
     errors::ApiError,
     models::{
+        OperationType, ResourceType,
         background_job::NewBackgroundJob,
         bank_provider::{
             BankAuthUrlResponse, BankProviderResponse, BankSyncImportRequest, BankSyncRequest,
@@ -346,6 +347,9 @@ pub async fn import_transactions(
 
 /// Fetch current balance from the bank provider.
 ///
+/// With the payments still pending at the bank, and how the ledger compares without them.
+/// The payments themselves are only listed for a key that may read transactions.
+///
 /// GET /api/v1/bank-providers/:id/balance
 pub async fn get_balance(
     State(state): State<AppState>,
@@ -362,7 +366,13 @@ pub async fn get_balance(
         return Err(ApiError::NotFound("Bank provider not found".to_string()));
     }
 
-    bank_sync_service::fetch_balance(&state.db, &state.bank_providers, &provider_record).await
+    let mut balance =
+        bank_sync_service::fetch_balance(&state.db, &state.bank_providers, &provider_record)
+            .await?;
+    if !auth_context.has_permission(ResourceType::Transactions, OperationType::Read) {
+        balance.pending.payments = None;
+    }
+    Ok(Json(balance))
 }
 
 /// List external bank accounts from the provider (for linking).

@@ -56,6 +56,8 @@ pub struct BankBalance {
     pub current: BigDecimal,
     /// Available balance (may differ from current due to pending transactions)
     pub available: Option<BigDecimal>,
+    /// Arranged overdraft limit, which `available` may include
+    pub overdraft: Option<BigDecimal>,
     /// ISO 4217 currency code
     pub currency: String,
     /// When this balance was last updated
@@ -108,6 +110,11 @@ pub enum BankProviderError {
     /// `503 provider_error`). Retried with backoff; the user is not asked to act.
     #[error("The bank is temporarily unavailable. Try the sync again later.")]
     ProviderUnavailable,
+
+    /// The bank does not offer this data at all (TrueLayer `501
+    /// endpoint_not_supported`). Never retried.
+    #[error("This bank does not share this information.")]
+    NotSupported,
 }
 
 impl BankProviderError {

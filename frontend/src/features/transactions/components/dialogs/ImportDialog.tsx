@@ -257,6 +257,7 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
   const matched = imp.rows.length - plain.length;
   const open = imp.rows.filter((r) => hasMatches(r) && !choices[r.temp_id]).length;
   const dupes = imp.rows.filter((r) => r.is_potential_duplicate).length;
+  const pending = imp.rows.filter((r) => r.is_pending).length;
 
   return (
     <div className={styles.form}>
@@ -322,6 +323,12 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
         <FormAlert kind={AlertKind.Warn}>
           {dupes} {dupes === 1 ? 'row looks' : 'rows look'} like a transaction you already have.
           They start unticked.
+        </FormAlert>
+      ) : null}
+      {pending > 0 ? (
+        <FormAlert kind={AlertKind.Info}>
+          {pending} {pending === 1 ? 'payment is' : 'payments are'} still pending at the bank and{' '}
+          {pending === 1 ? 'starts' : 'start'} unticked. The amount can change before it settles.
         </FormAlert>
       ) : null}
       {s.invalid > 0 ? (
@@ -443,6 +450,7 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
                         ) : (
                           <Badge>Out</Badge>
                         )}
+                        {r.is_pending ? <Badge tone={Tone.Warn}>Pending</Badge> : null}
                         {r.is_potential_duplicate ? (
                           <Badge tone={Tone.Warn}>
                             Duplicate

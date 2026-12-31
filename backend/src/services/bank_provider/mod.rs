@@ -132,6 +132,28 @@ pub trait BankProvider: Send + Sync {
         to: DateTime<Utc>,
     ) -> Result<Vec<BankTransaction>, BankProviderError>;
 
+    /// Fetch the payments of a bank account that have not settled yet
+    ///
+    /// The provider returns all of them, there is no date range.
+    /// [`Self::fetch_transactions`] never includes them.
+    ///
+    /// # Arguments
+    ///
+    /// * `access_token` - Valid access token
+    /// * `account_id` - Provider-specific account ID
+    ///
+    /// # Returns
+    ///
+    /// The pending transactions, or [`BankProviderError::NotSupported`] when the bank
+    /// does not share them
+    async fn fetch_pending_transactions(
+        &self,
+        _access_token: &str,
+        _account_id: &str,
+    ) -> Result<Vec<BankTransaction>, BankProviderError> {
+        Err(BankProviderError::NotSupported)
+    }
+
     /// Fetch balance for a specific bank account
     ///
     /// # Arguments

@@ -161,6 +161,31 @@ const BALANCE = {
   currency: "EUR",
   updated_at: NOW,
 };
+/** The same at a bank with a payment that has not settled (#368). */
+const COMPARED = {
+  ...BALANCE,
+  comparison: {
+    ledger: "1234567.89",
+    difference: "2234567.89",
+    status: "DIFFERENT",
+    explained_by_pending: false,
+  },
+  pending: {
+    status: "AVAILABLE",
+    count: 1,
+    total: "-1234567.89",
+    payments: [
+      {
+        title:
+          "Supercalifragilisticexpialidocious Furniture and Kitchens Limited",
+        amount: "-1234567.89",
+        currency: "EUR",
+        date: NOW,
+        ledger_transaction: null,
+      },
+    ],
+  },
+};
 
 test("account: the bank comparison is whole at every width (#268)", async ({
   authenticatedPage: page,
@@ -191,13 +216,21 @@ test("account: the bank comparison is whole at every width (#268)", async ({
       }),
     );
     await page.route(/\/bank-providers\/[^/]+\/balance$/, (route) =>
-      route.fulfill({ json: BALANCE }),
+      route.fulfill({ json: COMPARED }),
     );
     await page.route(/\/bank-providers\/[^/]+\/accounts$/, (route) =>
       route.fulfill({ json: [] }),
     );
     await page.goto(`/accounts/${account.id}`);
-    await expectWhole(page, "Drift", 3);
+    await expectWhole(page, "Drift", 4);
+    const list = page.getByRole("list", { name: "Pending payments" });
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: 800 });
+      expect(
+        await list.evaluate((ul) => ul.scrollWidth - ul.clientWidth),
+        `pending payments too wide at ${width}px`,
+      ).toBeLessThanOrEqual(0);
+    }
     expectNoConsoleErrors(errors);
   } finally {
     await removeAccount(page, account.id);

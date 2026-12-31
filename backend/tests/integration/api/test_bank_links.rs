@@ -46,7 +46,11 @@ pub(super) async fn connect(user_id: Uuid, account_id: Uuid) -> Uuid {
 
 impl Bank {
     pub async fn new(label: &str) -> Self {
-        let server = create_test_server().await;
+        Self::with_server(create_test_server().await, label).await
+    }
+
+    /// The same on a server of the test's own.
+    pub async fn with_server(server: TestServer, label: &str) -> Self {
         let suffix = format!("{label}_{}", Utc::now().timestamp_nanos_opt().unwrap());
         let auth = register_unique_test_user(&server, &suffix).await;
         let cleanup = UserCleanup {

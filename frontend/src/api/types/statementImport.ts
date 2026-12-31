@@ -16,6 +16,8 @@ export interface ParsedTransaction {
   duplicate_match?: DuplicateMatch;
   /** Bank rows only: existing transactions this row may already be, best first. */
   matches?: BankMatchCandidate[];
+  /** Bank rows only: the bank has not settled this payment yet. */
+  is_pending?: boolean;
 }
 
 /** An existing transaction with the same amount on the same account. */

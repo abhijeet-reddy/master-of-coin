@@ -100,11 +100,37 @@ struct TrueLayerTransaction {
     transaction_category: Option<String>,
 }
 
+impl From<TrueLayerTransaction> for BankTransaction {
+    fn from(t: TrueLayerTransaction) -> Self {
+        let timestamp = DateTime::parse_from_rfc3339(&t.timestamp)
+            .map(|dt| dt.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
+
+        let amount = BigDecimal::from_str(&format!("{:.2}", t.amount))
+            .unwrap_or_else(|_| BigDecimal::from(0));
+
+        BankTransaction {
+            transaction_id: t.transaction_id,
+            description: t
+                .description
+                .unwrap_or_else(|| "No description".to_string()),
+            amount,
+            currency: t.currency,
+            timestamp,
+            transaction_type: t.transaction_type,
+            merchant_name: t.merchant_name,
+            category: t.transaction_category,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct TrueLayerBalance {
     current: f64,
     #[serde(default)]
     available: Option<f64>,
+    #[serde(default)]
+    overdraft: Option<f64>,
     currency: String,
     #[serde(default)]
     update_timestamp: Option<String>,
@@ -221,7 +247,8 @@ impl TrueLayerProvider {
 /// - `403 access_denied`: the consent expired or was revoked (the bank's own
 ///   code, e.g. `U028` "SCA Active check failed", sits inside it). Not
 ///   retryable; the user has to reconnect.
-/// - `5xx` (e.g. `503 provider_error`) and `429`: transient, retried later.
+/// - `501 endpoint_not_supported`: the bank does not offer this data.
+/// - other `5xx` (e.g. `503 provider_error`) and `429`: transient, retried later.
 ///
 /// The raw body is logged here, on the server only; the returned variants that
 /// reach the user carry readable text instead.
@@ -239,6 +266,7 @@ pub fn classify_data_api_error(status: u16, body: &str) -> BankProviderError {
         }
         (401, _) => BankProviderError::AuthenticationFailed(format!("HTTP 401: {}", body)),
         (429, _) => BankProviderError::RateLimited(None),
+        (501, Some("endpoint_not_supported")) => BankProviderError::NotSupported,
         (500..=599, _) => BankProviderError::ProviderUnavailable,
         _ => BankProviderError::ApiError(format!(
             "HTTP {}: {}",
@@ -560,33 +588,21 @@ impl BankProvider for TrueLayerProvider {
         let wrapper: TrueLayerResultsWrapper<TrueLayerTransaction> =
             self.authenticated_get(access_token, &url).await?;
 
-        let transactions = wrapper
-            .results
-            .into_iter()
-            .map(|t| {
-                let timestamp = DateTime::parse_from_rfc3339(&t.timestamp)
-                    .map(|dt| dt.with_timezone(&Utc))
-                    .unwrap_or_else(|_| Utc::now());
+        Ok(wrapper.results.into_iter().map(Into::into).collect())
+    }
 
-                let amount = BigDecimal::from_str(&format!("{:.2}", t.amount))
-                    .unwrap_or_else(|_| BigDecimal::from(0));
+    async fn fetch_pending_transactions(
+        &self,
+        access_token: &str,
+        account_id: &str,
+    ) -> Result<Vec<BankTransaction>, BankProviderError> {
+        let url = self.data_url(&format!("/accounts/{}/transactions/pending", account_id));
+        tracing::info!("Fetching TrueLayer pending transactions from {}", url);
 
-                BankTransaction {
-                    transaction_id: t.transaction_id,
-                    description: t
-                        .description
-                        .unwrap_or_else(|| "No description".to_string()),
-                    amount,
-                    currency: t.currency,
-                    timestamp,
-                    transaction_type: t.transaction_type,
-                    merchant_name: t.merchant_name,
-                    category: t.transaction_category,
-                }
-            })
-            .collect();
+        let wrapper: TrueLayerResultsWrapper<TrueLayerTransaction> =
+            self.authenticated_get(access_token, &url).await?;
 
-        Ok(transactions)
+        Ok(wrapper.results.into_iter().map(Into::into).collect())
     }
 
     async fn fetch_balance(
@@ -610,16 +626,14 @@ impl BankProvider for TrueLayerProvider {
             .map(|dt| dt.with_timezone(&Utc))
             .unwrap_or_else(Utc::now);
 
-        let current = BigDecimal::from_str(&format!("{:.2}", balance.current))
-            .unwrap_or_else(|_| BigDecimal::from(0));
-
-        let available = balance.available.map(|a| {
-            BigDecimal::from_str(&format!("{:.2}", a)).unwrap_or_else(|_| BigDecimal::from(0))
-        });
+        let cents = |amount: f64| {
+            BigDecimal::from_str(&format!("{:.2}", amount)).unwrap_or_else(|_| BigDecimal::from(0))
+        };
 
         Ok(BankBalance {
-            current,
-            available,
+            current: cents(balance.current),
+            available: balance.available.map(cents),
+            overdraft: balance.overdraft.map(cents),
             currency: balance.currency,
             updated_at,
         })

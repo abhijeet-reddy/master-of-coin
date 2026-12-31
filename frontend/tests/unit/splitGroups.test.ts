@@ -199,6 +199,9 @@ const baseForm = {
   split_group_id: '',
   splits: [] as { person_id: string; amount: string }[],
   participants: [] as never[],
+  payment: false,
+  payment_person_id: '',
+  payment_several: false,
   user_index: -1,
 };
 
@@ -346,6 +349,9 @@ describe('planSubmit with a split group', () => {
     split_group_id: '',
     splits: [],
     participants: [],
+    payment: false,
+    payment_person_id: '',
+    payment_several: false,
     user_index: -1,
   };
 

@@ -1,9 +1,18 @@
-import { ArrowLeftRight, Copy, Pencil, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  Copy,
+  HandCoins,
+  Pencil,
+  RefreshCw,
+  RotateCcw,
+  Trash2,
+} from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { Transaction } from '@/api/types';
 import { Button, ButtonVariant, IconButton } from '@/ui';
 import { useTxDialogs } from '../hooks/txDialogs';
+import { canChangeKind } from '../lib/ledger';
 import { useRestore, useSplitSync, type MismatchResult } from '../hooks/useTxMutations';
 import { SplitMismatchDialog } from './dialogs/SplitMismatchDialog';
 import styles from './Transactions.module.css';
@@ -46,10 +55,15 @@ export function TxDetailActions({ tx, onDeleted }: { tx: Transaction; onDeleted?
             Duplicate
           </Button>
         ) : null}
-        {!tx.transfer_info && !tx.debt_metadata && !tx.parts?.length ? (
-          <Button icon={<ArrowLeftRight aria-hidden />} onClick={() => dialogs.openConvert(tx)}>
-            Convert to transfer
-          </Button>
+        {canChangeKind(tx) ? (
+          <>
+            <Button icon={<HandCoins aria-hidden />} onClick={() => dialogs.openMarkPayment(tx)}>
+              Mark as payment
+            </Button>
+            <Button icon={<ArrowLeftRight aria-hidden />} onClick={() => dialogs.openConvert(tx)}>
+              Convert to transfer
+            </Button>
+          </>
         ) : null}
         {tx.splits?.length ? (
           <IconButton

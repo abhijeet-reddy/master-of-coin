@@ -13,6 +13,8 @@ export interface SplitMatchRow {
   date: string;
   account_id?: string;
   splits?: { person_id: string; amount: number }[];
+  /** It is saved as a payment. */
+  is_payment?: boolean;
   /** Instead of `account_id` and `splits`, for something someone else paid. */
   paid_by_other?: {
     payer_person_id: string;

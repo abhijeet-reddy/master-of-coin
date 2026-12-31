@@ -149,7 +149,7 @@ export function buildAlerts(input: AlertInputs): StripAlert[] {
   }
 
   for (const t of input.recent ?? []) {
-    if (t.transfer_info) continue;
+    if (t.transfer_info || t.payment) continue;
     const currency = txCurrency(t, (id) => input.currencyOf?.(id));
     // No known currency or no rate: its size can't be judged, so no alert (#382).
     const inBase = currency ? convert(t.amount, currency, base, input.rates) : null;

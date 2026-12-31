@@ -19,7 +19,7 @@ import {
   Tone,
 } from '@/ui';
 import { useRestore } from '../hooks/useTxMutations';
-import { ledgerRow, otherLeg, splitLines, type LedgerContext } from '../lib/ledger';
+import { ledgerRow, otherLeg, splitLines, type LedgerContext, type LedgerRow } from '../lib/ledger';
 import { partViews, UNCATEGORISED_NAME, type PartView } from '../lib/parts';
 import { SplitSyncBadge } from './SplitSyncBadge';
 import { TxBadges } from './TxBadges';
@@ -35,6 +35,13 @@ const TAPE = [
   'var(--viz-cat-6)',
   'var(--viz-cat-7)',
 ];
+
+function moneyWord({ amount, payment, transfer }: LedgerRow): string {
+  const out = amount < 0;
+  if (payment) return out ? 'Payment sent' : 'Payment received';
+  if (transfer) return out ? 'Transfer out' : 'Transfer in';
+  return out ? 'Money out' : 'Money in';
+}
 const sw = (c: string) => ({ '--c': c }) as CSSProperties;
 
 /** The transaction's full picture; shared by the drawer and `/transactions/:id`. */
@@ -90,7 +97,7 @@ export function TxDetail({ tx, ctx }: { tx: Transaction; ctx: LedgerContext }) {
       <div className={styles.ddAmt}>
         <p className={styles.kicker}>
           {out ? <ArrowUpRight aria-hidden /> : <ArrowDownLeft aria-hidden />}
-          {row.transfer ? (out ? 'Transfer out' : 'Transfer in') : out ? 'Money out' : 'Money in'}
+          {moneyWord(row)}
         </p>
         <div className={styles.ddFig}>
           <Money {...lead} sign={SignDisplay.Always} size={MoneySize.Large} converted={null} />
@@ -112,16 +119,27 @@ export function TxDetail({ tx, ctx }: { tx: Transaction; ctx: LedgerContext }) {
       </div>
 
       <dl className={styles.kv}>
-        <dt>Category</dt>
-        <dd>
-          {row.uncategorised ? (
-            <Uncategorised text={row.categoryText} />
-          ) : row.transfer ? (
-            'Transfer'
-          ) : (
-            (row.categoryText ?? UNCATEGORISED_NAME)
-          )}
-        </dd>
+        {row.payment ? (
+          <>
+            <dt>{row.payment.into ? 'From' : 'To'}</dt>
+            <dd>{row.payment.person ?? 'Not recorded'}</dd>
+            <dt>In reports</dt>
+            <dd>Not income or spending</dd>
+          </>
+        ) : (
+          <>
+            <dt>Category</dt>
+            <dd>
+              {row.uncategorised ? (
+                <Uncategorised text={row.categoryText} />
+              ) : row.transfer ? (
+                'Transfer'
+              ) : (
+                (row.categoryText ?? UNCATEGORISED_NAME)
+              )}
+            </dd>
+          </>
+        )}
         <dt>Account</dt>
         <dd>
           {tx.debt_metadata ? (
@@ -196,7 +214,7 @@ export function TxDetail({ tx, ctx }: { tx: Transaction; ctx: LedgerContext }) {
         <section className={styles.sec} aria-labelledby={`split-${tx.id}`}>
           <div className={styles.secHead}>
             <h4 id={`split-${tx.id}`} className={styles.phTitle}>
-              Split
+              {row.payment ? 'Settles' : 'Split'}
             </h4>
             {split.total !== null ? (
               <span className={styles.micro}>

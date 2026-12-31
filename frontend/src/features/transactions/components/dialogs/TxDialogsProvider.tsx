@@ -18,6 +18,9 @@ const TransferDialog = lazy(() =>
 const ConvertDialog = lazy(() =>
   import('./ConvertDialog').then((m) => ({ default: m.ConvertDialog }))
 );
+const MarkAsPaymentDialog = lazy(() =>
+  import('./MarkAsPaymentDialog').then((m) => ({ default: m.MarkAsPaymentDialog }))
+);
 const ImportDialog = lazy(() =>
   import('./ImportDialog').then((m) => ({ default: m.ImportDialog }))
 );
@@ -44,6 +47,7 @@ export function TxDialogsProvider({ children }: { children: ReactNode }) {
       openDuplicate: (tx) => show({ kind: TxDialog.Duplicate, tx }),
       openTransfer: (accountId) => show({ kind: TxDialog.Transfer, accountId }),
       openConvert: (tx) => show({ kind: TxDialog.Convert, tx }),
+      openMarkPayment: (tx) => show({ kind: TxDialog.MarkPayment, tx }),
       openImport: (accountId) => show({ kind: TxDialog.Import, accountId }),
       confirmDelete: (tx, onDone) => show({ kind: TxDialog.Delete, tx, onDone }),
     };
@@ -80,6 +84,14 @@ export function TxDialogsProvider({ children }: { children: ReactNode }) {
             ) : null}
             {state.kind === TxDialog.Convert && state.tx ? (
               <ConvertDialog
+                key={key}
+                open={state.open}
+                onOpenChange={onOpenChange}
+                tx={state.tx}
+              />
+            ) : null}
+            {state.kind === TxDialog.MarkPayment && state.tx ? (
+              <MarkAsPaymentDialog
                 key={key}
                 open={state.open}
                 onOpenChange={onOpenChange}

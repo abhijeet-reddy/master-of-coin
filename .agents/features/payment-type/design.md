@@ -18,7 +18,7 @@ A payment is an ordinary transaction whose splits add up to its whole amount, pl
 - **No category** is asked for or shown, and a payment is never marked as uncategorised.
 - **Unlinked people** are named, with a Connect button.
 - **Splitwise and SplitPro** ask the same question as for any split (#365).
-- **Mark as payment** is next to Convert to transfer, in the row menu and the drawer. Account, amount and date stay. A person whose name is in the title is offered as a button and never filled in.
+- **Mark as payment** is next to Convert to transfer, in the row menu and the drawer. Like that, it is not offered for a transaction divided between categories. Account, amount and date stay. A person whose name is in the title is offered as a button and never filled in.
 - Changing Type on an edit turns a payment back into an expense or income.
 
 ## 3. Database

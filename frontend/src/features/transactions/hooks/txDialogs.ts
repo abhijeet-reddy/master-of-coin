@@ -8,6 +8,7 @@ export enum TxDialog {
   Duplicate = 'duplicate',
   Transfer = 'transfer',
   Convert = 'convert',
+  MarkPayment = 'mark-payment',
   Import = 'import',
   Delete = 'delete',
 }
@@ -28,6 +29,7 @@ export interface TxDialogsApi {
   openDuplicate: (tx: Transaction) => void;
   openTransfer: (accountId?: string) => void;
   openConvert: (tx: Transaction) => void;
+  openMarkPayment: (tx: Transaction) => void;
   openImport: (accountId?: string) => void;
   /** `onDeleted` runs after the delete succeeds (e.g. leave the detail page). */
   confirmDelete: (tx: Transaction, onDeleted?: () => void) => void;

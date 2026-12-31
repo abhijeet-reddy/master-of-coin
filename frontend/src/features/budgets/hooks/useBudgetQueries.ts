@@ -5,11 +5,13 @@ import { getBudget, getBudgetRanges, getBudgets } from '@/api/budgets';
 import { getCategories } from '@/api/categories';
 import { keys } from '@/api/keys';
 import { getAllTransactions } from '@/api/transactions';
-import type { BudgetFilters, QueryParams } from '@/api/types';
+import type { BudgetFilters, QueryParams, Transaction } from '@/api/types';
 import { useShownBudgets } from '@/lib/useShownBudgets';
 import { allDeleted, dropDeleted, scopeOf, type BudgetScope } from '../lib/budgetScope';
 
 const MINUTE = 60_000;
+
+const withoutPayments = (rows: Transaction[]) => rows.filter((tx) => !tx.payment);
 
 export const useBudgets = () =>
   useShownBudgets(useQuery({ queryKey: keys.budgets.list(), queryFn: getBudgets }));
@@ -110,6 +112,8 @@ export function usePeriodSpend(
   return useQuery({
     queryKey: keys.transactions.complete(params),
     queryFn: () => getAllTransactions(params),
+    // A payment to somebody is not spending (#364), so the server doesn't count it either.
+    select: withoutPayments,
     enabled: !!window && ready && !nothingToCount,
     placeholderData: keepPreviousData,
   });

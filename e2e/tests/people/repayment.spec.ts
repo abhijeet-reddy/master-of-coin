@@ -63,7 +63,7 @@ test.describe("Repayments", () => {
     const account = await spendAccount(page);
 
     const d = await openAdd(page);
-    await d.getByRole("radio", { name: "Money in" }).check();
+    await d.getByRole("radio", { name: "Income" }).check();
     await d.getByLabel("Account").click();
     await page.getByRole("option", { name: new RegExp(`^${account.name}`) }).first().click();
     await d.getByLabel("Title").fill(title);

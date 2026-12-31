@@ -11,6 +11,15 @@ import { txCurrency, type TxCurrencySource } from '@/lib/txCurrency';
 import { localDay } from './datetime';
 import { categoryText, countedAmount, needsCategory } from './parts';
 
+/** Money between the user and other people, in words (#364). */
+export interface PaymentView {
+  into: boolean;
+  /** Who sent or received it; null when that was not recorded. */
+  person: string | null;
+  /** Whose balances it settled, when that isn't simply the person's own. */
+  settles: string[] | null;
+}
+
 export interface LedgerRow {
   tx: Transaction;
   amount: number;
@@ -27,7 +36,9 @@ export interface LedgerRow {
   uncategorised: boolean;
   /** What it adds to the totals of its list, when that is not the whole amount (#348). */
   counted: number | null;
+  /** Null for a payment, which nobody shared. */
   split: { name: string; count: number; othersTotal: number } | null;
+  payment: PaymentView | null;
   transfer: { direction: 'to' | 'from'; account: string } | null;
   paidBy: string | null;
   hasNote: boolean;
@@ -76,6 +87,26 @@ export const rowCurrency = (
   }
 ): string => txCurrency(tx, (id) => ctx.accounts.get(id)?.currency) ?? ctx.unknown ?? ctx.base;
 
+/** An ordinary transaction can become a payment, or one side of a transfer. */
+export const canChangeKind = (
+  tx: Pick<Transaction, 'transfer_info' | 'debt_metadata' | 'parts' | 'payment'>
+): boolean => !tx.payment && !tx.transfer_info && !tx.debt_metadata && !tx.parts?.length;
+
+export function paymentView(
+  tx: Pick<Transaction, 'amount' | 'splits' | 'payment'>,
+  people: ReadonlyMap<string, Pick<Person, 'name'>> | undefined
+): PaymentView | null {
+  if (!tx.payment) return null;
+  const splits = tx.splits ?? [];
+  const from = tx.payment.person_id;
+  const own = splits.length === 1 && splits[0].person_id === from;
+  return {
+    into: toNumber(tx.amount) > 0,
+    person: from && splitPersonName({ person_id: from }, people),
+    settles: own ? null : splits.map((s) => splitPersonName(s, people)),
+  };
+}
+
 export function ledgerRow(tx: Transaction, ctx: LedgerContext): LedgerRow {
   const account = ctx.accounts.get(tx.account_id);
   const currency = rowCurrency(tx, ctx);
@@ -92,13 +123,15 @@ export function ledgerRow(tx: Transaction, ctx: LedgerContext): LedgerRow {
     categoryText: categoryText(tx, ctx.categories),
     uncategorised: needsCategory(tx),
     counted: counted === amount ? null : counted,
-    split: splits.length
-      ? {
-          name: splitPersonName(splits[0], ctx.people),
-          count: splits.length,
-          othersTotal: splits.reduce((s, x) => s + Math.abs(toNumber(x.amount)), 0),
-        }
-      : null,
+    payment: paymentView(tx, ctx.people),
+    split:
+      splits.length && !tx.payment
+        ? {
+            name: splitPersonName(splits[0], ctx.people),
+            count: splits.length,
+            othersTotal: splits.reduce((s, x) => s + Math.abs(toNumber(x.amount)), 0),
+          }
+        : null,
     transfer: tx.transfer_info
       ? { direction: amount < 0 ? 'to' : 'from', account: tx.transfer_info.linked_account_name }
       : null,
@@ -149,7 +182,7 @@ export interface SplitLines {
  * whom. The user paid: the others owe their part. Money that came in was paid back.
  */
 export function splitLines(
-  tx: Pick<Transaction, 'amount' | 'splits' | 'debt_metadata'>,
+  tx: Pick<Transaction, 'amount' | 'splits' | 'debt_metadata' | 'payment'>,
   people: LedgerContext['people']
 ): SplitLines | null {
   const splits = tx.splits ?? [];
@@ -172,6 +205,8 @@ export function splitLines(
       people: splits.length + 1,
     };
   }
+  if (tx.payment)
+    return { own: null, others: others((name) => name), total: size, people: splits.length };
   const rest = userShare(
     amount,
     splits.map((s) => s.amount)

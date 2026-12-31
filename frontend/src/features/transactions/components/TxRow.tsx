@@ -1,8 +1,8 @@
-import { ArrowLeftRight, Copy, MoreVertical, Pencil, Trash2 } from 'lucide-react';
+import { ArrowLeftRight, Copy, HandCoins, MoreVertical, Pencil, Trash2 } from 'lucide-react';
 import { memo } from 'react';
 import { Checkbox, cx, IconButton, Menu, MenuItem, MenuSeparator, Money, SignDisplay } from '@/ui';
 import { useTxDialogs } from '../hooks/txDialogs';
-import type { LedgerRow } from '../lib/ledger';
+import { canChangeKind, type LedgerRow } from '../lib/ledger';
 import { UNCATEGORISED_NAME } from '../lib/parts';
 import { TxBadges } from './TxBadges';
 import { TxTile } from './TxTile';
@@ -38,7 +38,11 @@ export const TxRow = memo(function TxRow({ row, base, selected, onToggle, onOpen
           </button>
           <div className={styles.lrMeta}>
             <span className={row.uncategorised ? styles.metaWarn : undefined}>
-              {row.transfer ? 'Transfer' : (row.categoryText ?? UNCATEGORISED_NAME)}
+              {row.payment
+                ? 'Payment'
+                : row.transfer
+                  ? 'Transfer'
+                  : (row.categoryText ?? UNCATEGORISED_NAME)}
             </span>
             <span className={styles.sl} aria-hidden>
               /
@@ -74,10 +78,15 @@ export const TxRow = memo(function TxRow({ row, base, selected, onToggle, onOpen
             >
               Duplicate
             </MenuItem>
-            {!tx.transfer_info && !tx.debt_metadata && !tx.parts?.length ? (
-              <MenuItem icon={<ArrowLeftRight />} onSelect={() => dialogs.openConvert(tx)}>
-                Convert to transfer
-              </MenuItem>
+            {canChangeKind(tx) ? (
+              <>
+                <MenuItem icon={<HandCoins />} onSelect={() => dialogs.openMarkPayment(tx)}>
+                  Mark as payment
+                </MenuItem>
+                <MenuItem icon={<ArrowLeftRight />} onSelect={() => dialogs.openConvert(tx)}>
+                  Convert to transfer
+                </MenuItem>
+              </>
             ) : null}
             <MenuSeparator />
             <MenuItem icon={<Trash2 />} danger onSelect={() => dialogs.confirmDelete(tx)}>

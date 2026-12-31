@@ -41,7 +41,7 @@ export function TrashRow({
         <p className={styles.meta}>
           <span>{fmt.date(tx.date, DateStyle.Medium)}</span>
           <span>{txAccountName(tx, account)}</span>
-          {category ? <span>{category}</span> : null}
+          {tx.payment ? <span>Payment</span> : category ? <span>{category}</span> : null}
           {tx.transfer_info ? <span>Transfer</span> : null}
         </p>
       </div>

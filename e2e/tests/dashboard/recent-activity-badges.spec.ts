@@ -79,6 +79,35 @@ for (const width of [320, 390, 768, 1280]) {
   });
 }
 
+// Nor did a title that is one long word (#414).
+for (const width of [320, 390, 768, 1024, 1280, 1440]) {
+  test(`a long one-word title keeps the amounts in view at ${width}px (#414)`, async ({
+    authenticatedPage: page,
+  }) => {
+    const errors = collectConsoleErrors(page);
+    const run = tag("");
+    const person = await createPerson(page, `${NAMES[0]} ${run}`);
+    const word = `Donaudampfschifffahrtsgesellschaftskapitaenswitwe${run}`;
+    await createTx(page, word, -1034557.88);
+    const title = `Shared ${run}`;
+    await createSplitTx(page, person.id, title, 80, 40);
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto("/dashboard");
+
+    await expectAmountInView(page, title, person.name);
+    const link = page
+      .getByRole("region", { name: "Recent activity", exact: true })
+      .getByRole("link", { name: word, exact: true });
+    // Shown in full, and never squeezed to a few letters a line.
+    expect(
+      await link.evaluate((el) => el.scrollWidth - el.clientWidth),
+      "the title runs out of its column",
+    ).toBeLessThanOrEqual(0);
+    expect((await link.boundingBox())!.width).toBeGreaterThanOrEqual(110);
+    expectNoConsoleErrors(errors);
+  });
+}
+
 // The category never wrapped, so a long one beside a split badge did the same (#409). The panel
 // shows all five columns at 1280 and 1440, and is just too narrow for them at 1260.
 for (const width of [1260, 1280, 1440]) {

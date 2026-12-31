@@ -292,8 +292,11 @@ a.rowName:hover,
 }
 
 /* recent activity */
+/* A one-word title breaks rather than widen the table (#414). Same floor as the badges below it. */
 .txTitle {
   display: block;
+  min-width: 130px;
+  overflow-wrap: anywhere;
   font-weight: 600;
   color: var(--ink);
   text-decoration: none;
@@ -345,6 +348,7 @@ a.rowName:hover,
   .wideOnly {
     display: none;
   }
+  .txTitle,
   .badges {
     min-width: 0;
   }

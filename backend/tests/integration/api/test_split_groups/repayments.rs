@@ -8,7 +8,7 @@ use super::*;
 use master_of_coin_backend::models::split_sync_record::NewSplitSyncRecord;
 
 /// Money that came in, split as given.
-fn add_repayment(fx: &GroupFixture, amount: &str, splits: &[(Uuid, &str)]) -> Uuid {
+pub(super) fn add_repayment(fx: &GroupFixture, amount: &str, splits: &[(Uuid, &str)]) -> Uuid {
     let people: Vec<Uuid> = splits.iter().map(|(person, _)| *person).collect();
     let id = fx.add_transaction_with_group("Payback", amount, DATE, None, &people);
     for (person, share) in splits {

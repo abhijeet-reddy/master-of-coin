@@ -65,6 +65,7 @@ mod import_splits;
 mod pull;
 mod push_currency;
 mod repayments;
+mod splitpro_repayments;
 mod splitpro_replies;
 mod splitwise_friends;
 mod splitwise_marker;
@@ -7138,7 +7139,8 @@ async fn test_create_and_update_push_with_one_payer_send_the_full_cost() {
     );
 }
 
-/// SplitPro stores one payer per expense, so two are refused before anything is sent.
+/// SplitPro stores one payer per expense, so a bill two people paid is refused before anything
+/// is sent.
 /// Port 9 has no listener: a push that gets past the check fails with a network error.
 #[tokio::test]
 async fn test_splitpro_refuses_an_expense_with_two_payers() {

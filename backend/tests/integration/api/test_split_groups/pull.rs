@@ -300,10 +300,6 @@ async fn test_an_expense_a_debt_cannot_represent_is_refused() {
             "this transaction is one that someone else paid",
         ),
         (
-            [("40.00", "50.00"), ("60.00", "50.00")],
-            "you and someone else both paid",
-        ),
-        (
             [("0.00", "0.00"), ("100.00", "100.00")],
             "you have no share in it",
         ),

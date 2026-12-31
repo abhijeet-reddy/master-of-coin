@@ -1,5 +1,6 @@
 //! A sync of a "paid by others" expense keeps the user's own share (#342), also when they
-//! paid a part of it or are not the first person on it.
+//! paid a part of it or are not the first person on it. What they owe the payer is that share
+//! less the part they paid (#374).
 
 use super::drift::{BOTH, DATE, check, counts, fixture};
 use super::repayments::amount_of;
@@ -11,6 +12,14 @@ type Shares = [(&'static str, &'static str); 3];
 
 const PART_PAID: Shares = [("10.00", "30.00"), ("83.00", "35.00"), ("0.00", "28.00")];
 const PAID_NOTHING: Shares = [("0.00", "30.00"), ("93.00", "35.00"), ("0.00", "28.00")];
+
+fn owed_by_user(shares: &Shares) -> &'static str {
+    if *shares == PART_PAID {
+        "-20.00"
+    } else {
+        "-30.00"
+    }
+}
 
 /// A bill of 93.00 of which the user owes 30.00.
 async fn add_bill(fx: &GroupFixture, shares: &Shares, user_last: bool) -> Uuid {
@@ -40,20 +49,21 @@ async fn add_bill(fx: &GroupFixture, shares: &Shares, user_last: bool) -> Uuid {
     .id
 }
 
-async fn sync(fx: &GroupFixture, id: Uuid, expected_status: &str) {
+async fn sync(fx: &GroupFixture, id: Uuid, owed: &str, expected_status: &str) {
     let result = fx.service.send_split(id).await.unwrap();
     assert_eq!(result["status"], expected_status, "{result}");
     assert_eq!(amount_of(fx, id), dec("-30.00"), "after {expected_status}");
     let splits = stored_splits(&fx.pool, id);
-    assert_eq!(splits, [(fx.person_ids[0], dec("-30.00"))]);
+    assert_eq!(splits, [(fx.person_ids[0], dec(owed))]);
 }
 
 /// Every way a sync can end takes the user's share from the expense: created, already in
 /// sync, and linked to one that was there.
 async fn assert_every_sync_keeps_the_share(fx: &GroupFixture, shares: &Shares, user_last: bool) {
+    let owed = owed_by_user(shares);
     let id = add_bill(fx, shares, user_last).await;
-    sync(fx, id, "created").await;
-    sync(fx, id, "synced").await;
+    sync(fx, id, owed, "created").await;
+    sync(fx, id, owed, "synced").await;
 
     let split = split_id_for(fx, id, fx.person_ids[0]);
     diesel::delete(
@@ -61,7 +71,7 @@ async fn assert_every_sync_keeps_the_share(fx: &GroupFixture, shares: &Shares, u
     )
     .execute(&mut fx.pool.get().unwrap())
     .unwrap();
-    sync(fx, id, "linked").await;
+    sync(fx, id, owed, "linked").await;
 
     assert_eq!(fx.stub.expenses().len(), 1);
     assert_eq!(counts(&check(fx).await), [1, 0, 0, 0]);
@@ -94,7 +104,7 @@ async fn test_a_bill_whose_create_got_no_answer_keeps_the_users_share() {
         fx.service.send_split(id).await.unwrap_err();
         fx.stub.lose_create_responses(false);
 
-        sync(&fx, id, "linked").await;
+        sync(&fx, id, owed_by_user(&shares), "linked").await;
 
         assert_eq!(fx.stub.expenses().len(), 1);
     }

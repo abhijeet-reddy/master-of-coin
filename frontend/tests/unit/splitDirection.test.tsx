@@ -94,6 +94,20 @@ describe('split section', () => {
     });
   });
 
+  it.each([
+    ['part of', '-20.00', 'You owe Robin: €20.00'],
+    ['all of', '0.00', 'You owe Robin: €0.00'],
+    ['more than', '10.00', 'Robin owes you: €10.00'],
+  ])('keeps your share apart from the debt when you paid %s it', (_, amount, line) => {
+    expect(
+      lines({
+        amount: '-30.00',
+        splits: [split('Robin', amount)],
+        debt_metadata: paidBy('Robin', '93.00'),
+      }).rows
+    ).toEqual(['Your share: €30.00', line]);
+  });
+
   it('says the payer owes you when they collected money for you', () => {
     expect(
       lines({

@@ -32,6 +32,7 @@ use crate::models::{Account, Person, PersonSplitConfig, SplitProvider as SplitPr
 use crate::repositories;
 use crate::repositories::balance_check::ExpenseLink;
 use crate::services::balance_check_service::{describe_failure, open};
+use crate::services::debt_split::BillPeople;
 use crate::services::exchange_rate_service::rates_into;
 use crate::services::external_writes::provider_name;
 use crate::services::split_comparison::{DebtDetails, LocalExpense, is_repayment};
@@ -149,6 +150,16 @@ pub async fn preview(
     let providers = repositories::split_provider::list_by_user(pool, user_id).await?;
 
     let debts: Vec<Option<DebtDetails>> = rows.iter().map(debt_details).collect();
+    // What is left between the user and the payer of each bill, as a save stores it.
+    let owed_to_payer: Vec<Option<BigDecimal>> = rows
+        .iter()
+        .map(|row| {
+            let other = row.paid_by_other.as_ref()?;
+            let payer = people.get(&other.payer_person_id)?;
+            let bill = BillPeople::new(payer, configs.get(&payer.id), &providers);
+            Some(bill.split(&row.amount, other.expense_participants.as_deref()))
+        })
+        .collect();
     let mut answers = Vec::with_capacity(rows.len());
     let mut wanted = Vec::new();
     for (index, row) in rows.iter().enumerate() {
@@ -166,7 +177,10 @@ pub async fn preview(
             ),
         };
         let splits: Vec<(Uuid, &BigDecimal)> = match &row.paid_by_other {
-            Some(other) => vec![(other.payer_person_id, &row.amount)],
+            Some(other) => vec![(
+                other.payer_person_id,
+                owed_to_payer[index].as_ref().unwrap_or(&row.amount),
+            )],
             None => row
                 .splits
                 .iter()

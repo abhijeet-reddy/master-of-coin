@@ -164,9 +164,10 @@ export function splitLines(
     }));
 
   if (tx.debt_metadata) {
+    // What is owed is the share less the part the user paid, so the two can differ (#374).
     return {
       own: { label: 'Your share', amount: size },
-      others: others((name, split) => (split < 0 ? `You owe ${name}` : `${name} owes you`)),
+      others: others((name, split) => (split > 0 ? `${name} owes you` : `You owe ${name}`)),
       total: null,
       people: splits.length + 1,
     };

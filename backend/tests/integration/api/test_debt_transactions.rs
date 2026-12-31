@@ -437,6 +437,35 @@ async fn test_saving_with_two_payers_keeps_both_paid_shares() {
     assert_eq!(paid, ["10.00", "80.00", "0.00", "0.00"]);
 }
 
+/// The edit form finds the user by an owed share equal to the amount, so of equal shares it can
+/// send somebody else's as the new amount (#374).
+#[tokio::test]
+async fn test_the_users_own_share_wins_over_the_amount_sent_with_it() {
+    let shares = [("0.00", "30.00"), ("90.00", "30.00"), ("0.00", "30.00")];
+    let (server, token, created) = expense_with_shares("ownshare", &shares).await;
+    let person = |name: &str, id: Option<&str>, paid: &str, owed: &str| json!({"name": name, "external_user_id": id, "paid_share": paid, "owed_share": owed});
+
+    let response = put_authenticated(
+        &server,
+        &format!("/api/v1/transactions/{}", created.id),
+        &token,
+        &json!({
+            "amount": -45.0,
+            "expense_details": {"total_cost": 90.0, "expense_participants": [
+                person("Bran", Some("3"), "0.00", "45.00"),
+                person("Arya", Some("2"), "85.00", "25.00"),
+                person("Me", None, "5.00", "20.00"),
+            ]},
+        }),
+    )
+    .await;
+
+    assert_status(&response, 200);
+    let saved: TransactionResponse = extract_json(response);
+    assert_eq!(saved.amount, "-20.00");
+    assert_eq!(saved.splits.unwrap()[0].amount, "-15.00");
+}
+
 #[tokio::test]
 async fn test_a_single_payers_share_follows_a_changed_total() {
     let (server, token, created) =

@@ -176,6 +176,13 @@ pub async fn update(
     let user_id = auth_context.user_id();
     tracing::info!("Updating transaction {} for user {}", id, user_id);
 
+    if let Some(details) = &request.expense_details
+        && let Some(amount) =
+            debt_transaction_service::amount_of_details(&state.db, user_id, id, details).await?
+    {
+        request.amount = Some(amount);
+    }
+
     if request
         .split_links
         .as_ref()

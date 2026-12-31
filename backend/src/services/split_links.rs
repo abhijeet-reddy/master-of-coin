@@ -25,7 +25,7 @@ use crate::models::{
     CreateDebtTransactionRequest, CreateTransactionRequest, UpdateTransactionRequest,
 };
 use crate::repositories;
-use crate::services::debt_transaction_service::find_user_owed_share;
+use crate::services::debt_split::BillPeople;
 use crate::services::external_writes::provider_name;
 use crate::services::split_matching::{self, Reads};
 use crate::types::SplitProviderType;
@@ -368,11 +368,17 @@ pub async fn row_for_edit(
         let account = repositories::account::find_by_id(pool, stored.account_id).await?;
         let (total_cost, participants) = match &edit.expense_details {
             Some(details) => {
-                let payer =
-                    repositories::person::find_by_id(pool, metadata.payer_person_id).await?;
                 if edit.amount.is_none() {
-                    let own = find_user_owed_share(&details.expense_participants, &payer.name);
-                    let own = BigDecimal::from_str(&own)
+                    let payer_id = metadata.payer_person_id;
+                    let people =
+                        repositories::in_transaction(pool, "read_bill_people", move |conn| {
+                            BillPeople::read_conn(conn, payer_id)
+                        })
+                        .await?;
+                    let own = people
+                        .own(&details.expense_participants)
+                        .map_or("0", |own| own.owed_share.as_str());
+                    let own = BigDecimal::from_str(own)
                         .map_err(|_| ApiError::Validation("Invalid owed_share".to_string()))?;
                     row.amount = -own.abs();
                 }

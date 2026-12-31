@@ -278,12 +278,16 @@ export function overall(list: BudgetStats[]): Overall {
 
 /**
  * What a transaction adds to a budget: money out, less what others owe back. Of a divided one,
- * only the parts in the budget's categories count, and the server says how much that is.
+ * only the parts in the budget's categories count, and the server says how much that is. The
+ * amount of a bill someone else paid is your share already, whoever owes whom for it.
  */
-export function spendOf(t: Pick<Transaction, 'amount' | 'splits' | 'matched'>): number {
+export function spendOf(
+  t: Pick<Transaction, 'amount' | 'splits' | 'matched' | 'debt_metadata'>
+): number {
   const amount = num(t.amount);
   if (amount >= 0) return 0;
   if (t.matched) return num(t.matched.user_share);
+  if (t.debt_metadata) return Math.abs(amount);
   const owed = (t.splits ?? []).reduce((s, x) => s + Math.max(0, num(x.amount)), 0);
   return Math.max(0, Math.abs(amount) - owed);
 }

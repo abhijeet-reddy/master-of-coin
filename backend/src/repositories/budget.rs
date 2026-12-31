@@ -288,8 +288,8 @@ pub async fn list_ranges_for_budget(
 /// category and with its proportion of the splits taken off (#348).
 ///
 /// Only positive splits (regular splits where friends owe the user) are subtracted.
-/// Negative splits (debt transaction tracking) are ignored — the transaction amount
-/// already represents the user's share for debt transactions.
+/// The split of a debt transaction is ignored, whoever owes whom — the transaction amount
+/// already represents the user's share.
 ///
 /// `category_ids` and `account_ids` each narrow the sum to those ids; an empty
 /// list does not narrow it.
@@ -321,7 +321,8 @@ pub async fn calculate_spending_by_currency(
                         ABS(t.amount) - COALESCE( \
                             (SELECT SUM(ts.amount) \
                              FROM transaction_splits ts \
-                             WHERE ts.transaction_id = t.id AND ts.amount > 0), \
+                             WHERE ts.transaction_id = t.id AND ts.amount > 0 \
+                               AND a.type <> 'DEBT'), \
                             0 \
                         ) \
                     ) \

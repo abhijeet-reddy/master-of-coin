@@ -21,7 +21,8 @@ pub const AMOUNT: &str = "COALESCE(p.amount, t.amount)";
 /// `user_share` is what a part adds to a budget. Other people's shares are spread over the
 /// parts in proportion to their size, in whole cents: each part takes the rounded running
 /// total less the one before it, so the parts always add up to exactly what the whole
-/// transaction counts for.
+/// transaction counts for. The amount of a bill someone else paid is the user's share
+/// already, so nothing is taken off it, not even when the payer owes them (#374).
 pub const PARTS_OF_T: &str = "SELECT tp.id, tp.category_id, tp.amount, tp.note, tp.position, \
         ABS(tp.amount) \
         - ROUND(SUM(ABS(tp.amount)) OVER w * others.owed / ABS(t.amount), 2) \
@@ -29,7 +30,9 @@ pub const PARTS_OF_T: &str = "SELECT tp.id, tp.category_id, tp.amount, tp.note, 
         AS user_share \
     FROM transaction_parts tp \
     CROSS JOIN (SELECT COALESCE(SUM(ts.amount), 0) AS owed FROM transaction_splits ts \
-                WHERE ts.transaction_id = t.id AND ts.amount > 0) others \
+                WHERE ts.transaction_id = t.id AND ts.amount > 0 \
+                  AND NOT EXISTS (SELECT 1 FROM debt_transaction_metadata d \
+                                  WHERE d.transaction_id = t.id)) others \
     WHERE tp.transaction_id = t.id \
     WINDOW w AS (ORDER BY tp.position)";
 

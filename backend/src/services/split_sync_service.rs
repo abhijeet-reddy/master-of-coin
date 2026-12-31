@@ -28,6 +28,7 @@ use crate::repositories::split_sync_record::{CreateOutcome, SplitSyncRecordRepos
 use crate::schema::{
     accounts, person_split_configs, split_providers, transaction_splits, transactions,
 };
+use crate::services::debt_split;
 use crate::services::drift_ignore_service;
 use crate::services::external_writes::{WriteLog, provider_name};
 use crate::services::http_clients::ProviderClients;
@@ -4018,7 +4019,12 @@ impl SplitSyncService {
             for ((split, _), amount) in splits_group.iter().zip(&figures.splits) {
                 splits_after.insert(split.id, amount.clone());
             }
-            let shares: Vec<BigDecimal> = splits_after.values().map(|s| s.abs()).collect();
+            // What is owed to the payer of a bill isn't a part of the user's own share.
+            let shares: Vec<BigDecimal> = if debt.is_some() {
+                Vec::new()
+            } else {
+                splits_after.values().map(|s| s.abs()).collect()
+            };
             rules::check_split_sum(&shares, &figures.amount)?;
             let turned = (figures.amount > 0) != (transaction.amount > 0);
             if turned && splits_after.len() > splits_group.len() {
@@ -4418,7 +4424,7 @@ impl SplitSyncService {
     /// 1. A DEBT account for the expense's currency (lazily created)
     /// 2. A transaction on the DEBT account (negative amount = expense)
     /// 3. `debt_transaction_metadata` linking to the payer person
-    /// 4. A `transaction_split` for the payer (negative amount = I owe them)
+    /// 4. A `transaction_split` for the payer: my share less the part I paid
     /// 5. A `split_sync_record` linking the split to the external expense
     ///
     /// # Returns
@@ -4485,19 +4491,9 @@ impl SplitSyncService {
             payer_external_id
         );
 
-        // Build expense_participants JSONB from the external expense users
-        let participants_json: Vec<serde_json::Value> = expense
-            .users
-            .iter()
-            .map(|u| {
-                serde_json::json!({
-                    "name": format!("{} {}", u.first_name, u.last_name).trim(),
-                    "external_user_id": u.external_user_id,
-                    "paid_share": u.paid_share,
-                    "owed_share": u.owed_share,
-                })
-            })
-            .collect();
+        let participants = DebtDetails::from_expense(expense)
+            .participants
+            .unwrap_or_default();
 
         // Parse total_cost from the expense
         let total_cost = expense
@@ -4510,7 +4506,7 @@ impl SplitSyncService {
             transaction_id: transaction.id,
             payer_person_id,
             total_cost,
-            expense_participants: Some(serde_json::Value::Array(participants_json)),
+            expense_participants: serde_json::to_value(&participants).ok(),
         };
         repositories::debt_transaction_metadata::create_metadata_conn(conn, new_metadata)?;
 
@@ -4518,7 +4514,8 @@ impl SplitSyncService {
         let new_split = NewTransactionSplit {
             transaction_id: transaction.id,
             person_id: payer_person_id,
-            amount: amount.clone(),
+            amount: debt_split::BillPeople::read_conn(conn, payer_person_id)?
+                .split(&amount, Some(&participants)),
             sync_skipped: false,
         };
         let split = repositories::transaction::create_split_conn(conn, new_split)?;
@@ -4898,7 +4895,7 @@ impl SplitSyncService {
     /// This is called after a successful sync to:
     /// 1. Populate `total_cost` and `expense_participants` from the external expense data
     /// 2. Update the transaction amount to match the user's owed share from Splitwise
-    /// 3. Update the split amount to match
+    /// 3. Update the split to what is left of it after the part the user paid
     ///
     /// The user's share is found by `owner_external_id`, their own id on the provider: they
     /// can have paid a part themselves and be listed anywhere (#342). When they have no
@@ -4949,7 +4946,7 @@ impl SplitSyncService {
                 e.to_string()
             })?;
 
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.transaction::<_, ApiError, _>(|conn| {
                 // A new amount can't be spread over the categories the transaction is divided
                 // between (#348). Leave it all as it is: the next sync reports the difference.
                 if let Some(ref owed) = user_owed_share {
@@ -5000,15 +4997,10 @@ impl SplitSyncService {
                         diesel::update(transactions::table.find(transaction_id))
                             .set(transactions::amount.eq(&new_amount))
                             .execute(conn)?;
-
-                        // 3. Update split amount
-                        diesel::update(
-                            transaction_splits::table
-                                .filter(transaction_splits::transaction_id.eq(transaction_id)),
-                        )
-                        .set(transaction_splits::amount.eq(&new_amount))
-                        .execute(conn)?;
                     }
+
+                    // 3. Update the split with the payer
+                    debt_split::store_split_conn(conn, transaction_id)?;
                 }
 
                 Ok(())

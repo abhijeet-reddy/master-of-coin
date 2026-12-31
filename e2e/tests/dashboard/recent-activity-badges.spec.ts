@@ -4,8 +4,9 @@ import {
   collectConsoleErrors,
   expectNoConsoleErrors,
 } from "../../helpers/assertions";
+import { createCategory, removeCategory } from "../../helpers/categories";
 import { createSplitTx } from "../../helpers/people";
-import { createPerson, tag } from "../../helpers/transactions";
+import { createPerson, createTx, tag } from "../../helpers/transactions";
 
 /**
  * Badges in the dashboard's Recent activity (#282). A split badge never wrapped, so a long
@@ -75,5 +76,52 @@ for (const width of [320, 390, 768, 1280]) {
     for (const { title, person } of rows)
       await expectAmountInView(page, title, person);
     expectNoConsoleErrors(errors);
+  });
+}
+
+// The category never wrapped, so a long one beside a split badge did the same (#409). The panel
+// shows all five columns at 1280 and 1440, and is just too narrow for them at 1260.
+for (const width of [1260, 1280, 1440]) {
+  test(`a long category keeps the amounts in view at ${width}px (#409)`, async ({
+    authenticatedPage: page,
+  }) => {
+    const errors = collectConsoleErrors(page);
+    const run = tag("");
+    const person = await createPerson(page, `${NAMES[0]} ${run}`);
+    const names = [
+      `Subscriptions and memberships ${run}`,
+      `Donaudampfschifffahrtsgesellschaft${run}`,
+    ];
+    const made: string[] = [];
+    try {
+      for (const [i, name] of names.entries()) {
+        const category = await createCategory(page, name);
+        made.push(category.id);
+        await createTx(page, `Filed ${i} ${run}`, -1034557.88, {
+          category_id: category.id,
+        });
+      }
+      const title = `Shared ${run}`;
+      await createSplitTx(page, person.id, title, 80, 40);
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto("/dashboard");
+
+      await expectAmountInView(page, title, person.name);
+      // Still shown in full, not cut off, wherever the column is.
+      if (width > 1260)
+        for (const name of names) {
+          const cell = page
+            .getByRole("region", { name: "Recent activity", exact: true })
+            .getByRole("cell", { name, exact: true });
+          await expect(cell).toBeVisible();
+          expect(
+            await cell.evaluate((el) => el.scrollWidth - el.clientWidth),
+            "the category runs out of its column",
+          ).toBeLessThanOrEqual(0);
+        }
+      expectNoConsoleErrors(errors);
+    } finally {
+      for (const id of made) await removeCategory(page, id);
+    }
   });
 }

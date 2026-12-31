@@ -322,10 +322,12 @@ a.rowName:hover,
   min-width: 110px;
   overflow-wrap: anywhere;
 }
+/* And a long category name (#409). The floor keeps an everyday word such as Transportation whole. */
 .cat {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  white-space: nowrap;
+  min-width: 128px;
+  overflow-wrap: anywhere;
 }
 .narrowOnly {
   display: none;
@@ -338,7 +340,8 @@ a.rowName:hover,
 .activity {
   container-type: inline-size;
 }
-@container (max-width: 640px) {
+/* 664px is what the five columns need at their narrowest, next to a seven-figure amount. */
+@container (max-width: 664px) {
   .wideOnly {
     display: none;
   }

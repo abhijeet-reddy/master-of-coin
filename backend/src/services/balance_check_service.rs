@@ -131,7 +131,7 @@ pub async fn check_person(
 type Balances = HashMap<String, Vec<CurrencyAmount>>;
 
 /// The provider's implementation and credentials, or why it can't be asked.
-fn open(
+pub(crate) fn open(
     sync: &SplitSyncService,
     provider: &SplitProviderModel,
 ) -> Result<(Arc<dyn SplitProvider>, Value), String> {
@@ -157,9 +157,12 @@ fn open(
 
 /// Say in words why a provider didn't answer. The error itself can hold a raw reply, so it
 /// only goes to the log.
-fn describe_failure(provider_type: SplitProviderType, error: &SplitProviderError) -> String {
+pub(crate) fn describe_failure(
+    provider_type: SplitProviderType,
+    error: &SplitProviderError,
+) -> String {
     let name = provider_name(provider_type);
-    tracing::warn!("Balance check: {} failed: {:.300}", name, error.to_string());
+    tracing::warn!("Reading {} failed: {:.300}", name, error.to_string());
     if error.requires_reauth() {
         format!("{name} refused the sign-in. Reconnect it in Settings.")
     } else if matches!(error, SplitProviderError::RateLimited(_)) {

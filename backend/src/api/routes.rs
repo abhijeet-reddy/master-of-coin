@@ -39,7 +39,7 @@ use crate::{
     api::route_table::{RouteEntry, RouteTable},
     auth::policy::{
         ACCOUNTS_READ, ACCOUNTS_WRITE, BUDGETS_READ, BUDGETS_WRITE, CATEGORIES_READ,
-        CATEGORIES_WRITE, COMPARE_BALANCE, DASHBOARD_READ, PEOPLE_READ, PEOPLE_WRITE,
+        CATEGORIES_WRITE, COMPARE_BALANCE, DASHBOARD_READ, MATCH_SPLITS, PEOPLE_READ, PEOPLE_WRITE,
         Policy::{AnyKey, Public, SessionOnly},
         TRANSACTIONS_READ, TRANSACTIONS_WRITE,
     },
@@ -241,6 +241,9 @@ fn api_routes() -> RouteTable {
         .get("/split-groups/:id/config", PEOPLE_READ, handlers::split_groups::get_config)
         .put("/split-groups/:id/config", PEOPLE_WRITE, handlers::split_groups::set_config)
         .delete("/split-groups/:id/config", PEOPLE_WRITE, handlers::split_groups::delete_config)
+
+        // The expenses a split may already be on. Reads the providers; never writes there
+        .post("/split-matches", MATCH_SPLITS, handlers::split_matches::preview)
 
         // Split sync of single transactions
         .get("/splits/:id/sync-status", TRANSACTIONS_READ, handlers::split_sync::get_sync_status)

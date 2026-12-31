@@ -52,6 +52,9 @@ pub const DASHBOARD_READ: Policy = Policy::Scopes(&[
 /// Comparing a person's balance in detail names the transactions behind a difference.
 pub const COMPARE_BALANCE: Policy = Policy::Scopes(&[(People, Read), (Transactions, Read)]);
 
+/// Expenses like a split are shown with what everyone on them paid and owes.
+pub const MATCH_SPLITS: Policy = Policy::Scopes(&[(Transactions, Read), (People, Read)]);
+
 impl Policy {
     /// Check a signed-in caller against this policy.
     ///

@@ -420,8 +420,9 @@ async fn test_a_read_only_key_cannot_change_data() {
     let reads: Vec<Scope> = ALL_SCOPES.into_iter().filter(|s| s.1 == Read).collect();
     let key = api_key(&server, user.token(), key_scopes(&reads)).await;
 
-    // Drift detection only compares, so read is enough (#181).
+    // Drift detection and the match preview only compare, so read is enough (#181, #422).
     let compares_only = [
+        "POST /api/v1/split-matches",
         "POST /api/v1/drift-detection",
         "POST /api/v1/drift-detection/:job_id/retry",
     ];

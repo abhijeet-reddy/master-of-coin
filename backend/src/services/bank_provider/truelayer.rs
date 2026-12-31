@@ -44,6 +44,7 @@ pub struct TrueLayerProvider {
     client_id: String,
     client_secret: String,
     environment: TrueLayerEnvironment,
+    token_url: String,
 }
 
 // --- TrueLayer API response types ---
@@ -152,12 +153,20 @@ impl TrueLayerProvider {
         client_secret: String,
         environment: TrueLayerEnvironment,
     ) -> Self {
+        let token_url = format!("{}/connect/token", environment.auth_url());
         Self {
             http_client,
             client_id,
             client_secret,
             environment,
+            token_url,
         }
+    }
+
+    /// Ask for tokens at `token_url` instead of TrueLayer (for tests)
+    pub fn with_token_url(mut self, token_url: impl Into<String>) -> Self {
+        self.token_url = token_url.into();
+        self
     }
 
     /// Create a new TrueLayerProvider from environment variables
@@ -198,11 +207,6 @@ impl TrueLayerProvider {
         ))
     }
 
-    /// Build the token endpoint URL
-    fn token_url(&self) -> String {
-        format!("{}/connect/token", self.environment.auth_url())
-    }
-
     /// Build a Data API URL
     fn data_url(&self, path: &str) -> String {
         format!("{}/data/v1{}", self.environment.api_url(), path)
@@ -235,6 +239,34 @@ impl TrueLayerProvider {
         serde_json::from_str(&body)
             .map_err(|e| BankProviderError::InvalidResponse(format!("{} (body: {})", e, body)))
     }
+}
+
+/// Read the tokens from a successful `/connect/token` answer.
+///
+/// Its body holds the access and refresh tokens, so no part of it goes into an error:
+/// errors are logged and sent to the browser (#399).
+async fn read_tokens(response: reqwest::Response) -> Result<BankTokens, BankProviderError> {
+    let body = response
+        .text()
+        .await
+        .map_err(|e| BankProviderError::NetworkError(e.to_string()))?;
+
+    // serde's own message can quote a value from the body, so only the place is given
+    let tokens: TrueLayerTokenResponse = serde_json::from_str(&body).map_err(|e| {
+        BankProviderError::InvalidResponse(format!(
+            "TrueLayer's token answer could not be read (line {}, column {})",
+            e.line(),
+            e.column()
+        ))
+    })?;
+
+    Ok(BankTokens {
+        access_token: tokens.access_token,
+        refresh_token: tokens.refresh_token,
+        expires_at: tokens
+            .expires_in
+            .map(|secs| Utc::now() + Duration::seconds(secs)),
+    })
 }
 
 /// Map a failed Data API response to a [`BankProviderError`].
@@ -380,10 +412,9 @@ impl BankProvider for TrueLayerProvider {
         code: &str,
         redirect_uri: &str,
     ) -> Result<BankTokens, BankProviderError> {
-        let token_url = self.token_url();
         tracing::info!(
             "Exchanging TrueLayer authorization code for tokens (url: {}, client_id: {}, redirect_uri: {})",
-            token_url,
+            self.token_url,
             self.client_id,
             redirect_uri
         );
@@ -398,39 +429,27 @@ impl BankProvider for TrueLayerProvider {
 
         let response = self
             .http_client
-            .post(&token_url)
+            .post(&self.token_url)
             .form(&params)
             .send()
             .await
             .map_err(|e| BankProviderError::NetworkError(e.to_string()))?;
 
         let status = response.status();
-        let body = response
-            .text()
-            .await
-            .unwrap_or_else(|_| "Failed to read response body".to_string());
-
         tracing::info!("TrueLayer token response: HTTP {}", status);
 
         if !status.is_success() {
+            let body = response
+                .text()
+                .await
+                .unwrap_or_else(|_| "Failed to read response body".to_string());
             return Err(BankProviderError::AuthenticationFailed(format!(
                 "Token exchange failed: HTTP {}: {}",
                 status, body
             )));
         }
 
-        let token_resp: TrueLayerTokenResponse = serde_json::from_str(&body)
-            .map_err(|e| BankProviderError::InvalidResponse(format!("{} (body: {})", e, body)))?;
-
-        let expires_at = token_resp
-            .expires_in
-            .map(|secs| Utc::now() + Duration::seconds(secs));
-
-        Ok(BankTokens {
-            access_token: token_resp.access_token,
-            refresh_token: token_resp.refresh_token,
-            expires_at,
-        })
+        read_tokens(response).await
     }
 
     async fn refresh_token(&self, refresh_token: &str) -> Result<BankTokens, BankProviderError> {
@@ -445,34 +464,22 @@ impl BankProvider for TrueLayerProvider {
 
         let response = self
             .http_client
-            .post(&self.token_url())
+            .post(&self.token_url)
             .form(&params)
             .send()
             .await
             .map_err(|e| BankProviderError::NetworkError(e.to_string()))?;
 
         let status = response.status();
-        let body = response
-            .text()
-            .await
-            .unwrap_or_else(|_| "Failed to read response body".to_string());
-
         if !status.is_success() {
+            let body = response
+                .text()
+                .await
+                .unwrap_or_else(|_| "Failed to read response body".to_string());
             return Err(classify_token_refresh_error(status.as_u16(), &body));
         }
 
-        let token_resp: TrueLayerTokenResponse = serde_json::from_str(&body)
-            .map_err(|e| BankProviderError::InvalidResponse(format!("{} (body: {})", e, body)))?;
-
-        let expires_at = token_resp
-            .expires_in
-            .map(|secs| Utc::now() + Duration::seconds(secs));
-
-        Ok(BankTokens {
-            access_token: token_resp.access_token,
-            refresh_token: token_resp.refresh_token,
-            expires_at,
-        })
+        read_tokens(response).await
     }
 
     async fn generate_reauth_url(

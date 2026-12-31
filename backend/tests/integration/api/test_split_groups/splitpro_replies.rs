@@ -15,7 +15,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 /// Log output kept in memory.
 #[derive(Clone, Default)]
-pub(super) struct CapturedLog(Arc<Mutex<Vec<u8>>>);
+pub(crate) struct CapturedLog(Arc<Mutex<Vec<u8>>>);
 
 impl std::io::Write for CapturedLog {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -36,7 +36,7 @@ impl CapturedLog {
     /// switches it off here too. A second subscriber that is never dropped prevents that.
     ///
     /// Libraries that log through the `log` crate are captured as well, as in the server.
-    pub(super) fn start(level: Level) -> (Self, tracing::subscriber::DefaultGuard) {
+    pub(crate) fn start(level: Level) -> (Self, tracing::subscriber::DefaultGuard) {
         static SECOND: LazyLock<Dispatch> = LazyLock::new(|| Dispatch::new(NoSubscriber::new()));
         LazyLock::force(&SECOND);
         let log = Self::default();
@@ -49,7 +49,7 @@ impl CapturedLog {
         (log, subscriber.set_default())
     }
 
-    pub(super) fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
     }
 }

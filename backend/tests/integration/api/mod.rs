@@ -23,6 +23,7 @@ mod test_auth;
 mod test_bank_import_job;
 mod test_bank_links;
 mod test_bank_providers;
+mod test_bank_token_log;
 mod test_budget_spending;
 mod test_budgets;
 mod test_bulk_sync;

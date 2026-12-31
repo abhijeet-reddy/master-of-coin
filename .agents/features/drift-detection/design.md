@@ -442,6 +442,7 @@ Authorization: Bearer <token>
             "owed_share": "15.00"
           }
         ],
+        "own_external_user_id": "12345",
         "unmapped_users": [
           {
             "external_user_id": "99999",

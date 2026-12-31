@@ -190,6 +190,14 @@ export function splitsText(splits: MissingOnExternal['splits']): string {
   return `${theyPaid ? 'Paid by' : 'Split with'} ${names}`;
 }
 
+/** "With Ann Lee, Bo": the others on an expense, or nothing when the user is alone on it. */
+export function withText(item: MissingOnLocal): string | undefined {
+  const names = item.users
+    .filter((u) => u.external_user_id !== item.own_external_user_id)
+    .map((u) => `${u.first_name} ${u.last_name}`.trim());
+  return names.length ? `With ${names.join(', ')}` : undefined;
+}
+
 export const hasSyncable = (r: DriftReport): boolean =>
   r.drifted.length + r.missing_on_external.length + r.missing_on_local.length > 0;
 

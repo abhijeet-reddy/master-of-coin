@@ -93,6 +93,8 @@ export interface MissingOnLocal {
   currency_code: string;
   date: string;
   users: ExternalSplitInfo[];
+  /** Which of the users is the user. Missing in reports from before it was named */
+  own_external_user_id?: string;
   unmapped_users?: UnmappedUser[];
   /** Provider that owns the external expense (e.g. "splitwise", "splitpro") */
   provider_type?: SplitProviderType;

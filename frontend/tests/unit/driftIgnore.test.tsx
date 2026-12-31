@@ -225,6 +225,32 @@ it('counts ignored items in the job history, once there are any', () => {
   );
 });
 
+it('leaves the user out of the people on an expense missing locally (#354)', () => {
+  const person = (id: string, first_name: string, last_name: string) => ({
+    external_user_id: id,
+    first_name,
+    last_name,
+    owed_share: '15.0',
+    paid_share: '0.0',
+  });
+  const me = person('1', 'Local', 'Payer');
+  const arya = person('2', 'Arya', 'Stark');
+  const [groceries, concert] = server.missing_on_local;
+  server.missing_on_local = [
+    { ...groceries, users: [me, arya, person('3', 'Bran', '')], own_external_user_id: '1' },
+    { ...concert, users: [me], own_external_user_id: '1' },
+    // An older report does not say who the user is.
+    { ...groceries, external_expense_id: '901', users: [me, arya] },
+  ];
+  show();
+  openTab(/^Missing locally/);
+  const list = screen.getByRole('list', { name: 'Missing locally' });
+  const [first, alone, older] = within(list).getAllByRole('listitem');
+  expect(within(first).getByText('With Arya Stark, Bran')).toBeTruthy();
+  expect(within(alone).queryByText(/With/)).toBeNull();
+  expect(within(older).getByText('With Local Payer, Arya Stark')).toBeTruthy();
+});
+
 it('lists a transaction once for each of its providers, and ignores only the picked one (#340)', async () => {
   const [dinner] = server.drifted;
   const [taxi] = server.missing_on_external;

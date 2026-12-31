@@ -25,6 +25,7 @@ import {
   DriftGroup,
   providerName,
   splitsText,
+  withText,
   type DriftEntry,
 } from '../lib/driftModel';
 import styles from './Jobs.module.css';
@@ -296,6 +297,7 @@ function MissingExternalRow({ item, tag }: { item: MissingOnExternal; tag: React
 
 function MissingLocalRow({ item, tag }: { item: MissingOnLocal; tag: ReactNode }) {
   const { fmt } = usePreferences();
+  const others = withText(item);
   const unmapped = item.unmapped_users ?? [];
   return (
     <>
@@ -304,11 +306,7 @@ function MissingLocalRow({ item, tag }: { item: MissingOnLocal; tag: ReactNode }
         <span className={styles.meta}>
           <span>{fmt.date(item.date)}</span>
           {item.provider_type ? <span>{providerName(item.provider_type)}</span> : null}
-          {item.users.length ? (
-            <span>
-              With {item.users.map((u) => `${u.first_name} ${u.last_name}`.trim()).join(', ')}
-            </span>
-          ) : null}
+          {others ? <span>{others}</span> : null}
         </span>
       </div>
       <span className={styles.itemEnd}>

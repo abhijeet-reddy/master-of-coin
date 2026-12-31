@@ -505,7 +505,7 @@ fn build_external_user_mapping(pool: &DbPool, user_id: Uuid) -> ApiResult<HashMa
 /// Local items keep the order of `local_txns`; missing_on_local is sorted newest first.
 ///
 /// For missing_on_local items: checks each user's external_user_id against the mapping
-/// to populate `unmapped_users`.
+/// to populate `unmapped_users`, and names the one who is the user.
 ///
 /// Builds and returns `DriftReport` with summary counts satisfying invariants:
 /// - `total_local = synced + drifted + missing_on_external`
@@ -648,6 +648,7 @@ pub fn classify(
             currency_code: expense.currency_code.clone(),
             date: expense.date.clone(),
             users,
+            own_external_user_id: owner_on(expense, current_user_external_ids).map(String::from),
             unmapped_users,
             provider_type: expense.provider_type.clone(),
             ignored: false,

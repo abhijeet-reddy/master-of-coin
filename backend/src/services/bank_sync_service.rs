@@ -10,13 +10,15 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use axum::Json;
+use bigdecimal::BigDecimal;
 use chrono::{DateTime, Duration, Utc};
 use uuid::Uuid;
 
 use crate::DbPool;
 use crate::errors::{ApiError, ApiResult};
 use crate::models::bank_provider::{
-    BankBalanceResponse, BankProviderRecord, ExternalBankAccountResponse, NewBankProvider,
+    BankBalanceResponse, BankPending, BankProviderRecord, ExternalBankAccountResponse, LedgerMatch,
+    NewBankProvider, PendingPayment, PendingStatus,
 };
 use crate::models::bank_sync::{
     BankBalanceInfo, BankImportResult, BankSyncReport, BankSyncSummary, FetchedBankTransaction,
@@ -25,7 +27,11 @@ use crate::models::transaction::NewTransaction;
 use crate::repositories;
 use crate::repositories::bank_sync::{LinkedImportOutcome, LinkedImportRow, RowFailure};
 use crate::repositories::transfer::ImportRow;
-use crate::services::bank_provider::{BankProvider, BankProviderError, BankProviders};
+use crate::services::bank_comparison::{self, PendingAmount, PendingPayments};
+use crate::services::bank_provider::{
+    BankProvider, BankProviderError, BankProviders, BankTransaction,
+};
+use crate::services::import_service;
 use crate::services::transaction_rules::SplitPlan;
 use crate::types::BankProviderType;
 use crate::utils::encryption;
@@ -44,6 +50,9 @@ const BACKFILL_OVERLAP_DAYS: i64 = 3;
 /// How long a connect or sync waits for the consent expiry, which is only a
 /// reminder and must not hold either up.
 const CONSENT_EXPIRY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long a balance or sync waits for the pending payments, which must not hold it up.
+const PENDING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
 
 // ─── OAuth & Connection ──────────────────────────────────────────────
 
@@ -315,12 +324,13 @@ pub async fn store_connection(
 
 /// Fetch current balance from the bank provider.
 ///
-/// Decrypts credentials, calls the provider API, and returns formatted balance.
+/// The pending payments come with it, and how the ledger compares without them. A bank that
+/// doesn't share them, or fails to, still gives a balance.
 pub async fn fetch_balance(
     pool: &DbPool,
     providers: &BankProviders,
     record: &BankProviderRecord,
-) -> ApiResult<Json<BankBalanceResponse>> {
+) -> ApiResult<BankBalanceResponse> {
     ensure_connected(record)?;
     let external_account_id = record
         .external_account_id
@@ -331,10 +341,11 @@ pub async fn fetch_balance(
 
     let (access_token, current) = get_valid_access_token(pool, record, provider).await?;
 
-    let balance = match provider
-        .fetch_balance(&access_token, external_account_id)
-        .await
-    {
+    let (balance, pending) = tokio::join!(
+        provider.fetch_balance(&access_token, external_account_id),
+        fetch_pending(provider, &access_token, external_account_id),
+    );
+    let balance = match balance {
         Ok(b) => b,
         Err(e) if e.is_reauth_required() => return Err(mark_reauth_required(pool, &current).await),
         Err(e) => {
@@ -345,12 +356,178 @@ pub async fn fetch_balance(
         }
     };
 
-    Ok(Json(BankBalanceResponse {
+    let (pending, amounts) = match pending {
+        Ok(payments) => list_pending(pool, record, payments, &balance.currency).await?,
+        Err(status) => (
+            BankPending {
+                status,
+                count: None,
+                total: None,
+                payments: None,
+            },
+            PendingPayments::Unavailable,
+        ),
+    };
+    let ledger = repositories::account::calculate_balance(pool, record.account_id).await?;
+
+    Ok(BankBalanceResponse {
+        comparison: bank_comparison::compare(&ledger, &balance, &amounts),
         current: format!("{:.2}", balance.current),
         available: balance.available.map(|a| format!("{:.2}", a)),
         currency: balance.currency,
         updated_at: balance.updated_at,
-    }))
+        pending,
+    })
+}
+
+/// The payments the bank has not settled, or why they are missing. Never fails the balance or
+/// the sync they belong to: a refusal here says nothing about the connection.
+async fn fetch_pending(
+    provider: &dyn BankProvider,
+    access_token: &str,
+    external_account_id: &str,
+) -> Result<Vec<BankTransaction>, PendingStatus> {
+    let asked = provider.fetch_pending_transactions(access_token, external_account_id);
+    match tokio::time::timeout(PENDING_TIMEOUT, asked).await {
+        Ok(Ok(payments)) => Ok(payments),
+        Ok(Err(BankProviderError::NotSupported)) => Err(PendingStatus::Unsupported),
+        Ok(Err(e)) => {
+            tracing::warn!("Could not read the pending payments: {}", e);
+            Err(PendingStatus::Failed)
+        }
+        Err(_) => {
+            tracing::warn!("Timed out reading the pending payments");
+            Err(PendingStatus::Failed)
+        }
+    }
+}
+
+/// The pending payments with the transactions that already are one of them, and their amounts
+/// for the comparison.
+async fn list_pending(
+    pool: &DbPool,
+    record: &BankProviderRecord,
+    mut payments: Vec<BankTransaction>,
+    currency: &str,
+) -> ApiResult<(BankPending, PendingPayments)> {
+    payments.sort_by_key(|p| std::cmp::Reverse(p.timestamp));
+    let mut in_ledger = find_in_ledger(pool, record, &payments).await?;
+
+    let amounts = payments.iter().all(|p| p.currency == currency).then(|| {
+        payments
+            .iter()
+            .map(|p| PendingAmount {
+                amount: p.amount.clone(),
+                in_ledger: in_ledger.contains_key(&p.transaction_id),
+            })
+            .collect::<Vec<_>>()
+    });
+    let total: Option<BigDecimal> = amounts
+        .as_ref()
+        .map(|all| all.iter().map(|p| &p.amount).sum());
+
+    let pending = BankPending {
+        status: PendingStatus::Available,
+        count: Some(payments.len()),
+        total: total.map(|t| format!("{:.2}", t)),
+        payments: Some(
+            payments
+                .into_iter()
+                .map(|p| PendingPayment {
+                    title: bank_title(p.merchant_name.as_deref(), &p.description),
+                    amount: format!("{:.2}", p.amount),
+                    currency: p.currency,
+                    date: p.timestamp,
+                    ledger_transaction: in_ledger.remove(&p.transaction_id),
+                })
+                .collect(),
+        ),
+    };
+    let amounts = amounts.map_or(PendingPayments::OtherCurrency, PendingPayments::Amounts);
+    Ok((pending, amounts))
+}
+
+/// Which pending payments the ledger already has, by the bank's id: those imported while
+/// pending, and those that look like a transaction typed in by hand. Each transaction stands
+/// for one payment only, the closest in time.
+async fn find_in_ledger(
+    pool: &DbPool,
+    record: &BankProviderRecord,
+    payments: &[BankTransaction],
+) -> ApiResult<HashMap<String, LedgerMatch>> {
+    if payments.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids = payments.iter().map(|p| p.transaction_id.clone()).collect();
+    let mut found: HashMap<String, LedgerMatch> =
+        repositories::bank_sync::find_links(pool, record.id, ids)
+            .await?
+            .into_iter()
+            .map(|(external_id, (id, title))| (external_id, LedgerMatch { id, title }))
+            .collect();
+
+    let rows: Vec<FetchedBankTransaction> = payments
+        .iter()
+        .filter(|p| !found.contains_key(&p.transaction_id))
+        .map(|p| fetched(p.clone(), true, false))
+        .collect();
+    let dates: HashMap<&str, DateTime<Utc>> = rows
+        .iter()
+        .map(|r| (r.external_id.as_str(), r.date))
+        .collect();
+    let mut pairs: Vec<_> =
+        import_service::find_bank_matches(pool, record.user_id, record.account_id, &rows)
+            .await?
+            .into_iter()
+            .flat_map(|m| {
+                let date = dates[m.external_id.as_str()];
+                m.candidates.into_iter().map(move |c| {
+                    let apart = (c.days_apart, (c.date - date).num_seconds().abs());
+                    (apart, m.external_id.clone(), c)
+                })
+            })
+            .collect();
+    pairs.sort_by_key(|(apart, _, _)| *apart);
+
+    let mut taken = HashSet::new();
+    for (_, external_id, c) in pairs {
+        if !found.contains_key(&external_id) && taken.insert(c.transaction_id) {
+            found.insert(
+                external_id,
+                LedgerMatch {
+                    id: c.transaction_id,
+                    title: c.title,
+                },
+            );
+        }
+    }
+    Ok(found)
+}
+
+/// The title a bank row gets: its description, with the merchant in front unless it is in it.
+fn bank_title(merchant: Option<&str>, description: &str) -> String {
+    match merchant {
+        Some(merchant) if !description.contains(merchant) => {
+            format!("{} - {}", merchant, description)
+        }
+        _ => description.to_string(),
+    }
+}
+
+/// A bank transaction as a sync report keeps it.
+fn fetched(t: BankTransaction, pending: bool, already_imported: bool) -> FetchedBankTransaction {
+    FetchedBankTransaction {
+        external_id: t.transaction_id,
+        description: t.description,
+        amount: format!("{:.2}", t.amount),
+        currency: t.currency,
+        date: t.timestamp,
+        transaction_type: t.transaction_type,
+        merchant_name: t.merchant_name,
+        category: t.category,
+        already_imported,
+        pending,
+    }
 }
 
 /// Fetch external bank accounts from the provider (for linking after OAuth).
@@ -403,18 +580,10 @@ pub async fn get_sync_report_with_live_status(
             repositories::bank_sync::find_imported_ids(pool, provider_id).await
         {
             let imported_set: HashSet<String> = imported_ids.into_iter().collect();
-            let mut already_count: i64 = 0;
-            let mut new_count: i64 = 0;
             for txn in &mut report.transactions {
                 txn.already_imported = imported_set.contains(&txn.external_id);
-                if txn.already_imported {
-                    already_count += 1;
-                } else {
-                    new_count += 1;
-                }
             }
-            report.summary.already_imported = already_count;
-            report.summary.new_transactions = new_count;
+            report.summary = BankSyncSummary::of(&report.transactions);
         }
     }
 
@@ -516,6 +685,24 @@ pub async fn sync_bank_transactions(
 
     tracing::info!("Fetched {} transactions", bank_transactions.len());
 
+    // The payments the bank has not settled yet, listed beside the others. The bank has no
+    // range for them, so the one asked for is applied here.
+    let (pending_status, mut pending) =
+        match fetch_pending(provider.as_ref(), &access_token, external_account_id).await {
+            Ok(pending) => (PendingStatus::Available, pending),
+            Err(status) => (status, Vec::new()),
+        };
+    // One that settles between the two requests is in both answers.
+    let settled_ids: HashSet<&str> = bank_transactions
+        .iter()
+        .map(|t| t.transaction_id.as_str())
+        .collect();
+    pending.retain(|t| {
+        !settled_ids.contains(t.transaction_id.as_str())
+            && t.timestamp >= from
+            && to_date.is_none_or(|to| t.timestamp <= to)
+    });
+
     // Step 6: Fetch balance
     let balance = match retry_with_backoff(|| async {
         provider
@@ -552,34 +739,15 @@ pub async fn sync_bank_transactions(
     );
 
     // Step 8: Build the sync report
-    let mut already_imported_count: i64 = 0;
-    let mut new_count: i64 = 0;
-
-    let fetched_transactions: Vec<FetchedBankTransaction> = bank_transactions
+    let transactions: Vec<FetchedBankTransaction> = pending
         .into_iter()
-        .map(|t| {
+        .map(|t| (t, true))
+        .chain(bank_transactions.into_iter().map(|t| (t, false)))
+        .map(|(t, pending)| {
             let already_imported = imported_ids.contains(&t.transaction_id);
-            if already_imported {
-                already_imported_count += 1;
-            } else {
-                new_count += 1;
-            }
-
-            FetchedBankTransaction {
-                external_id: t.transaction_id,
-                description: t.description,
-                amount: format!("{:.2}", t.amount),
-                currency: t.currency,
-                date: t.timestamp,
-                transaction_type: t.transaction_type,
-                merchant_name: t.merchant_name,
-                category: t.category,
-                already_imported,
-            }
+            fetched(t, pending, already_imported)
         })
         .collect();
-
-    let total_fetched = fetched_transactions.len() as i64;
 
     let consent_expiry = fetch_consent_expiry(provider.as_ref(), &access_token).await;
 
@@ -604,19 +772,17 @@ pub async fn sync_bank_transactions(
         bank_provider_id: bank_provider_id.to_string(),
         account_id: provider_record.account_id.to_string(),
         balance,
-        transactions: fetched_transactions,
-        summary: BankSyncSummary {
-            total_fetched,
-            already_imported: already_imported_count,
-            new_transactions: new_count,
-        },
+        summary: BankSyncSummary::of(&transactions),
+        transactions,
+        pending_status: Some(pending_status),
     };
 
     tracing::info!(
-        "Bank sync complete: {} fetched, {} new, {} already imported",
-        total_fetched,
-        new_count,
-        already_imported_count
+        "Bank sync complete: {} fetched, {} new, {} pending, {} already imported",
+        report.summary.total_fetched,
+        report.summary.new_transactions,
+        report.summary.pending,
+        report.summary.already_imported
     );
 
     Ok(report)
@@ -661,16 +827,7 @@ pub async fn import_transactions(
         let amount_bd = bigdecimal::BigDecimal::try_from(amount)
             .unwrap_or_else(|_| bigdecimal::BigDecimal::from(0));
 
-        // Build title from description and merchant
-        let title = if let Some(ref merchant) = txn.merchant_name {
-            if txn.description.contains(merchant.as_str()) {
-                txn.description.clone()
-            } else {
-                format!("{} - {}", merchant, txn.description)
-            }
-        } else {
-            txn.description.clone()
-        };
+        let title = bank_title(txn.merchant_name.as_deref(), &txn.description);
 
         // The column holds 255 characters, not bytes.
         let title: String = title.chars().take(255).collect();
@@ -953,7 +1110,10 @@ fn reauth_required_error() -> ApiError {
 pub fn fetch_transactions_error(e: BankProviderError) -> ApiError {
     if e.is_date_range_error()
         || e.is_reauth_required()
-        || matches!(e, BankProviderError::ProviderUnavailable)
+        || matches!(
+            e,
+            BankProviderError::ProviderUnavailable | BankProviderError::NotSupported
+        )
     {
         ApiError::BadRequest(e.to_string())
     } else {

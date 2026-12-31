@@ -63,7 +63,7 @@ export function useHistoryTransactions(accountId: string) {
 
 export const useBankBalance = (providerId: string | null) =>
   useQuery({
-    queryKey: [...keys.bankProviders, providerId, 'balance'],
+    queryKey: keys.bankBalance(providerId ?? ''),
     queryFn: () => getBalance(providerId ?? ''),
     enabled: !!providerId,
     staleTime: 5 * MINUTE,

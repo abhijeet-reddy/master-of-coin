@@ -88,7 +88,11 @@ export function jobSummaryText(
     case JobType.BULK_SYNC:
       return `${num(s.succeeded)}/${num(s.total)} ok`;
     case JobType.BANK_SYNC:
-      return `${num(s.total_fetched)} fetched, ${num(s.new_transactions)} new`;
+      return [
+        `${num(s.total_fetched)} fetched`,
+        `${num(s.new_transactions)} new`,
+        ...(num(s.pending) ? [`${num(s.pending)} pending`] : []),
+      ].join(', ');
     case JobType.BANK_IMPORT:
       return isJobActive(job.status)
         ? importProgress({ processed: num(s.processed), total: num(s.total) })

@@ -237,7 +237,7 @@ async fn test_provider_requests_build_no_http_clients() {
     });
 
     let built_before = clients_built_on_this_thread();
-    // Each endpoint, the host its request must reach, and its status given the proxy's answer.
+    // Each endpoint, the host its requests must reach, and its status given the proxy's answer.
     let endpoints = [
         (
             format!("/api/v1/integrations/providers/{splitwise}/groups"),
@@ -289,6 +289,8 @@ async fn test_provider_requests_build_no_http_clients() {
                 *status,
             );
         }
+        // The balance comes with the pending payments, a request of their own (#368).
+        let each = if path.ends_with("/balance") { 2 } else { 1 };
         assert_eq!(
             clients_built_on_this_thread(),
             built_before,
@@ -296,7 +298,7 @@ async fn test_provider_requests_build_no_http_clients() {
         );
         assert_eq!(
             proxy.requests_to(host) - seen,
-            REQUESTS,
+            each * REQUESTS,
             "{path} must send every request through the app's client"
         );
     }

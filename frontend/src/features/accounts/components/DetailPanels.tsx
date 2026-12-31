@@ -39,7 +39,6 @@ import {
   Skeleton,
   Stat,
   StatGroup,
-  TotalFigure,
   Tone,
 } from '@/ui';
 import { useAccountDialogs } from '../hooks/accountDialogs';
@@ -56,7 +55,6 @@ import { useAccountSync } from '../hooks/useAccountSync';
 import { SyncRangeButton } from './SyncRangeButton';
 import {
   balanceHistory,
-  bankDrift,
   consentLapsed,
   isArchived,
   portfolioDrift,
@@ -67,6 +65,8 @@ import {
   type Drift,
   type ProviderState,
 } from '../lib/accountsModel';
+import { BankDrift } from './BankDrift';
+import { DriftFigures } from './DriftFigures';
 import { Notice } from './Notice';
 import { NoticeKind } from './noticeKind';
 import styles from './Accounts.module.css';
@@ -457,13 +457,7 @@ export function DriftPanel({ account, provider }: { account: Account; provider: 
     return (
       <Panel title="Drift" actions={<span className={styles.meta}>Ledger vs bank</span>}>
         <PanelState query={combineQueries(bank)} skeleton={<Skeleton lines={3} />}>
-          {([b]) => (
-            <DriftBody
-              drift={bankDrift(account.balance, b)}
-              currency={cur}
-              externalLabel="Bank says"
-            />
-          )}
+          {([b]) => <BankDrift bank={b} currency={cur} />}
         </PanelState>
       </Panel>
     );
@@ -525,34 +519,24 @@ function DriftBody({
   drift,
   currency,
   externalLabel,
-  ledgerLabel = 'Ledger',
-  booked = false,
+  ledgerLabel,
+  booked,
 }: {
   drift: Drift;
   currency: string;
   externalLabel: string;
-  ledgerLabel?: string;
+  ledgerLabel: string;
   /** The sync already booked the difference, so it is history, not a live mismatch. */
-  booked?: boolean;
+  booked: boolean;
 }) {
   return (
     <div className={styles.stack}>
-      <StatGroup label="Drift" fit>
-        <Stat
-          label={ledgerLabel}
-          value={<TotalFigure amount={drift.ledger} currency={currency} />}
-        />
-        <Stat
-          label={externalLabel}
-          value={<TotalFigure amount={drift.external} currency={currency} />}
-        />
-        <Stat
-          label="Difference"
-          value={
-            <TotalFigure amount={drift.difference} currency={currency} sign={SignDisplay.Always} />
-          }
-        />
-      </StatGroup>
+      <DriftFigures
+        drift={drift}
+        currency={currency}
+        externalLabel={externalLabel}
+        ledgerLabel={ledgerLabel}
+      />
       {drift.inSync || booked ? (
         <Badge tone={Tone.Pos}>In sync</Badge>
       ) : (

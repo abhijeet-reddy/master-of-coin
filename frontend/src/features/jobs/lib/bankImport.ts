@@ -22,7 +22,17 @@ export function bankTxnToParsed(txn: FetchedBankTransaction): ParsedTransaction 
     date: txn.date,
     is_valid: true,
     is_potential_duplicate: false,
+    ...(txn.pending ? { is_pending: true } : {}),
   };
+}
+
+/** What the review holds: "2 new, 1 pending". */
+export function newAndPending(rows: readonly Pick<ParsedTransaction, 'is_pending'>[]): string {
+  const pending = rows.filter((r) => r.is_pending).length;
+  const fresh = rows.length - pending;
+  return [...(fresh ? [`${fresh} new`] : []), ...(pending ? [`${pending} pending`] : [])].join(
+    ', '
+  );
 }
 
 export interface BankImportPreload {

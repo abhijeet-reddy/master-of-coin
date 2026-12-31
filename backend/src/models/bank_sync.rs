@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::models::TransferInfo;
+use crate::models::bank_provider::PendingStatus;
 use crate::schema::bank_sync_records;
 use crate::types::{BankProviderType, ConfidenceLevel, JobStatus};
 
@@ -41,6 +42,9 @@ pub struct BankSyncReport {
     pub balance: Option<BankBalanceInfo>,
     pub transactions: Vec<FetchedBankTransaction>,
     pub summary: BankSyncSummary,
+    /// Whether the bank shared its pending payments; NULL on reports from before they were read
+    #[serde(default)]
+    pub pending_status: Option<PendingStatus>,
 }
 
 /// Summary counts for the sync report
@@ -48,7 +52,25 @@ pub struct BankSyncReport {
 pub struct BankSyncSummary {
     pub total_fetched: i64,
     pub already_imported: i64,
+    /// Settled transactions that are not imported yet
     pub new_transactions: i64,
+    /// Pending payments that are not imported
+    #[serde(default)]
+    pub pending: i64,
+}
+
+impl BankSyncSummary {
+    pub fn of(transactions: &[FetchedBankTransaction]) -> Self {
+        let count = |keep: fn(&FetchedBankTransaction) -> bool| {
+            transactions.iter().filter(|t| keep(t)).count() as i64
+        };
+        Self {
+            total_fetched: transactions.len() as i64,
+            already_imported: count(|t| t.already_imported),
+            new_transactions: count(|t| !t.already_imported && !t.pending),
+            pending: count(|t| !t.already_imported && t.pending),
+        }
+    }
 }
 
 /// A single transaction fetched from the bank provider
@@ -63,6 +85,9 @@ pub struct FetchedBankTransaction {
     pub merchant_name: Option<String>,
     pub category: Option<String>,
     pub already_imported: bool,
+    /// The bank has not settled this payment yet
+    #[serde(default)]
+    pub pending: bool,
 }
 
 /// Balance information from the bank provider

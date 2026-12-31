@@ -39,6 +39,7 @@ export function invalidateAfterWrite(qc: QueryClient) {
     keys.people.all,
     keys.budgets.all,
     keys.splitSync,
+    keys.bankBalances,
   ]) {
     void qc.invalidateQueries({ queryKey: key });
   }

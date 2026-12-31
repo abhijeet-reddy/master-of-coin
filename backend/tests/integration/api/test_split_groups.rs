@@ -68,6 +68,7 @@ mod repayments;
 mod splitpro_pages;
 mod splitpro_repayments;
 mod splitpro_replies;
+mod splitpro_token_log;
 mod splitwise_friends;
 mod splitwise_marker;
 mod splitwise_token_log;

@@ -1281,6 +1281,7 @@ dependencies = [
  "base64",
  "bigdecimal",
  "blake2",
+ "bytes",
  "chrono",
  "chrono-tz",
  "cron",

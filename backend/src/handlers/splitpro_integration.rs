@@ -13,7 +13,12 @@ use axum::{
     Json,
     extract::{Extension, State},
 };
+use bytes::BytesMut;
 use serde::{Deserialize, Serialize};
+use std::error::Error;
+use std::fmt;
+use tokio_postgres::types::{IsNull, ToSql, Type, to_sql_checked};
+use uuid::Uuid;
 
 /// Request to connect a SplitPro instance
 #[derive(Debug, Deserialize)]
@@ -82,19 +87,27 @@ pub async fn connect_splitpro(
         }));
     }
 
+    connect_instance(&state, user_id, &request.email, base_url, &splitpro_db_url).await
+}
+
+/// Connect the user to the SplitPro at these addresses.
+///
+/// The session token signs in as the user, so no part of it goes into the log (#400).
+pub async fn connect_instance(
+    state: &AppState,
+    user_id: Uuid,
+    email: &str,
+    base_url: String,
+    splitpro_db_url: &str,
+) -> Result<Json<ConnectSplitProResponse>, ApiError> {
     // Connect to SplitPro's database directly
-    tracing::info!(
-        "Connecting to SplitPro database for email: {}",
-        &request.email
-    );
-    let (splitpro_user_id, session_token) =
-        create_splitpro_session(&splitpro_db_url, &request.email).await?;
+    tracing::info!("Connecting to SplitPro database for email: {}", email);
+    let (splitpro_user_id, session_token) = create_splitpro_session(splitpro_db_url, email).await?;
 
     tracing::info!(
-        "Created SplitPro session for user {} (SplitPro user {}), token_prefix={}",
+        "Created SplitPro session for user {} (SplitPro user {})",
         user_id,
-        splitpro_user_id,
-        &session_token[..std::cmp::min(12, session_token.len())]
+        splitpro_user_id
     );
 
     // Build credentials JSON
@@ -105,10 +118,9 @@ pub async fn connect_splitpro(
     });
 
     tracing::info!(
-        "Validating SplitPro credentials: base_url={}, splitpro_user_id={}, token_prefix={}",
+        "Validating SplitPro credentials: base_url={}, splitpro_user_id={}",
         base_url,
-        splitpro_user_id,
-        &session_token[..std::cmp::min(12, session_token.len())]
+        splitpro_user_id
     );
 
     // Validate credentials by calling user.me on the SplitPro instance
@@ -161,6 +173,34 @@ pub async fn connect_splitpro(
         is_active: true,
         message: "SplitPro connected successfully".to_string(),
     }))
+}
+
+/// A session token as a statement parameter.
+///
+/// `tokio-postgres` writes every parameter's `Debug` output to the debug log, so this one
+/// hides the token.
+struct HiddenToken<'a>(&'a str);
+
+impl fmt::Debug for HiddenToken<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<session token>")
+    }
+}
+
+impl ToSql for HiddenToken<'_> {
+    fn to_sql(
+        &self,
+        ty: &Type,
+        out: &mut BytesMut,
+    ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+        self.0.to_sql(ty, out)
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        <&str as ToSql>::accepts(ty)
+    }
+
+    to_sql_checked!();
 }
 
 /// Create a long-lived session in SplitPro's database.
@@ -228,7 +268,7 @@ async fn create_splitpro_session(
         client
             .execute(
                 r#"UPDATE "Session" SET "sessionToken" = $1, "expires" = '2099-12-31 23:59:59' WHERE "id" = $2"#,
-                &[&session_token, &existing_id],
+                &[&HiddenToken(&session_token), &existing_id],
             )
             .await
             .map_err(|e| ApiError::External(format!("Failed to update session: {}", e)))?;
@@ -242,7 +282,7 @@ async fn create_splitpro_session(
         client
             .execute(
                 r#"INSERT INTO "Session" ("id", "sessionToken", "userId", "expires") VALUES ($1, $2, $3, '2099-12-31 23:59:59')"#,
-                &[&session_id, &session_token, &splitpro_user_id],
+                &[&session_id, &HiddenToken(&session_token), &splitpro_user_id],
             )
             .await
             .map_err(|e| ApiError::External(format!("Failed to create session: {}", e)))?;

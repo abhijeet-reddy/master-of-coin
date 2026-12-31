@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { Link2, Plus, Trash2 } from 'lucide-react';
 import { Controller, useFieldArray, useFormContext, useWatch } from 'react-hook-form';
 import { Link } from 'react-router-dom';
 import {
@@ -29,6 +29,8 @@ import {
 import { equalShares, type ShareMode } from '../../lib/importSplits';
 import { equalGroupShares, equalSplits, round2 } from '../../lib/ledger';
 import { personOptions } from '../../lib/options';
+import type { Person } from '@/api/types';
+import { SplitLinkDialog } from '@/features/people/components/SplitLinkDialog';
 import { unlinkedPeople, unlinkedWarning } from '../../lib/splitLinks';
 import { AlertKind } from '../alertKind';
 import { FormAlert } from '../FormAlert';
@@ -97,6 +99,7 @@ export function SplitFields({ currency, row }: Props) {
   // member's row clears the warning. With no provider connected nothing syncs at all.
   const syncs = (providers.data?.length ?? 0) > 0;
   const personIds = splits.map((s) => s.person_id);
+  const [connecting, setConnecting] = useState<Person | null>(null);
   const unlinked = syncs ? unlinkedPeople(personIds, people.data) : [];
   // Of money that came in, each provider gets the parts of its own people (#363).
   const isRepayment = kind === 'income';
@@ -367,7 +370,28 @@ export function SplitFields({ currency, row }: Props) {
         </div>
       ))}
       {unlinked.length > 0 ? (
-        <FormAlert kind={AlertKind.Warn}>{unlinkedWarning(unlinked, othersSync)}</FormAlert>
+        <>
+          <FormAlert kind={AlertKind.Warn}>{unlinkedWarning(unlinked, othersSync)}</FormAlert>
+          <div className={styles.connect}>
+            {unlinked.map((p) => (
+              <Button
+                key={p.id}
+                size={ControlSize.Sm}
+                icon={<Link2 />}
+                onClick={() => setConnecting(p)}
+              >
+                Connect {p.name}
+              </Button>
+            ))}
+          </div>
+        </>
+      ) : null}
+      {connecting ? (
+        <SplitLinkDialog
+          open
+          onOpenChange={(open) => !open && setConnecting(null)}
+          person={connecting}
+        />
       ) : null}
       <div className={`${styles.sectionHead} ${styles.splitActions}`}>
         <Button

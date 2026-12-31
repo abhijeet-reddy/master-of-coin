@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { AccountType, BudgetHealth, type Account, type Budget } from '@/api/types';
+import {
+  AccountType,
+  BudgetHealth,
+  InvestmentProviderType,
+  type Account,
+  type Budget,
+} from '@/api/types';
 import {
   activityRows,
   balanceSheet,
@@ -197,17 +203,27 @@ describe('providerLinks and fxPairs', () => {
         { id: 'b2', account_id: 'gone', is_active: true },
       ],
       [
-        { id: 'i1', account_id: 'a2', is_active: true },
-        { id: 'i2', account_id: 'a3', is_active: false },
+        {
+          id: 'i1',
+          account_id: 'a2',
+          is_active: true,
+          provider_type: InvestmentProviderType.TRADING_212,
+        },
+        {
+          id: 'i2',
+          account_id: 'a3',
+          is_active: false,
+          provider_type: InvestmentProviderType.TRADING_212,
+        },
       ],
-      accounts,
-      { bank: 'TrueLayer', investment: 'Trading 212' }
+      accounts
     );
     expect(links.map((l) => [l.id, l.kind, l.accountName])).toEqual([
       ['b1', ProviderKind.Bank, 'Acct a1'],
       ['i1', ProviderKind.Investment, 'Acct a2'],
     ]);
     expect(links[1].lastSyncAt).toBeNull();
+    expect(links.map((l) => l.providerName)).toEqual(['TrueLayer', 'Trading 212']);
   });
   it('lists foreign currencies with the rate into the base', () => {
     expect(fxPairs(accounts, 'EUR', { GBP: 1.25, USD: 0 })).toEqual([

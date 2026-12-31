@@ -3,7 +3,7 @@ import { Link, Outlet } from 'react-router-dom';
 import { Moon, Sun, WifiOff } from 'lucide-react';
 import { IconButton } from '@/ui';
 import { ResolvedTheme, useTheme } from '@/design';
-import { useBankConnectReturn } from '@/features/accounts';
+import { useBankConnectReturn, useZerodhaReturn } from '@/features/accounts';
 import { BottomBar } from './BottomBar';
 import { CurrencySwitch } from './CurrencySwitch';
 import { PageFrame } from './PageFrame';
@@ -43,6 +43,7 @@ function ShellLayout() {
   const { title } = usePageMeta();
   useDocumentTitleSync(title);
   useBankConnectReturn();
+  useZerodhaReturn();
   return (
     <>
       <a className={styles.skip} href="#page">

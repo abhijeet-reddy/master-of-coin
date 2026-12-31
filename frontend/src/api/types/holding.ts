@@ -1,5 +1,6 @@
 /** Investment accounts valued by units x market price. Units and money are decimal strings. */
 import type { CurrencyCode } from './currency';
+import type { InvestmentProviderType } from './investmentProvider';
 
 export enum ValueMethod {
   /** The sum of the account's transactions: entered by hand or synced. */
@@ -27,6 +28,14 @@ export enum PriceSourceType {
   AlphaVantage = 'ALPHA_VANTAGE',
   /** Typed by the user. */
   User = 'USER',
+  /** The daily price files of the NSE and the BSE. */
+  IndiaExchanges = 'INDIA_EXCHANGES',
+  /** India's mutual fund prices. */
+  Amfi = 'AMFI',
+  /** The last price Zerodha gave with the units. */
+  Zerodha = 'ZERODHA',
+  /** The average price paid, for want of any other. */
+  Cost = 'COST',
 }
 
 /** A stock, fund or coin as the search returned it. */
@@ -76,12 +85,15 @@ export interface Holding {
   price_error: string | null;
   /** In the account's currency. */
   value: string;
+  /** What one unit cost on average, when a provider reports it. */
+  average_price: string | null;
 }
 
 export interface HoldingChange {
   id: string;
   holding_id: string | null;
   symbol: string | null;
+  name: string | null;
   day: string;
   kind: HoldingChangeKind;
   units: string;
@@ -101,6 +113,8 @@ export interface AccountHoldings {
   /** Units still to arrive, soonest first. In no balance. */
   vests: Vest[];
   has_price_key: boolean;
+  /** The provider the units come from. They can't be changed by hand then. */
+  synced_from: InvestmentProviderType | null;
 }
 
 /** Units that arrive on a later day, not answered yet. */

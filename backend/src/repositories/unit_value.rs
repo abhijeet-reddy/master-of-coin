@@ -28,7 +28,7 @@ use crate::repositories::{analytics::AccountDailyTotal, vest};
 use crate::schema::{
     account_value_periods, accounts, holding_changes, holdings, market_prices, transactions,
 };
-use crate::types::{HoldingKind, ValueMethod};
+use crate::types::{HoldingKind, PriceSourceType, ValueMethod};
 
 /// Which accounts to load.
 #[derive(Debug, Clone, Copy)]
@@ -80,6 +80,12 @@ pub fn is_old(kind: HoldingKind, price_day: NaiveDate, today: NaiveDate) -> bool
         HoldingKind::Crypto => 2,
     };
     (today - price_day).num_days() > limit
+}
+
+/// Whether a price should be marked as old. The average cost always is: it says nothing
+/// about the market.
+pub fn is_old_price(kind: HoldingKind, price: &MarketPrice, today: NaiveDate) -> bool {
+    price.source == PriceSourceType::Cost || is_old(kind, price.day, today)
 }
 
 /// What some units are worth in the account's currency, to the cent.
@@ -162,6 +168,12 @@ impl ValuedAccount {
             .iter()
             .filter(|h| h.period_id == self.current_period().id)
             .find(|h| h.symbol == symbol && h.exchange == exchange)
+    }
+
+    /// The holdings of the current period, sold ones included.
+    pub fn current_holdings(&self) -> impl Iterator<Item = &Holding> {
+        let period = self.current_period().id;
+        self.holdings.iter().filter(move |h| h.period_id == period)
     }
 
     /// The fewest units of a holding on any day from `day` on.
@@ -248,7 +260,7 @@ impl ValuedAccount {
             price_day: held.iter().map(|h| h.price.day).min(),
             price_old: held
                 .iter()
-                .any(|h| is_old(h.holding.kind, h.price.day, today)),
+                .any(|h| is_old_price(h.holding.kind, h.price, today)),
         }
     }
 

@@ -36,8 +36,9 @@ pub async fn create(
                 .optional()?;
             if let Some(name) = fed {
                 return Err(ApiError::Conflict(format!(
-                    "This Trading 212 account already feeds \"{name}\". Use a key from another \
-                     Trading 212 account, or disconnect \"{name}\" first."
+                    "This {broker} account already feeds \"{name}\". Use a key from another \
+                     {broker} account, or disconnect \"{name}\" first.",
+                    broker = new_provider.provider_type.label()
                 )));
             }
         }

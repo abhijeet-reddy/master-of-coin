@@ -14,7 +14,7 @@ import {
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AreaChart } from '@/charts';
-import type { Account } from '@/api/types';
+import { PriceSourceType, type Account } from '@/api/types';
 import { isInvestmentType, typeMeta } from '@/lib/accountTypes';
 import { combineQueries } from '@/lib/panelQuery';
 import { figurePair } from '@/lib/figurePair';
@@ -55,7 +55,7 @@ import {
   useLatestPortfolioSync,
 } from '../hooks/useAccountQueries';
 import { useAccountSync } from '../hooks/useAccountSync';
-import { useRefreshPrices, useValueHistory } from '../hooks/useHoldings';
+import { useHoldings, useRefreshPrices, useValueHistory } from '../hooks/useHoldings';
 import { isUnitAccount, pricesLine } from '../lib/unitsModel';
 import { SyncRangeButton } from './SyncRangeButton';
 import {
@@ -279,9 +279,16 @@ export function ValueHistoryPanel({ account }: { account: Account }) {
 function UnitActions({ account }: { account: Account }) {
   const { fmt } = usePreferences();
   const refresh = useRefreshPrices(account);
+  const { data } = useHoldings(account.id);
+  const unpriced = data?.holdings.filter((h) => h.price_source === PriceSourceType.Cost) ?? [];
   return (
     <div className={`${styles.pad} ${styles.stack}`}>
-      {account.price_old && account.price_day ? (
+      {unpriced.length ? (
+        <Notice kind={NoticeKind.Warn}>
+          There is no market price for {unpriced.map((h) => h.name).join(', ')} yet. The balance
+          uses what you paid on average.
+        </Notice>
+      ) : account.price_old && account.price_day ? (
         <Notice kind={NoticeKind.Warn}>
           No new price since {fmt.date(account.price_day, DateStyle.Medium)}. The balance uses the
           last one we have.

@@ -4,13 +4,21 @@ import { Field, Input, Select } from '@/ui';
 import { ENV_OPTIONS, type BrokerFormValues } from '../forms/accountForm';
 import { BROKER_OPTIONS } from '../lib/brokers';
 import { BrokerScopeNotice } from './BrokerScopeNotice';
+import { ZerodhaFields } from './ZerodhaFields';
 import styles from './Accounts.module.css';
 
 /**
  * Pick an investment provider, then what that provider needs: its key fields and what it can
  * sync. Another provider adds its own fields here and leaves the forms around it alone.
  */
-export function ProviderFields({ form }: { form: UseFormReturn<BrokerFormValues> }) {
+export function ProviderFields({
+  form,
+  only,
+}: {
+  form: UseFormReturn<BrokerFormValues>;
+  /** The one provider that fits the account, when there is no choice. */
+  only?: InvestmentProviderType;
+}) {
   const provider = form.watch('provider');
   return (
     <>
@@ -19,11 +27,16 @@ export function ProviderFields({ form }: { form: UseFormReturn<BrokerFormValues>
           control={form.control}
           name="provider"
           render={({ field }) => (
-            <Select value={field.value} onValueChange={field.onChange} options={BROKER_OPTIONS} />
+            <Select
+              value={field.value}
+              onValueChange={field.onChange}
+              options={BROKER_OPTIONS.filter((o) => !only || o.value === only)}
+            />
           )}
         />
       </Field>
       {provider === InvestmentProviderType.TRADING_212 ? <Trading212Fields form={form} /> : null}
+      {provider === InvestmentProviderType.ZERODHA ? <ZerodhaFields form={form} /> : null}
     </>
   );
 }

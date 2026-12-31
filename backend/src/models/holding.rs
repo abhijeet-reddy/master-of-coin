@@ -11,7 +11,10 @@ use crate::schema::{
     account_value_periods, holding_changes, holdings, market_prices, price_checks,
     price_source_keys,
 };
-use crate::types::{CurrencyCode, HoldingChangeKind, HoldingKind, PriceSourceType, ValueMethod};
+use crate::types::{
+    CurrencyCode, HoldingChangeKind, HoldingKind, InvestmentProviderType, PriceSourceType,
+    ValueMethod,
+};
 use crate::utils::decimal::{deserialize_money, deserialize_money_opt};
 
 /// How an account is valued from a day on.
@@ -51,6 +54,8 @@ pub struct Holding {
     pub rate: BigDecimal,
     pub rate_day: NaiveDate,
     pub created_at: DateTime<Utc>,
+    /// What one unit cost on average, when a provider reports it.
+    pub average_price: Option<BigDecimal>,
 }
 
 impl Holding {
@@ -78,6 +83,7 @@ pub struct NewHolding {
     pub quoted_in_pence: bool,
     pub rate: BigDecimal,
     pub rate_day: NaiveDate,
+    pub average_price: Option<BigDecimal>,
 }
 
 #[derive(Debug, Clone, Queryable, Selectable)]
@@ -300,6 +306,8 @@ pub struct HoldingResponse {
     pub price_error: Option<String>,
     /// In the account's currency.
     pub value: String,
+    /// What one unit cost on average, in `price_currency`, when a provider reports it.
+    pub average_price: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -307,6 +315,7 @@ pub struct HoldingChangeResponse {
     pub id: Uuid,
     pub holding_id: Option<Uuid>,
     pub symbol: Option<String>,
+    pub name: Option<String>,
     pub day: NaiveDate,
     pub kind: HoldingChangeKind,
     pub units: String,
@@ -328,6 +337,8 @@ pub struct AccountHoldings {
     pub vests: Vec<VestResponse>,
     /// Whether prices can be fetched at all.
     pub has_price_key: bool,
+    /// The provider the units are read from. They can't be changed by hand then.
+    pub synced_from: Option<InvestmentProviderType>,
 }
 
 #[derive(Debug, Serialize)]

@@ -7,14 +7,19 @@ import { usePreferences } from '@/lib/preferences';
 import {
   accountDefaults,
   accountSchema,
+  followsZerodha,
   ValueChoice,
   type AccountFormValues,
   type BrokerFormValues,
 } from '../forms/accountForm';
 import { focusFirstInvalid } from '../forms/focusFirstInvalid';
 import type { HoldingErrors, HoldingValues } from '../forms/holdingForm';
+import { zerodhaLinks } from '../lib/brokers';
 import { isUnitAccount } from '../lib/unitsModel';
 import { useSaveAccount } from './useAccountMutations';
+import { useInvestmentProviders } from './useAccountQueries';
+
+const checkAccount = zodResolver(accountSchema);
 
 /** Create or edit an account; on create an investment account also says how its value is set. */
 export function useAccountForm(
@@ -25,19 +30,20 @@ export function useAccountForm(
   const { prefs } = usePreferences();
   const formId = useId();
   const save = useSaveAccount(account);
+  const links = zerodhaLinks(useInvestmentProviders().data);
   const form = useForm<AccountFormValues>({
-    resolver: zodResolver(accountSchema),
+    resolver: (values, context, options) => checkAccount({ ...values, links }, context, options),
     defaultValues: accountDefaults(account, prefs.default_currency, type),
   });
-  const [accountType, method, holding, currency] = useWatch({
+  const [accountType, method, holding, currency, provider] = useWatch({
     control: form.control,
-    name: ['account_type', 'method', 'holding', 'currency'],
+    name: ['account_type', 'method', 'holding', 'currency', 'provider'],
   });
   const submit = form.handleSubmit(
     async (values) => {
       try {
-        await save.mutateAsync(values);
-        onSaved();
+        const { leaving } = await save.mutateAsync(values);
+        if (!leaving) onSaved();
       } catch (err) {
         form.setError('root', { message: toApiError(err).message });
       }
@@ -69,12 +75,14 @@ export function useAccountForm(
         ),
     },
     submit,
-    saving: save.isPending,
+    saving: save.isPending || (save.data?.leaving ?? false),
     creating,
     /** A new investment account picks how its value is set. */
     picksMethod: investment,
     byUnits: investment && method === ValueChoice.Units,
     syncing: investment && method === ValueChoice.Synced,
+    /** Its account is in INR whatever was picked. */
+    zerodha: creating && followsZerodha({ account_type: accountType, method, provider }),
     /** Its cash and holdings are in this currency, and only investments have holdings. */
     fixedType: !!account && isUnitAccount(account),
     liability: accountType === AccountType.CREDIT_CARD || accountType === AccountType.DEBT,

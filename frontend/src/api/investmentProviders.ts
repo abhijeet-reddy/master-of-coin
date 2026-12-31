@@ -1,9 +1,11 @@
 /** Investment provider and portfolio sync API service */
 
-import { apiClient } from './client';
+import { API_BASE_URL, apiClient } from './client';
 import type {
   InvestmentProvider,
   ConnectInvestmentProviderRequest,
+  ZerodhaSignInRequest,
+  ZerodhaSignInResponse,
 } from './types/investmentProvider';
 import type {
   PortfolioSyncRequest,
@@ -24,6 +26,24 @@ export async function connectProvider(
   const response = await apiClient.post<InvestmentProvider>('/investment-providers', request);
   return response.data;
 }
+
+/** Reading the units of two accounts and their prices can take longer than the usual 10 seconds. */
+const ZERODHA_TIMEOUT = { timeout: 45_000 };
+
+/**
+ * Connect an account to Zerodha, or read its units again
+ * @returns Where to sign in, or null when the units were read right away
+ */
+export async function startZerodhaSignIn(
+  request: ZerodhaSignInRequest
+): Promise<ZerodhaSignInResponse> {
+  const url = '/investment-providers/zerodha/sign-in';
+  return (await apiClient.post<ZerodhaSignInResponse>(url, request, ZERODHA_TIMEOUT)).data;
+}
+
+/** The redirect URL to register for the user's Zerodha app. */
+export const zerodhaRedirectUrl = () =>
+  new URL(`${API_BASE_URL}/investment-providers/zerodha/callback`, window.location.origin).href;
 
 /**
  * List all connected investment providers for the current user

@@ -26,6 +26,10 @@ export const SOURCE_NAME: Record<PriceSourceType, string> = {
   [PriceSourceType.Eodhd]: 'EODHD',
   [PriceSourceType.AlphaVantage]: 'Alpha Vantage',
   [PriceSourceType.User]: 'you',
+  [PriceSourceType.IndiaExchanges]: 'NSE and BSE',
+  [PriceSourceType.Amfi]: 'AMFI',
+  [PriceSourceType.Zerodha]: 'Zerodha',
+  [PriceSourceType.Cost]: 'your average cost',
 };
 
 type Fmt = Pick<Formatters, 'number' | 'date' | 'money'>;
@@ -55,9 +59,16 @@ export function priceLine(
   fmt: Pick<Fmt, 'date'>
 ): string {
   const day = fmt.date(h.price_day, DateStyle.Medium);
-  return h.price_source === PriceSourceType.User
-    ? `Price you typed on ${day}`
-    : `Closing price ${day}, ${SOURCE_NAME[h.price_source]}`;
+  switch (h.price_source) {
+    case PriceSourceType.User:
+      return `Price you typed on ${day}`;
+    case PriceSourceType.Zerodha:
+      return `Last price ${day}, Zerodha`;
+    case PriceSourceType.Cost:
+      return 'No market price yet, so this uses what you paid on average';
+    default:
+      return `Closing price ${day}, ${SOURCE_NAME[h.price_source]}`;
+  }
 }
 
 /** The status under an account's balance: how fresh its prices are. */
@@ -80,8 +91,14 @@ const CHANGE_LABEL: Record<HoldingChangeKind, string> = {
   [HoldingChangeKind.Vest]: 'Vested',
 };
 
-export function changeTitle(c: Pick<HoldingChange, 'kind' | 'symbol'>): string {
-  if (c.symbol) return `${CHANGE_LABEL[c.kind]}, ${c.symbol}`;
+const ISIN = /^[A-Z]{2}[A-Z0-9]{9}\d$/;
+
+/** The symbol, or the name where the symbol is an ISIN nobody knows by heart. */
+const shortName = (symbol: string, name: string | null) =>
+  ISIN.test(symbol) && name ? name : symbol;
+
+export function changeTitle(c: Pick<HoldingChange, 'kind' | 'symbol' | 'name'>): string {
+  if (c.symbol) return `${CHANGE_LABEL[c.kind]}, ${shortName(c.symbol, c.name)}`;
   return c.kind === HoldingChangeKind.Start ? 'Starting cash' : CHANGE_LABEL[c.kind];
 }
 
@@ -106,7 +123,7 @@ export function refreshOutcome(r: PriceRefreshReport): RefreshOutcome {
   const { updated, failed, by_hand } = r.summary;
   const failures = r.symbols
     .filter((s) => s.error)
-    .map((s) => `${s.symbol}: ${s.error}`)
+    .map((s) => `${shortName(s.symbol, s.name)}: ${s.error}`)
     .join(' ');
   if (failed)
     return {

@@ -74,4 +74,5 @@ mod test_v2_jobs;
 mod test_v2_profile_preferences;
 mod test_v2_transactions;
 mod test_vests;
+mod test_zerodha;
 mod v2_helpers;

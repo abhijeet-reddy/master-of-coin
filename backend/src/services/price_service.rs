@@ -127,6 +127,7 @@ impl PriceService {
         Ok(self
             .sources
             .iter()
+            .filter(|source| source.needs_key())
             .map(|source| {
                 let source = source.source();
                 let key = keys.iter().find(|key| key.source == source);
@@ -152,6 +153,12 @@ impl PriceService {
             return Err(ApiError::Validation("Enter your key.".to_string()));
         }
         let asked = self.source(source)?;
+        if !asked.needs_key() {
+            return Err(ApiError::Validation(format!(
+                "{} needs no key.",
+                source.label()
+            )));
+        }
         if !self.rehearsal {
             match asked.check_key(&key).await {
                 // Out of calls for today still means that the key works.
@@ -362,15 +369,29 @@ impl PriceService {
         instrument: &Instrument,
         price: &BigDecimal,
     ) -> Result<(), ApiError> {
+        let today = Utc::now().date_naive();
+        self.store_price(user_id, instrument, price, today, PriceSourceType::User)
+            .await
+    }
+
+    /// Store a price that is no closing price from a source.
+    pub async fn store_price(
+        &self,
+        user_id: Uuid,
+        instrument: &Instrument,
+        price: &BigDecimal,
+        day: NaiveDate,
+        source: PriceSourceType,
+    ) -> Result<(), ApiError> {
         let price = MarketPrice {
             user_id,
             symbol: instrument.symbol.clone(),
             exchange: instrument.exchange.clone(),
-            day: Utc::now().date_naive(),
+            day,
             price: instrument.quote(price),
-            source: PriceSourceType::User,
+            source,
         };
-        in_transaction(&self.pool, "store typed price", move |conn| {
+        in_transaction(&self.pool, "store price", move |conn| {
             market_price::upsert_prices_conn(conn, &[price])
         })
         .await
@@ -509,7 +530,11 @@ impl PriceService {
         keys: &mut Keys,
         instrument: &Instrument,
     ) -> Result<PriceOutcome, ApiError> {
-        if keys.keys.is_empty() {
+        let can_ask = |source: &Arc<dyn PriceSource>| {
+            source.covers(instrument)
+                && (!source.needs_key() || keys.keys.contains_key(&source.source()))
+        };
+        if !self.sources.iter().any(can_ask) {
             return Ok(PriceOutcome::NoKey);
         }
         let now = Utc::now();
@@ -583,16 +608,24 @@ impl PriceService {
         first_fetch: bool,
     ) -> Result<(PriceSourceType, Vec<DailyClose>), String> {
         let mut problem = None;
-        for source in self.sources.iter() {
+        for source in self.sources.iter().filter(|s| s.covers(instrument)) {
             let name = source.source();
-            let Some(key) = keys.keys.get(&name) else {
-                continue;
+            let key = match keys.keys.get(&name) {
+                Some(key) => key.as_str(),
+                None if source.needs_key() => continue,
+                None => "",
             };
             let error = match keys.stopped.get(&name) {
                 Some(error) => error.clone(),
                 None => match source.daily_closes(key, instrument, from).await {
                     // Nothing in a whole year means the source doesn't know the symbol.
-                    Ok(closes) if closes.is_empty() && first_fetch => PriceSourceError::NotCovered,
+                    Ok(closes) if closes.is_empty() && first_fetch => {
+                        if source.needs_key() {
+                            PriceSourceError::NotCovered
+                        } else {
+                            PriceSourceError::NoPrice
+                        }
+                    }
                     Ok(closes) => return Ok((name, closes)),
                     Err(error) => {
                         if error.stops_the_source() {

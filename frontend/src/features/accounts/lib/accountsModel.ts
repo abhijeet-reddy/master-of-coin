@@ -10,10 +10,12 @@ import type {
   Transaction,
 } from '@/api/types';
 import type { BankBalanceResponse, BankProvider, PendingStatus } from '@/api/types/bankProvider';
+import type { ZerodhaState } from '@/api/types/investmentProvider';
 import type { PortfolioSyncReport } from '@/api/types/portfolioSync';
 import { isBankType, isInvestmentType, TYPE_ORDER, typeMeta } from '@/lib/accountTypes';
 import { toNumber } from '@/lib/format';
 import { ValueMethod } from '@/api/types/holding';
+import { connectionName } from './brokers';
 
 const num = (v: string | number | null | undefined) => {
   const n = toNumber(v);
@@ -209,6 +211,8 @@ export interface ProviderState {
   consentExpiresAt: string | null;
   /** Bank only: connected, but the consent lapses soon, so reconnecting is offered early. */
   reconnectDue: boolean;
+  /** Zerodha only. Its units are read after a sign-in, so it has no sync button. */
+  zerodha: ZerodhaState | null;
 }
 
 /** Why a kept bank connection needs reconnecting. */
@@ -269,7 +273,7 @@ export function accountsDueReconnect<A extends Pick<Account, 'id' | 'archived_at
     .sort((a, b) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt));
 }
 
-export const PROVIDER_NAMES = { bank: 'TrueLayer', investment: 'Trading 212' } as const;
+export const BANK_PROVIDER_NAME = 'TrueLayer';
 
 /**
  * What is connected to an account. "Sync bank" only for bank-type accounts with
@@ -290,7 +294,10 @@ export function providerState(
     | 'consent_expires_at'
     | 'reconnect_due'
   >[],
-  investments: readonly Pick<InvestmentProvider, 'id' | 'account_id' | 'is_active'>[]
+  investments: readonly Pick<
+    InvestmentProvider,
+    'id' | 'account_id' | 'is_active' | 'provider_type' | 'zerodha'
+  >[]
 ): ProviderState {
   const archived = isArchived(account);
   if (isInvestmentType(account.account_type)) {
@@ -299,14 +306,15 @@ export function providerState(
       return {
         kind: ProviderKind.Investment,
         id: p.id,
-        name: PROVIDER_NAMES.investment,
-        lastSyncAt: null,
+        name: connectionName(p),
+        lastSyncAt: p.zerodha?.units_read_at ?? null,
         linked: true,
-        sync: archived ? null : SyncAction.Portfolio,
+        sync: archived || p.zerodha ? null : SyncAction.Portfolio,
         connectable: false,
         reconnect: null,
         consentExpiresAt: null,
         reconnectDue: false,
+        zerodha: p.zerodha ?? null,
       };
     }
   } else if (isBankType(account.account_type)) {
@@ -317,7 +325,7 @@ export function providerState(
       return {
         kind: ProviderKind.Bank,
         id: p.id,
-        name: PROVIDER_NAMES.bank,
+        name: BANK_PROVIDER_NAME,
         lastSyncAt: p.last_sync_at,
         linked,
         sync: archived || !linked ? null : SyncAction.Bank,
@@ -329,6 +337,7 @@ export function providerState(
             : ReconnectReason.Expired,
         consentExpiresAt: p.is_active ? p.consent_expires_at : null,
         reconnectDue: p.reconnect_due,
+        zerodha: null,
       };
     }
   }
@@ -347,6 +356,7 @@ export function providerState(
     reconnect: null,
     consentExpiresAt: null,
     reconnectDue: false,
+    zerodha: null,
   };
 }
 

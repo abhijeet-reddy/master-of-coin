@@ -13,10 +13,14 @@ use aes_gcm::{
     aead::{Aead, KeyInit, OsRng},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as BASE64URL};
+use chrono::{DateTime, Duration, Utc};
 use rand::RngCore;
+use serde::{Deserialize, Serialize};
 use std::env;
 use thiserror::Error;
 use uuid::Uuid;
+
+use crate::types::ZerodhaProduct;
 
 #[derive(Debug, Error)]
 pub enum OAuthStateError {
@@ -145,6 +149,80 @@ pub fn verify_signed_state(state: &str) -> Result<Uuid, OAuthStateError> {
 
     Uuid::parse_str(user_id_str)
         .map_err(|_| OAuthStateError::ValidationFailed("Invalid user_id in state".to_string()))
+}
+
+/// Encrypt the text of a state parameter. Changing any of it makes [`open`] fail.
+fn seal(plaintext: &str) -> Result<String, OAuthStateError> {
+    let mut nonce = [0u8; 12];
+    OsRng.fill_bytes(&mut nonce);
+    let sealed = cipher()?
+        .encrypt(Nonce::from_slice(&nonce), plaintext.as_bytes())
+        .map_err(|e| OAuthStateError::CreationFailed(e.to_string()))?;
+    Ok(BASE64URL.encode([nonce.as_slice(), &sealed].concat()))
+}
+
+fn open(state: &str) -> Result<String, OAuthStateError> {
+    let invalid = || OAuthStateError::ValidationFailed("Invalid or changed state".to_string());
+    let sealed = BASE64URL.decode(state.trim()).map_err(|_| invalid())?;
+    let (nonce, ciphertext) = sealed.split_at_checked(12).ok_or_else(invalid)?;
+    let plaintext = cipher()?
+        .decrypt(Nonce::from_slice(nonce), ciphertext)
+        .map_err(|_| invalid())?;
+    String::from_utf8(plaintext).map_err(|_| invalid())
+}
+
+fn cipher() -> Result<Aes256Gcm, OAuthStateError> {
+    Aes256Gcm::new_from_slice(&get_key()?)
+        .map_err(|e| OAuthStateError::InvalidKeyFormat(e.to_string()))
+}
+
+/// How long a Zerodha sign-in may take.
+const ZERODHA_STATE_MINUTES: i64 = 15;
+
+/// What a Zerodha sign-in was started for. Survives the round trip in `redirect_params`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ZerodhaState {
+    pub user_id: Uuid,
+    pub account_id: Uuid,
+    pub product: ZerodhaProduct,
+    /// Signing in with a key that was just entered, not with the stored one.
+    pub new_key: bool,
+}
+
+/// The name keeps a state made for another provider from being used here.
+#[derive(Serialize, Deserialize)]
+struct TimedZerodhaState {
+    zerodha: ZerodhaState,
+    started_at: DateTime<Utc>,
+}
+
+pub fn create_zerodha_state(
+    state: ZerodhaState,
+    now: DateTime<Utc>,
+) -> Result<String, OAuthStateError> {
+    let timed = TimedZerodhaState {
+        zerodha: state,
+        started_at: now,
+    };
+    seal(
+        &serde_json::to_string(&timed)
+            .map_err(|e| OAuthStateError::CreationFailed(e.to_string()))?,
+    )
+}
+
+/// Read a state made by [`create_zerodha_state`], unless it was changed or is too old.
+pub fn verify_zerodha_state(
+    state: &str,
+    now: DateTime<Utc>,
+) -> Result<ZerodhaState, OAuthStateError> {
+    let timed: TimedZerodhaState = serde_json::from_str(&open(state)?)
+        .map_err(|_| OAuthStateError::ValidationFailed("Not a Zerodha state".to_string()))?;
+    if now - timed.started_at > Duration::minutes(ZERODHA_STATE_MINUTES) {
+        return Err(OAuthStateError::ValidationFailed(
+            "The state has expired".to_string(),
+        ));
+    }
+    Ok(timed.zerodha)
 }
 
 /// Create a signed OAuth state parameter that embeds user_id and account_id.

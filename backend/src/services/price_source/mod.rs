@@ -1,11 +1,12 @@
 //! Where market prices come from (#418).
 //!
-//! Each source is asked with the user's own key: neither allows its data to be shared
-//! between people. A source only knows how to ask and how to read the answer; when to ask
+//! EODHD and Alpha Vantage are asked with the user's own key: neither allows its data to be
+//! shared between people. The Indian files need none (#425). A source only knows how to ask and how to read the answer; when to ask
 //! and what to store is decided in [`super::price_service`].
 
 pub mod alpha_vantage;
 pub mod eodhd;
+pub mod india;
 
 use std::sync::Arc;
 
@@ -19,11 +20,26 @@ use crate::types::PriceSourceType;
 
 pub use alpha_vantage::AlphaVantage;
 pub use eodhd::Eodhd;
+pub use india::{Amfi, IndiaExchanges};
 
 /// The exchange code for coins.
 pub const CRYPTO_EXCHANGE: &str = "CC";
 /// The exchange code for every US exchange.
 pub const US_EXCHANGE: &str = "US";
+/// The exchange code for Indian mutual funds, which AMFI publishes the prices of. Their
+/// symbol is their ISIN.
+pub const AMFI_EXCHANGE: &str = "AMFI";
+
+/// Whether a symbol is an ISIN, such as `INE062A01020`.
+pub fn is_isin(symbol: &str) -> bool {
+    symbol.len() == 12
+        && symbol.is_ascii()
+        && symbol.bytes().take(2).all(|b| b.is_ascii_uppercase())
+        && symbol
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        && symbol.ends_with(|c: char| c.is_ascii_digit())
+}
 
 /// The closing price of one day, as the market quotes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +57,9 @@ pub enum PriceSourceError {
     LimitReached,
     #[error("has no prices for this symbol on your plan")]
     NotCovered,
+    /// [`Self::NotCovered`] for a source without plans.
+    #[error("gave no price for this symbol")]
+    NoPrice,
     #[error("did not answer")]
     Unavailable,
     #[error("sent an answer that could not be read")]
@@ -57,6 +76,17 @@ impl PriceSourceError {
 #[async_trait]
 pub trait PriceSource: Send + Sync {
     fn source(&self) -> PriceSourceType;
+
+    /// Whether it only answers with a key of the user's.
+    fn needs_key(&self) -> bool {
+        true
+    }
+
+    /// Whether it is worth asking for an instrument. The sources with a key go by ticker,
+    /// and a wasted question costs one of the day's calls.
+    fn covers(&self, instrument: &Instrument) -> bool {
+        instrument.exchange != AMFI_EXCHANGE && !is_isin(&instrument.symbol)
+    }
 
     /// Closing prices from `from` on, oldest first. Empty when there are none yet.
     async fn daily_closes(
@@ -84,6 +114,8 @@ pub fn all_price_sources(clients: &ProviderClients) -> PriceSources {
     vec![
         Arc::new(Eodhd::new(clients.prices.clone())),
         Arc::new(AlphaVantage::new(clients.prices.clone())),
+        Arc::new(IndiaExchanges::new(clients.prices.clone())),
+        Arc::new(Amfi::new(clients.prices.clone())),
     ]
 }
 

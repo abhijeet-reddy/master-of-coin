@@ -11,7 +11,7 @@
 //!
 //! See [`crate::auth::policy`] for the definitions.
 //!
-//! - `Policy::Public`: no sign-in. Register, login, `/health`, and the two OAuth
+//! - `Policy::Public`: no sign-in. Register, login, `/health`, and the three OAuth
 //!   callbacks (browser redirects from the provider; the encrypted `state` parameter
 //!   identifies the user).
 //! - `Policy::AnyKey`: any valid API key or session. `GET /auth/me`,
@@ -293,6 +293,8 @@ fn api_routes() -> RouteTable {
         .get("/investment-providers", ACCOUNTS_READ, handlers::investment_providers::list_providers)
         .post("/investment-providers", ACCOUNTS_WRITE, handlers::investment_providers::connect_provider)
         .delete("/investment-providers/:id", ACCOUNTS_WRITE, handlers::investment_providers::disconnect_provider)
+        .post("/investment-providers/zerodha/sign-in", ACCOUNTS_WRITE, handlers::investment_providers::zerodha_sign_in)
+        .get("/investment-providers/zerodha/callback", Public, handlers::investment_providers::zerodha_callback)
         .post("/portfolio-sync", ACCOUNTS_WRITE, handlers::portfolio_sync::start_portfolio_sync)
         .get("/portfolio-sync/:job_id", ACCOUNTS_READ, handlers::portfolio_sync::get_portfolio_sync)
         .post("/portfolio-sync/:job_id/retry", ACCOUNTS_WRITE, handlers::portfolio_sync::retry_portfolio_sync)

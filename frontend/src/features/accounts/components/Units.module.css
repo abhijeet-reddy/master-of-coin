@@ -84,6 +84,10 @@
   margin-top: 4px;
   color: var(--warn);
 }
+.paid {
+  display: block;
+  margin-top: 4px;
+}
 .holdings li > button {
   grid-column: 3;
   grid-row: 1;

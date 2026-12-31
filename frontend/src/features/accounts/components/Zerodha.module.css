@@ -1,0 +1,40 @@
+/* Connecting Zerodha. Tokens only; reduced motion is global. */
+
+.steps {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0 0 0 20px;
+  font: 400 var(--t-small) / 1.45 var(--sans);
+  color: var(--ink-2);
+}
+.steps li::marker {
+  font-family: var(--mono);
+  color: var(--ink-3);
+}
+.steps a {
+  color: var(--ink);
+}
+.url {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: start;
+  margin-top: 6px;
+}
+.url code {
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  font: 500 var(--t-small) / 1.4 var(--mono);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.stored {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 12px;
+}

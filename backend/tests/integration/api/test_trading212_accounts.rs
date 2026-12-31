@@ -14,6 +14,7 @@ use bigdecimal::BigDecimal;
 use chrono::Utc;
 use diesel::prelude::*;
 use master_of_coin_backend::{
+    DbPool,
     models::portfolio_sync::{AccountSyncResult, PortfolioSyncReport},
     repositories,
     schema::investment_providers,
@@ -23,6 +24,8 @@ use master_of_coin_backend::{
             Trading212Provider,
         },
         portfolio_sync_service::execute_portfolio_sync,
+        price_service::PriceService,
+        zerodha::{Kite, ZerodhaService},
     },
     types::InvestmentProviderType,
 };
@@ -195,11 +198,20 @@ async fn sync(
     only: Option<Uuid>,
 ) -> PortfolioSyncReport {
     let input = only.map(|id| json!({ "account_id": id }));
-    let report = execute_portfolio_sync(&get_test_db_pool(), &providers(broker), user.id(), input)
+    let pool = get_test_db_pool();
+    let zerodha = unused_zerodha(&pool);
+    let report = execute_portfolio_sync(&pool, &providers(broker), &zerodha, user.id(), input)
         .await
         .unwrap();
     assert!(!report.to_string().contains(STOCKS), "{report}");
     serde_json::from_value(report).unwrap()
+}
+
+/// Nothing here follows Zerodha; nobody listens at this address.
+fn unused_zerodha(pool: &DbPool) -> ZerodhaService {
+    let kite = Kite::at(reqwest::Client::new(), "http://127.0.0.1:1");
+    let prices = PriceService::new(pool.clone(), Default::default(), None);
+    ZerodhaService::new(pool.clone(), Arc::new(kite), prices)
 }
 
 fn line(report: &PortfolioSyncReport, account: Uuid) -> &AccountSyncResult {

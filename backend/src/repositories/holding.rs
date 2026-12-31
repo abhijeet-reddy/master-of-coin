@@ -12,8 +12,11 @@ use crate::models::account::Account;
 use crate::models::holding::{
     Holding, HoldingChange, NewHolding, NewHoldingChange, NewValuePeriod, ValuePeriod,
 };
-use crate::schema::{account_value_periods, accounts, background_jobs, holding_changes, holdings};
-use crate::types::{CurrencyCode, JobType, ValueMethod};
+use crate::schema::{
+    account_value_periods, accounts, background_jobs, holding_changes, holdings,
+    investment_providers,
+};
+use crate::types::{CurrencyCode, InvestmentProviderType, JobType, ValueMethod};
 
 /// Load a user's account and keep it locked until the transaction ends, so two changes at
 /// once cannot both sell the same units. Another user's account is not found.
@@ -87,6 +90,31 @@ pub fn find_owned_conn(
         .first(conn)
         .optional()?
         .ok_or_else(|| ApiError::NotFound("Holding not found".to_string()))
+}
+
+/// Keep what a provider reports as the average price paid.
+pub fn set_average_price_conn(
+    conn: &mut PgConnection,
+    holding_id: Uuid,
+    average_price: Option<&BigDecimal>,
+) -> Result<(), ApiError> {
+    diesel::update(holdings::table.find(holding_id))
+        .set(holdings::average_price.eq(average_price))
+        .execute(conn)?;
+    Ok(())
+}
+
+/// The provider that keeps an account up to date, if any.
+pub fn synced_from_conn(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+) -> Result<Option<InvestmentProviderType>, ApiError> {
+    Ok(investment_providers::table
+        .filter(investment_providers::account_id.eq(account_id))
+        .filter(investment_providers::is_active.eq(true))
+        .select(investment_providers::provider_type)
+        .first(conn)
+        .optional()?)
 }
 
 /// Delete a holding with its changes, their cash side included.

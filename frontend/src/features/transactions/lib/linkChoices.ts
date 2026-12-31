@@ -14,6 +14,7 @@ import type {
 import { providerLabel } from '@/features/people/lib/splitLink';
 import { toNumber } from '@/lib/format';
 import { effectiveAmount, planSubmit, type TxFormValues } from '../forms/transactionForm';
+import { paymentShares } from '../forms/paymentForm';
 import { splitFormSchema } from '../forms/splitForm';
 
 /** What the user can pick. */
@@ -52,9 +53,9 @@ export function matchRowOf(v: TxFormValues, editing?: Transaction): SplitMatchRo
   if (!DATE_RE.test(v.date ?? '') || !TIME_RE.test(v.time ?? '')) return null;
   if (!(effectiveAmount(v, !!editing) > 0)) return null;
   const other = v.payer === 'other';
-  if (other ? !v.payer_person_id : !v.split_enabled || !v.account_id || !v.splits.length)
-    return null;
-  if (!other && !splitFormSchema.safeParse(v).success) return null;
+  const shares = v.payment ? paymentShares(v) : v.split_enabled ? v.splits : [];
+  if (other ? !v.payer_person_id : !v.account_id || !shares.length) return null;
+  if (!other && !splitFormSchema.safeParse({ ...v, splits: shares }).success) return null;
 
   const plan = planSubmit(v, editing);
   const row = {
@@ -66,7 +67,7 @@ export function matchRowOf(v: TxFormValues, editing?: Transaction): SplitMatchRo
   };
   if (!other) {
     const { account_id, splits } = plan.kind === 'createDebt' ? {} : plan.body;
-    return { ...row, account_id, splits };
+    return { ...row, account_id, splits, ...(v.payment ? { is_payment: true } : {}) };
   }
   const debt = editing?.debt_metadata;
   const details = plan.kind === 'update' ? plan.metadata : undefined;

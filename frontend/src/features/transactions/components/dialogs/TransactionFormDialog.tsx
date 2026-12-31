@@ -21,6 +21,7 @@ import {
   type TxFormValues,
 } from '../../forms/transactionForm';
 import { blankPart } from '../../forms/partsForm';
+import { useChangeType, type TxType } from '../../hooks/useChangeType';
 import { useTransactionForm, type TxFormInput } from '../../hooks/useTransactionForm';
 import { useAccountsInUse, useCategories, usePeople } from '../../hooks/useTxQueries';
 import { accountOptions, categoryOptions, currencyOptions, personOptions } from '../../lib/options';
@@ -31,6 +32,7 @@ import type { FormLinks as Links } from '../../hooks/useFormLinks';
 import { ChangedLinksDialog, FormLinks, SaveSummary } from '../links/FormLinks';
 import { ParticipantFields } from './ParticipantFields';
 import { PartFields } from './PartFields';
+import { PaymentDirection, PaymentFields } from './PaymentFields';
 import { SplitFields } from './SplitFields';
 import styles from './Dialogs.module.css';
 
@@ -46,9 +48,10 @@ const TITLES: Record<TxFormMode, [string, string]> = {
   [TxFormMode.Duplicate]: ['Duplicate transaction', 'Add copy'],
 };
 
-const KINDS = [
-  { value: 'expense', label: 'Money out' },
-  { value: 'income', label: 'Money in' },
+const TYPES = [
+  { value: 'expense', label: 'Expense' },
+  { value: 'income', label: 'Income' },
+  { value: 'payment', label: 'Payment' },
 ] as const;
 const PAYERS = [
   { value: 'self', label: 'I paid' },
@@ -152,6 +155,38 @@ function TransactionFields({
   const other = values.payer === 'other';
   const participants = hasParticipants(values, editing);
   const currency = useFormCurrency(tx);
+  const changeType = useChangeType(tx);
+  const accountLabel = !values.payment
+    ? 'Account'
+    : values.kind === 'income'
+      ? 'Into account'
+      : 'From account';
+  const accountField = (
+    <Field label={accountLabel} required error={errors.account_id?.message}>
+      <Controller
+        control={control}
+        name="account_id"
+        render={({ field }) => (
+          <Combobox
+            value={field.value || null}
+            onChange={(v) => field.onChange(v ?? '')}
+            options={accountOptions(accounts, { excludeDebt: true })}
+            placeholder="Pick an account"
+            searchPlaceholder="Search accounts"
+          />
+        )}
+      />
+    </Field>
+  );
+  const titleField = (
+    <Field label="Title" required error={errors.title?.message}>
+      <Input
+        autoComplete="off"
+        placeholder={values.payment ? 'e.g. Payment from Arya' : 'e.g. Groceries'}
+        {...register('title')}
+      />
+    </Field>
+  );
 
   return (
     <>
@@ -160,127 +195,124 @@ function TransactionFields({
           control={control}
           name="kind"
           render={({ field }) => (
-            <Segmented
+            <Segmented<TxType>
               legend="Type"
-              value={field.value}
-              options={KINDS}
-              onChange={field.onChange}
+              value={values.payment ? 'payment' : field.value}
+              options={tx?.debt_metadata || tx?.transfer_info ? TYPES.slice(0, 2) : TYPES}
+              onChange={changeType}
             />
           )}
         />
-        <Controller
-          control={control}
-          name="payer"
-          render={({ field }) => (
-            <Segmented
-              legend="Who paid?"
-              value={field.value}
-              options={PAYERS}
-              onChange={field.onChange}
-              disabled={editing}
-            />
-          )}
-        />
+        {values.payment ? (
+          <PaymentDirection />
+        ) : (
+          <Controller
+            control={control}
+            name="payer"
+            render={({ field }) => (
+              <Segmented
+                legend="Who paid?"
+                value={field.value}
+                options={PAYERS}
+                onChange={field.onChange}
+                disabled={editing}
+              />
+            )}
+          />
+        )}
       </div>
 
-      {other ? (
+      {values.payment ? (
+        <PaymentFields tx={tx} currency={currency} account={accountField} />
+      ) : (
         <>
-          <div className={styles.two}>
-            <Field label="Paid by" required error={errors.payer_person_id?.message}>
-              <Controller
-                control={control}
-                name="payer_person_id"
-                render={({ field }) => (
-                  <Combobox
-                    value={field.value || null}
-                    onChange={(v) => field.onChange(v ?? '')}
-                    options={personOptions(people.data)}
-                    placeholder="Pick a person"
-                    searchPlaceholder="Search people"
-                    disabled={editing}
+          {other ? (
+            <>
+              <div className={styles.two}>
+                <Field label="Paid by" required error={errors.payer_person_id?.message}>
+                  <Controller
+                    control={control}
+                    name="payer_person_id"
+                    render={({ field }) => (
+                      <Combobox
+                        value={field.value || null}
+                        onChange={(v) => field.onChange(v ?? '')}
+                        options={personOptions(people.data)}
+                        placeholder="Pick a person"
+                        searchPlaceholder="Search people"
+                        disabled={editing}
+                      />
+                    )}
                   />
-                )}
+                </Field>
+                <Field label="Currency" required>
+                  <Controller
+                    control={control}
+                    name="payer_currency"
+                    render={({ field }) => (
+                      <Select
+                        value={field.value}
+                        onValueChange={field.onChange}
+                        options={currencyOptions}
+                        disabled={editing}
+                      />
+                    )}
+                  />
+                </Field>
+              </div>
+              <FormAlert kind={AlertKind.Info}>
+                This won&apos;t affect any account balance. A debt will be tracked.
+              </FormAlert>
+            </>
+          ) : (
+            accountField
+          )}
+
+          {titleField}
+
+          <div className={styles.two}>
+            <Field
+              label="Amount"
+              required
+              error={errors.amount?.message}
+              hint={participants ? 'Amount is auto-calculated from your share below.' : undefined}
+            >
+              <Input
+                numeric
+                inputMode="decimal"
+                leading={currency}
+                readOnly={participants}
+                {...register('amount')}
               />
             </Field>
-            <Field label="Currency" required>
+            <Field label="Category" error={errors.category_id?.message}>
               <Controller
                 control={control}
-                name="payer_currency"
+                name="category_id"
                 render={({ field }) => (
-                  <Select
-                    value={field.value}
-                    onValueChange={field.onChange}
-                    options={currencyOptions}
-                    disabled={editing}
+                  <Combobox
+                    value={divided ? null : field.value || null}
+                    onChange={(v) => field.onChange(v ?? '')}
+                    options={categoryOptions(categories.data)}
+                    placeholder={divided ? 'Divided below' : 'Uncategorised'}
+                    searchPlaceholder="Search categories"
+                    clearable
+                    disabled={divided}
                   />
                 )}
               />
             </Field>
           </div>
-          <FormAlert kind={AlertKind.Info}>
-            This won&apos;t affect any account balance. A debt will be tracked.
-          </FormAlert>
+
+          {tx?.transfer_info ? null : (
+            <Switch checked={divided} onCheckedChange={divide} label="Divide between categories" />
+          )}
+          {divided ? (
+            <PartFields total={effectiveAmount(values, editing)} currency={currency} />
+          ) : null}
         </>
-      ) : (
-        <Field label="Account" required error={errors.account_id?.message}>
-          <Controller
-            control={control}
-            name="account_id"
-            render={({ field }) => (
-              <Combobox
-                value={field.value || null}
-                onChange={(v) => field.onChange(v ?? '')}
-                options={accountOptions(accounts, { excludeDebt: true })}
-                placeholder="Pick an account"
-                searchPlaceholder="Search accounts"
-              />
-            )}
-          />
-        </Field>
       )}
-
-      <Field label="Title" required error={errors.title?.message}>
-        <Input autoComplete="off" placeholder="e.g. Groceries" {...register('title')} />
-      </Field>
-
-      <div className={styles.two}>
-        <Field
-          label="Amount"
-          required
-          error={errors.amount?.message}
-          hint={participants ? 'Amount is auto-calculated from your share below.' : undefined}
-        >
-          <Input
-            numeric
-            inputMode="decimal"
-            leading={currency}
-            readOnly={participants}
-            {...register('amount')}
-          />
-        </Field>
-        <Field label="Category" error={errors.category_id?.message}>
-          <Controller
-            control={control}
-            name="category_id"
-            render={({ field }) => (
-              <Combobox
-                value={divided ? null : field.value || null}
-                onChange={(v) => field.onChange(v ?? '')}
-                options={categoryOptions(categories.data)}
-                placeholder={divided ? 'Divided below' : 'Uncategorised'}
-                searchPlaceholder="Search categories"
-                clearable
-                disabled={divided}
-              />
-            )}
-          />
-        </Field>
-      </div>
-
-      {tx?.transfer_info ? null : (
-        <Switch checked={divided} onCheckedChange={divide} label="Divide between categories" />
-      )}
-      {divided ? <PartFields total={effectiveAmount(values, editing)} currency={currency} /> : null}
+      {values.payment ? titleField : null}
 
       <div className={styles.two}>
         <Field label="Date" required error={errors.date?.message}>
@@ -305,20 +337,24 @@ function TransactionFields({
         <Textarea rows={2} {...register('notes')} />
       </Field>
 
-      {!other ? (
-        <Controller
-          control={control}
-          name="split_enabled"
-          render={({ field }) => (
-            <Switch
-              checked={field.value}
-              onCheckedChange={field.onChange}
-              label="Split with others"
+      {values.payment ? null : (
+        <>
+          {!other ? (
+            <Controller
+              control={control}
+              name="split_enabled"
+              render={({ field }) => (
+                <Switch
+                  checked={field.value}
+                  onCheckedChange={field.onChange}
+                  label="Split with others"
+                />
+              )}
             />
-          )}
-        />
-      ) : null}
-      {!other && values.split_enabled ? <SplitFields currency={currency} /> : null}
+          ) : null}
+          {!other && values.split_enabled ? <SplitFields currency={currency} /> : null}
+        </>
+      )}
       {participants ? <ParticipantFields currency={currency} /> : null}
       <FormLinks links={links} currency={currency} innerRef={linksRef} />
     </>

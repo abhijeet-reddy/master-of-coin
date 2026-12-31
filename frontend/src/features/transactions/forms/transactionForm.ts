@@ -9,12 +9,21 @@ import type {
   CurrencyCode,
   Transaction,
   UpdateExpenseDetailsRequest,
+  UpdateTransactionRequest,
 } from '@/api/types';
 import { toNumber } from '@/lib/format';
 import { fromApiDateTime, isFuture, nowParts, toApiDateTime } from '../lib/datetime';
 import { round2 } from '../lib/ledger';
 import { atMostCents, positive } from './amounts';
 import { notesField } from './notesField';
+import {
+  checkPayment,
+  paymentDefaults,
+  paymentFields,
+  paymentShares,
+  whoIsMissing,
+  type PaymentValues,
+} from './paymentForm';
 import { checkParts, partDefaults, partFields, partRequests } from './partsForm';
 import { checkSplits, splitFields } from './splitForm';
 
@@ -24,11 +33,7 @@ const money = (v: string) => v.trim() !== '' && Number.isFinite(Number(v)) && Nu
 
 export const txFormSchema = z
   .object({
-    title: z
-      .string()
-      .trim()
-      .min(1, 'Title is required')
-      .max(255, 'Keep the title under 255 characters'),
+    title: z.string().trim().max(255, 'Keep the title under 255 characters'),
     amount: z
       .string()
       .trim()
@@ -46,6 +51,7 @@ export const txFormSchema = z
     notes: notesField,
     split_enabled: z.boolean(),
     ...splitFields,
+    ...paymentFields,
     participants: z.array(
       z.object({
         name: z.string().trim().min(1, 'Name is required'),
@@ -57,12 +63,24 @@ export const txFormSchema = z
     /** Index of the user in `participants`, or -1. */
     user_index: z.number().int(),
   })
+  // These two are said together with what is wrong in single fields, not after it.
+  .refine((v) => !v.payment || !!v.payment_person_id, {
+    path: ['payment_person_id'],
+    error: (issue) => whoIsMissing((issue.input as PaymentValues).kind),
+    when: () => true,
+  })
+  // A payment gets its title from the person, so asking for one first would be noise.
+  .refine((v) => !!v.title.trim() || (v.payment && !v.payment_person_id), {
+    path: ['title'],
+    error: 'Title is required',
+    when: () => true,
+  })
   .superRefine((v, ctx) => {
     if (v.payer === 'self' && !v.account_id) {
       ctx.addIssue({
         code: 'custom',
         path: ['account_id'],
-        message: 'Pick the account it was paid from',
+        message: v.payment ? 'Pick an account' : 'Pick the account it was paid from',
       });
     }
     if (v.payer === 'other' && !v.payer_person_id) {
@@ -71,6 +89,7 @@ export const txFormSchema = z
     if (DATE_RE.test(v.date) && TIME_RE.test(v.time) && isFuture(v.date, v.time)) {
       ctx.addIssue({ code: 'custom', path: ['date'], message: 'Date cannot be in the future' });
     }
+    if (v.payment) return checkPayment(v, ctx);
     if (v.payer === 'self' && v.split_enabled) {
       checkSplits(v, ctx);
     }
@@ -95,6 +114,8 @@ export interface TxFormSource {
   baseCurrency: string;
   /** For duplicates: the source's account, only when the account picker offers it. */
   copyAccountId?: string;
+  /** Opens on Payment, whatever the transaction is now. */
+  asPayment?: boolean;
 }
 
 const abs = (v: string) => String(Math.abs(toNumber(v)));
@@ -125,6 +146,9 @@ export function txFormDefaults(src: TxFormSource, now: Date = new Date()): TxFor
     split_enabled: false,
     split_group_id: '',
     splits: [],
+    payment: false,
+    payment_person_id: '',
+    payment_several: false,
     participants: [],
     user_index: -1,
   };
@@ -146,11 +170,14 @@ export function txFormDefaults(src: TxFormSource, now: Date = new Date()): TxFor
     parts: partDefaults(tx),
     notes: tx.notes ?? '',
   };
-  // Duplicates copy the what, not the when, splits or participants.
-  if (mode === TxFormMode.Duplicate) return shared;
+  const payment = paymentDefaults(tx, !!src.asPayment);
   const splits = debt
     ? []
     : (tx.splits ?? []).map((s) => ({ person_id: s.person_id, amount: abs(s.amount) }));
+  const settles = { ...payment, splits: payment.payment_several ? splits : [] };
+  // Duplicates copy the what, not the when, splits or participants. Whose balance a payment
+  // settles is what it is.
+  if (mode === TxFormMode.Duplicate) return payment.payment ? { ...shared, ...settles } : shared;
   const participants = (tx.debt_metadata?.expense_participants ?? []).map((p) => ({
     name: p.name,
     external_user_id: p.external_user_id ?? undefined,
@@ -163,6 +190,7 @@ export function txFormDefaults(src: TxFormSource, now: Date = new Date()): TxFor
     split_enabled: splits.length > 0,
     split_group_id: tx.split_group_id ?? '',
     splits,
+    ...(payment.payment ? { ...settles, split_enabled: false, split_group_id: '' } : {}),
     participants,
     user_index: participants.length ? findUserIndex(tx) : -1,
   };
@@ -196,6 +224,24 @@ export type TxSubmitPlan =
       metadata?: UpdateExpenseDetailsRequest;
     };
 
+export interface TxMarkPlan {
+  kind: 'mark';
+  id: string;
+  body: UpdateTransactionRequest;
+}
+
+const paymentRequest = (v: TxFormValues) => ({
+  payment: { person_id: v.payment_person_id },
+  splits: paymentShares(v).map((s) => ({ person_id: s.person_id, amount: Number(s.amount) })),
+});
+
+/** Say that a transaction is a payment, and leave everything else about it alone. */
+export const planMark = (v: TxFormValues, tx: Transaction): TxMarkPlan => ({
+  kind: 'mark',
+  id: tx.id,
+  body: { ...paymentRequest(v), ...(tx.split_group_id ? { split_group_id: null } : {}) },
+});
+
 const opt = (s: string) => (s.trim() ? s.trim() : undefined);
 
 /** Everything the submit needs to do, decided without side effects. */
@@ -210,6 +256,28 @@ export function planSubmit(v: TxFormValues, editing?: Transaction): TxSubmitPlan
     : editing?.parts?.length
       ? []
       : undefined;
+  if (v.payment) {
+    const body = {
+      title: v.title.trim(),
+      amount,
+      date,
+      account_id: v.account_id,
+      notes: opt(v.notes),
+      ...paymentRequest(v),
+    };
+    if (!editing) return { kind: 'create', body };
+    // The category is not sent, so it is still there if this becomes an expense again.
+    return {
+      kind: 'update',
+      id: editing.id,
+      body: {
+        ...body,
+        ...(!body.notes && editing.notes ? { notes: '' } : {}),
+        ...(editing.split_group_id ? { split_group_id: null } : {}),
+        ...(editing.parts?.length ? { parts: [] } : {}),
+      },
+    };
+  }
   const core = {
     title: v.title.trim(),
     amount,
@@ -224,6 +292,7 @@ export function planSubmit(v: TxFormValues, editing?: Transaction): TxSubmitPlan
   const cleared = {
     ...(core.category_id || v.parts_enabled ? {} : { category_id: null }),
     ...(!core.notes && editing?.notes ? { notes: '' } : {}),
+    ...(editing?.payment ? { payment: null } : {}),
   };
   if (v.payer === 'other') {
     if (editing) {

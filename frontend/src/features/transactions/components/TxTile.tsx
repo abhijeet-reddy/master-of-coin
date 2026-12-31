@@ -1,4 +1,4 @@
-import { ArrowLeftRight, Tag, TriangleAlert } from 'lucide-react';
+import { ArrowLeftRight, HandCoins, Tag, TriangleAlert } from 'lucide-react';
 import type { CSSProperties } from 'react';
 import { isSingleGlyph } from '@/lib/emoji';
 import { cx } from '@/ui';
@@ -11,7 +11,9 @@ import styles from './Transactions.module.css';
  */
 export function TxTile({ row, large }: { row: LedgerRow; large?: boolean }) {
   const icon = row.category?.icon?.trim();
-  const style = row.category?.color ? ({ '--c': row.category.color } as CSSProperties) : undefined;
+  // A payment's category is kept, not shown.
+  const color = row.payment ? undefined : row.category?.color;
+  const style = color ? ({ '--c': color } as CSSProperties) : undefined;
   return (
     <span
       className={cx(styles.tile, large && styles.tileLg, row.uncategorised && styles.tileWarn)}
@@ -20,6 +22,8 @@ export function TxTile({ row, large }: { row: LedgerRow; large?: boolean }) {
     >
       {row.transfer ? (
         <ArrowLeftRight />
+      ) : row.payment ? (
+        <HandCoins />
       ) : row.uncategorised ? (
         <TriangleAlert />
       ) : isSingleGlyph(icon) ? (

@@ -34,7 +34,7 @@ test.describe("Split payment on income and expenses (#53, #59)", () => {
   }) => {
     const errors = collectConsoleErrors(page);
     const d = await openAdd(page);
-    await d.getByRole("radio", { name: "Money in" }).check();
+    await d.getByRole("radio", { name: "Income" }).check();
     await expect(d.getByRole("switch", { name: "Split with others" })).toBeVisible();
     expectNoConsoleErrors(errors);
   });
@@ -43,7 +43,7 @@ test.describe("Split payment on income and expenses (#53, #59)", () => {
     authenticatedPage: page,
   }) => {
     const d = await openAdd(page);
-    await expect(d.getByRole("radio", { name: "Money out" })).toBeChecked();
+    await expect(d.getByRole("radio", { name: "Expense" })).toBeChecked();
     await expect(d.getByRole("switch", { name: "Split with others" })).toBeVisible();
   });
 
@@ -56,9 +56,9 @@ test.describe("Split payment on income and expenses (#53, #59)", () => {
     await expect(sw).toBeChecked();
     await expect(d.getByRole("button", { name: "Add person" })).toBeVisible();
 
-    await d.getByRole("radio", { name: "Money in" }).check();
+    await d.getByRole("radio", { name: "Income" }).check();
     await expect(sw).toBeChecked();
-    await d.getByRole("radio", { name: "Money out" }).check();
+    await d.getByRole("radio", { name: "Expense" }).check();
     await expect(sw).toBeChecked();
     await expect(d.getByRole("button", { name: "Add person" })).toBeVisible();
   });
@@ -78,7 +78,7 @@ test.describe("Split payment on income and expenses (#53, #59)", () => {
     const person = await createPerson(page, tag("Split pal "));
     const title = tag("E2E split in ");
     const d = await openAdd(page);
-    await d.getByRole("radio", { name: "Money in" }).check();
+    await d.getByRole("radio", { name: "Income" }).check();
     await d.getByLabel("Account").click();
     await page.getByRole("option").first().click();
     await d.getByLabel("Title").fill(title);

@@ -4,6 +4,7 @@ import { useForm } from 'react-hook-form';
 import { toApiError } from '@/api/client';
 import { usePreferences } from '@/lib/preferences';
 import {
+  planMark,
   planSubmit,
   txFormDefaults,
   txFormSchema,
@@ -57,6 +58,8 @@ export function useTransactionForm(input: TxFormInput, onSaved: () => void) {
     resolver: zodResolver(txFormSchema),
     defaultValues: defaults,
   });
+  // The first field registered is the first to get the focus, and a payment starts with who.
+  form.register('payment_person_id');
 
   // Accounts can load or change after the form opens: fill in the wanted account once it
   // is known to be offered, and drop it if it no longer is. A picked account is left alone.
@@ -88,7 +91,8 @@ export function useTransactionForm(input: TxFormInput, onSaved: () => void) {
     try {
       // `splits` is always sent: the frontend owns the arithmetic and the backend
       // validates it. No dirty-map subscription, because there is nothing to infer.
-      const plan = planSubmit(values, editing);
+      const plan =
+        input.asPayment && editing ? planMark(values, editing) : planSubmit(values, editing);
       if (choices.length) plan.body.split_links = choices;
       await save.mutateAsync(plan);
       onSaved();

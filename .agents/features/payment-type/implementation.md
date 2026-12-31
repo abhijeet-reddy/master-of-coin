@@ -14,8 +14,8 @@ Each phase is one pull request that leaves `main` working. Phase 1 has its own s
 
 ## Phase 2: Web app (#364)
 
-- [ ] Payment in the form: one person, several, or on someone's behalf
-- [ ] Suggested amounts, balance before and after
-- [ ] Mark as payment in the row menu and the drawer
-- [ ] Ledger, drawer and detail page
-- [ ] Unit tests and Playwright, at phone and desktop widths
+- [x] Payment in the form: one person, several, or on someone's behalf
+- [x] Suggested amounts, balance before and after
+- [x] Mark as payment in the row menu and the drawer
+- [x] Ledger, drawer and detail page
+- [x] Unit tests and Playwright, at phone and desktop widths

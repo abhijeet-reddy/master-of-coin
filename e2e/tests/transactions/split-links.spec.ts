@@ -63,7 +63,7 @@ async function openSplit(page: Page, title: string, found: () => object) {
   await page.goto("/transactions");
   await page.getByRole("button", { name: "Add transaction" }).first().click();
   const form = page.getByRole("dialog", { name: "Add transaction" });
-  await form.getByRole("radio", { name: "Money in" }).check();
+  await form.getByRole("radio", { name: "Income" }).check();
   await form.getByRole("combobox", { name: "Account" }).click();
   await page.getByRole("option").first().click();
   await form.getByLabel("Title").fill(title);

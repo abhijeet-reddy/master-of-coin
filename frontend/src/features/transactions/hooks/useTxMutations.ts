@@ -26,7 +26,7 @@ import type {
 import { providerLabel } from '@/features/people/lib/splitLink';
 import { toastFailure } from '@/lib/toastFailure';
 import { toast } from '@/ui';
-import type { TxSubmitPlan } from '../forms/transactionForm';
+import type { TxMarkPlan, TxSubmitPlan } from '../forms/transactionForm';
 
 /**
  * Everything a transaction write can change: lists, balances, debts, budgets, net worth and
@@ -118,14 +118,21 @@ export function useBulkDelete() {
   });
 }
 
-/** Runs a planned create, debt create or update. */
+const SAVED: Record<(TxSubmitPlan | TxMarkPlan)['kind'], string> = {
+  create: 'Transaction added',
+  createDebt: 'Transaction added',
+  update: 'Transaction updated',
+  mark: 'Marked as payment',
+};
+
+/** Runs a planned create, debt create, update or mark. */
 export function useSaveTransaction() {
   const qc = useQueryClient();
   // The key of the last create that did not succeed. Saving the same body again
   // reuses it, so a create that timed out but committed is answered, not duplicated.
   const pendingCreate = useRef<PendingCreate | null>(null);
   return useMutation({
-    mutationFn: async (plan: TxSubmitPlan): Promise<Transaction> => {
+    mutationFn: async (plan: TxSubmitPlan | TxMarkPlan): Promise<Transaction> => {
       if (plan.kind === 'create') {
         const attempt = keyForAttempt(pendingCreate.current, plan.body);
         pendingCreate.current = attempt;
@@ -134,14 +141,13 @@ export function useSaveTransaction() {
         return tx;
       }
       if (plan.kind === 'createDebt') return createDebtTransaction(plan.body);
+      if (plan.kind === 'mark') return updateTransaction(plan.id, plan.body);
       // One request, so declining what it changes elsewhere keeps none of the edit.
       return updateTransaction(plan.id, { ...plan.body, expense_details: plan.metadata });
     },
     onSuccess: (tx, plan) => {
       invalidateAfterWrite(qc);
-      toast.success(plan.kind === 'update' ? 'Transaction updated' : 'Transaction added', {
-        description: tx.title,
-      });
+      toast.success(SAVED[plan.kind], { description: tx.title });
       const waiting = tx.split_links?.find((l) => l.status === 'waiting');
       if (waiting)
         toast.info(`Not on ${providerLabel(waiting.provider_type)} yet`, {

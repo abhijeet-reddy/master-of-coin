@@ -167,10 +167,17 @@ export interface Transaction {
    * category; otherwise `category_id` is the largest part's.
    */
   parts?: TransactionPart[];
+  /** Set when it is a payment between the user and other people: not income or spending (#364). */
+  payment?: PaymentInfo | null;
   /** In a list filtered by category, what the matching parts of a divided transaction add up to. */
   matched?: { amount: string; user_share: string };
   /** In the answer to a save that had `split_links`: how each of them ended. */
   split_links?: SplitLinkResult[];
+}
+
+/** Who sent or received a payment. Null when that was not recorded. */
+export interface PaymentInfo {
+  person_id: string | null;
 }
 
 export interface TransactionPart {
@@ -303,6 +310,11 @@ export interface CreateTransactionRequest {
   }[];
   /** Two or more parts adding up to `amount`. On UPDATE, `[]` goes back to one category. */
   parts?: TransactionPartRequest[];
+  /**
+   * Makes it a payment, whose `splits` add up to all of it. On UPDATE, `null` makes it an
+   * ordinary transaction again.
+   */
+  payment?: PaymentInfo | null;
   /** What to do with the split on each provider (#365). */
   split_links?: SplitLinkInput[];
 }
@@ -365,6 +377,10 @@ export interface UpdateTransactionRequest {
   expense_details?: UpdateExpenseDetailsRequest;
   /** Absent leaves the parts alone; `[]` goes back to one category. */
   parts?: TransactionPartRequest[];
+  /** Absent leaves it what it is; `null` makes a payment an ordinary transaction again. */
+  payment?: PaymentInfo | null;
+  /** What to do with the split on each provider (#365). */
+  split_links?: SplitLinkInput[];
   splits?: {
     person_id: string;
     amount: number; // Backend expects f64 (number)

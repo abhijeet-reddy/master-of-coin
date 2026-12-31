@@ -25,6 +25,7 @@ import {
 } from '../hooks/useDashboardQueries';
 import { combineQueries } from '@/lib/panelQuery';
 import { activityRows, UNCATEGORISED, type ActivityRow } from '../lib/dashboardModel';
+import { PaymentBadges } from '@/features/transactions/components/TxBadges';
 import { Uncategorised } from '@/features/transactions/components/Uncategorised';
 import { usePeople } from '@/features/transactions/hooks/useTxQueries';
 import { byId } from '@/features/transactions/lib/ledger';
@@ -167,9 +168,10 @@ function ActivityTable({ rows, rates }: { rows: ActivityRow[]; rates: RateTable 
 }
 
 function TxBadges({ row }: { row: ActivityRow }) {
-  if (!row.split && !row.transferTo && !row.hasNote) return null;
+  if (!row.split && !row.payment && !row.transferTo && !row.hasNote) return null;
   return (
     <span className={styles.badges}>
+      {row.payment ? <PaymentBadges payment={row.payment} /> : null}
       {row.split ? (
         <Badge icon={<Split aria-hidden />}>
           Split {row.split.name}

@@ -18,7 +18,7 @@ import {
 } from '@/api/types';
 import { BANK_PROVIDER_NAME } from '@/features/accounts/lib/accountsModel';
 import { connectionName } from '@/features/accounts/lib/brokers';
-import { splitPersonName } from '@/features/transactions/lib/ledger';
+import { paymentView, splitPersonName, type PaymentView } from '@/features/transactions/lib/ledger';
 import { categoryText, needsCategory, UNCATEGORISED_NAME } from '@/features/transactions/lib/parts';
 import { txAccountName } from '@/lib/txAccountName';
 import { txCurrency } from '@/lib/txCurrency';
@@ -390,6 +390,7 @@ export interface ActivityRow {
   uncategorised: boolean;
   /** First split person's name and how many splits there are. */
   split: { name: string; count: number } | null;
+  payment: PaymentView | null;
   transferTo: string | null;
   hasNote: boolean;
 }
@@ -414,12 +415,14 @@ export function activityRows(
       amount: t.amount,
       currency: txCurrency(t, () => a?.currency) ?? '',
       accountName: txAccountName(t, a),
-      categoryName: t.transfer_info ? 'Transfer' : categoryText(t, cat),
-      categoryColor: c?.color || null,
+      categoryName: t.payment ? 'Payment' : t.transfer_info ? 'Transfer' : categoryText(t, cat),
+      categoryColor: (!t.payment && c?.color) || null,
       uncategorised: needsCategory(t),
-      split: splits.length
-        ? { name: splitPersonName(splits[0], people), count: splits.length }
-        : null,
+      payment: paymentView(t, people),
+      split:
+        splits.length && !t.payment
+          ? { name: splitPersonName(splits[0], people), count: splits.length }
+          : null,
       transferTo: t.transfer_info?.linked_account_name ?? null,
       hasNote: Boolean(t.notes?.trim()),
     };

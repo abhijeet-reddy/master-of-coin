@@ -32,12 +32,13 @@ export const partViews = (tx: Pick<Transaction, 'parts'>, categories: Categories
 
 /**
  * Whether a transaction, or a part of it, still needs a category (#369). The same rows as the
- * "Uncategorised" filter finds, less transfers, which have no category on purpose.
+ * "Uncategorised" filter finds, less transfers, which have no category on purpose. Nor does a
+ * payment (#364).
  */
 export const needsCategory = (
-  tx: Pick<Transaction, 'category_id' | 'parts' | 'transfer_info'>
+  tx: Pick<Transaction, 'category_id' | 'parts' | 'transfer_info' | 'payment'>
 ): boolean => {
-  if (tx.transfer_info) return false;
+  if (tx.transfer_info || tx.payment) return false;
   return tx.parts?.length ? tx.parts.some((p) => !p.category_id) : !tx.category_id;
 };
 

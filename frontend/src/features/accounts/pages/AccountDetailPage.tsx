@@ -15,6 +15,7 @@ import {
 } from '../components/DetailPanels';
 import { UnitPanels } from '../components/UnitPanels';
 import { VestBanner } from '../components/VestBanner';
+import { ZerodhaPanel } from '../components/ZerodhaPanel';
 import {
   useAccount,
   useBankProviders,
@@ -65,7 +66,12 @@ function AccountDetailView() {
           {a.valued_since ? <ValueHistoryPanel account={a} /> : <HistoryPanel account={a} />}
         </GridCell>
         {isUnitAccount(a) ? (
-          <UnitPanels account={a} />
+          <UnitPanels account={a} provider={provider} />
+        ) : provider.zerodha ? (
+          // Connected, but its units could not be read yet.
+          <GridCell span={12}>
+            <ZerodhaPanel account={a} provider={provider} zerodha={provider.zerodha} />
+          </GridCell>
         ) : (
           <>
             <GridCell span={6} spanMd={12}>

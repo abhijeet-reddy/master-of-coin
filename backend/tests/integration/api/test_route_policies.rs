@@ -190,6 +190,7 @@ fn test_only_the_agreed_routes_are_public_or_open_to_any_key() {
             "POST /api/v1/auth/login",
             "GET /api/v1/integrations/splitwise/callback",
             "GET /api/v1/bank-providers/truelayer/callback",
+            "GET /api/v1/investment-providers/zerodha/callback",
         ])
     );
     assert_eq!(

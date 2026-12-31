@@ -41,7 +41,7 @@ export interface AccountSyncResult {
   new_value: string;
   adjustment_amount: string;
   adjustment_transaction_id?: string;
-  /** "synced", "no_change", "failed" */
+  /** "synced", "no_change", "failed", "sign_in_needed" */
   status: string;
   error?: string;
 }

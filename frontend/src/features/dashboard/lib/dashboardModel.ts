@@ -12,9 +12,12 @@ import {
   type Account,
   type Budget,
   type Category,
+  type InvestmentProvider,
   type Person,
   type Transaction,
 } from '@/api/types';
+import { BANK_PROVIDER_NAME } from '@/features/accounts/lib/accountsModel';
+import { connectionName } from '@/features/accounts/lib/brokers';
 import { splitPersonName } from '@/features/transactions/lib/ledger';
 import { categoryText, needsCategory, UNCATEGORISED_NAME } from '@/features/transactions/lib/parts';
 import { txAccountName } from '@/lib/txAccountName';
@@ -311,6 +314,8 @@ export interface ProviderLink {
   lastSyncAt: string | null;
   /** Banks only: when the consent lapses, if known. */
   consentExpiresAt: string | null;
+  /** Zerodha only: its session ended, so syncing now would read nothing. */
+  signInNeeded: boolean;
 }
 
 export interface ProviderInput {
@@ -321,29 +326,37 @@ export interface ProviderInput {
   consent_expires_at?: string | null;
 }
 
+type BrokerInput = ProviderInput & Pick<InvestmentProvider, 'provider_type' | 'zerodha'>;
+
 /** Active provider links joined with their account names; accounts that no longer exist are skipped. */
 export function providerLinks(
   banks: readonly ProviderInput[],
-  investments: readonly ProviderInput[],
-  accounts: readonly Account[],
-  names: { bank: string; investment: string }
+  investments: readonly BrokerInput[],
+  accounts: readonly Account[]
 ): ProviderLink[] {
   const byId = new Map(accounts.map((a) => [a.id, a.name] as const));
-  const build = (list: readonly ProviderInput[], kind: ProviderKind, providerName: string) =>
-    list
-      .filter((p) => p.is_active && byId.has(p.account_id))
-      .map((p) => ({
-        id: p.id,
-        kind,
-        accountId: p.account_id,
-        accountName: byId.get(p.account_id) ?? '',
-        providerName,
-        lastSyncAt: p.last_sync_at ?? null,
-        consentExpiresAt: p.consent_expires_at ?? null,
-      }));
+  const linked = (p: ProviderInput) => p.is_active && byId.has(p.account_id);
+  const base = (p: ProviderInput) => ({
+    id: p.id,
+    accountId: p.account_id,
+    accountName: byId.get(p.account_id) ?? '',
+    consentExpiresAt: p.consent_expires_at ?? null,
+  });
   return [
-    ...build(banks, ProviderKind.Bank, names.bank),
-    ...build(investments, ProviderKind.Investment, names.investment),
+    ...banks.filter(linked).map((p) => ({
+      ...base(p),
+      kind: ProviderKind.Bank,
+      providerName: BANK_PROVIDER_NAME,
+      lastSyncAt: p.last_sync_at ?? null,
+      signInNeeded: false,
+    })),
+    ...investments.filter(linked).map((p) => ({
+      ...base(p),
+      kind: ProviderKind.Investment,
+      providerName: connectionName(p),
+      lastSyncAt: p.zerodha?.units_read_at ?? null,
+      signInNeeded: p.zerodha?.signed_in === false,
+    })),
   ];
 }
 

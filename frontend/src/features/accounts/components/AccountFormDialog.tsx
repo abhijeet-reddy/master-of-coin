@@ -69,7 +69,11 @@ export function AccountFormDialog({ open, onOpenChange, account, type }: Props) 
             Cancel
           </Button>
           <Button type="submit" form={formId} variant={ButtonVariant.Primary} loading={f.saving}>
-            {f.creating ? 'Create account' : 'Save changes'}
+            {f.zerodha
+              ? 'Create and continue to Zerodha'
+              : f.creating
+                ? 'Create account'
+                : 'Save changes'}
           </Button>
         </>
       }
@@ -99,10 +103,10 @@ export function AccountFormDialog({ open, onOpenChange, account, type }: Props) 
               name="currency"
               render={({ field }) => (
                 <Select
-                  value={field.value}
+                  value={f.zerodha ? CurrencyCode.INR : field.value}
                   onValueChange={field.onChange}
                   options={CURRENCY_OPTIONS}
-                  disabled={f.fixedType}
+                  disabled={f.fixedType || f.zerodha}
                 />
               )}
             />
@@ -137,6 +141,11 @@ export function AccountFormDialog({ open, onOpenChange, account, type }: Props) 
         {f.syncing ? (
           <div className={styles.section}>
             <ProviderFields form={f.brokerForm} />
+            {f.zerodha ? (
+              <p className={styles.hint}>
+                Zerodha holds everything in rupees, so the account is in INR.
+              </p>
+            ) : null}
           </div>
         ) : null}
         {f.creating && !f.byUnits && !f.syncing ? (

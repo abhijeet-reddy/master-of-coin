@@ -70,6 +70,8 @@ cron = "0.15"
 tokio-postgres = "0.7"
 bytes = "1"
 hex = "0.4"
+sha2 = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
 chrono-tz = "0.10"
 
 [dev-dependencies]

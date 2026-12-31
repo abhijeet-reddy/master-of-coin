@@ -227,6 +227,9 @@ diesel::table! {
         created_at -> Timestamptz,
         updated_at -> Timestamptz,
         external_account_ref -> Nullable<Text>,
+        product -> Nullable<Text>,
+        units_read_at -> Nullable<Timestamptz>,
+        read_problem -> Nullable<Text>,
     }
 }
 
@@ -534,6 +537,22 @@ diesel::table! {
         rate -> Numeric,
         rate_day -> Date,
         created_at -> Timestamptz,
+        average_price -> Nullable<Numeric>,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+
+    zerodha_connections (user_id) {
+        user_id -> Uuid,
+        app_key -> Nullable<Text>,
+        new_app_key -> Nullable<Text>,
+        session -> Nullable<Text>,
+        session_ends_at -> Nullable<Timestamptz>,
+        client_id -> Nullable<Text>,
+        created_at -> Timestamptz,
+        updated_at -> Timestamptz,
     }
 }
 
@@ -623,6 +642,7 @@ diesel::joinable!(transaction_idempotency_keys -> users (user_id));
 diesel::joinable!(transaction_parts -> categories (category_id));
 diesel::joinable!(transaction_parts -> transactions (transaction_id));
 diesel::joinable!(transaction_splits -> people (person_id));
+diesel::joinable!(zerodha_connections -> users (user_id));
 diesel::joinable!(transaction_splits -> transactions (transaction_id));
 diesel::joinable!(transactions -> accounts (account_id));
 diesel::joinable!(transactions -> categories (category_id));
@@ -669,4 +689,5 @@ diesel::allow_tables_to_appear_in_same_query!(
     user_default_accounts,
     user_preferences,
     users,
+    zerodha_connections,
 );

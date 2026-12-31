@@ -30,7 +30,7 @@ use crate::{
         price_service::{PriceService, parse_instrument},
         vest_service,
     },
-    types::{AccountType, CurrencyCode, HoldingChangeKind, ValueMethod},
+    types::{AccountType, CurrencyCode, HoldingChangeKind, InvestmentProviderType, ValueMethod},
     utils::decimal::{is_finer_than_cents, money_string, plain_string},
 };
 
@@ -218,6 +218,7 @@ fn insert_holding(
             quoted_in_pence: instrument.quoted_in_pence,
             rate: prepared.rate,
             rate_day: today,
+            average_price: None,
         },
     )?;
     Ok(stored.id)
@@ -269,6 +270,7 @@ pub async fn set_method(
     };
     in_transaction(pool, "set value method", move |conn| {
         holding::lock_account_conn(conn, user_id, account_id)?;
+        refuse_synced(conn, account_id)?;
         let valued = unit_value::load_account_conn(conn, account_id, Prices::Latest)?;
         let by_units = valued.as_ref().filter(|valued| valued.is_units());
         match (start, by_units) {
@@ -294,13 +296,27 @@ pub async fn set_method(
     .await
 }
 
-/// Lock an account and load it, refusing one that isn't valued by units.
+/// A provider sets the units of the accounts it reads, so a change by hand would be undone
+/// by the next read.
+fn refuse_synced(conn: &mut PgConnection, account_id: Uuid) -> Result<(), ApiError> {
+    match holding::synced_from_conn(conn, account_id)? {
+        Some(provider) if provider != InvestmentProviderType::Trading212 => invalid(format!(
+            "The units come from {}. Disconnect the account to change them by hand.",
+            provider.label()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Lock an account and load it, refusing one that isn't valued by units, or whose units
+/// come from a provider.
 pub(super) fn lock_valued(
     conn: &mut PgConnection,
     user_id: Uuid,
     account_id: Uuid,
 ) -> Result<ValuedAccount, ApiError> {
     holding::lock_account_conn(conn, user_id, account_id)?;
+    refuse_synced(conn, account_id)?;
     unit_value::load_account_conn(conn, account_id, Prices::Latest)?
         .filter(ValuedAccount::is_units)
         .ok_or_else(|| ApiError::Validation("This account is not valued by units.".to_string()))
@@ -550,6 +566,7 @@ pub async fn view(
     let balance = account::calculate_balance(pool, account_id).await?;
     in_transaction(pool, "account holdings", move |conn| {
         let has_price_key = !market_price::list_keys_conn(conn, user_id)?.is_empty();
+        let synced_from = holding::synced_from_conn(conn, account_id)?;
         let Some(valued) = unit_value::load_account_conn(conn, account_id, Prices::Latest)? else {
             return Ok(AccountHoldings {
                 method: ValueMethod::Ledger,
@@ -560,6 +577,7 @@ pub async fn view(
                 changes: Vec::new(),
                 vests: Vec::new(),
                 has_price_key,
+                synced_from,
             });
         };
         let errors: HashMap<(String, String), String> =
@@ -585,11 +603,12 @@ pub async fn view(
                     price_currency: holding.currency,
                     price_day: held.price.day,
                     price_source: held.price.source,
-                    price_old: unit_value::is_old(holding.kind, held.price.day, today),
+                    price_old: unit_value::is_old_price(holding.kind, held.price, today),
                     price_error: errors
                         .get(&(holding.symbol.clone(), holding.exchange.clone()))
                         .cloned(),
                     value: money_string(&held.value),
+                    average_price: holding.average_price.as_ref().map(plain_string),
                 }
             })
             .collect();
@@ -597,18 +616,19 @@ pub async fn view(
             .changes()
             .iter()
             .rev()
-            .map(|change| HoldingChangeResponse {
-                id: change.id,
-                holding_id: change.holding_id,
-                symbol: change
-                    .holding_id
-                    .and_then(|id| valued.holding(id))
-                    .map(|holding| holding.symbol.clone()),
-                day: change.day,
-                kind: change.kind,
-                units: plain_string(&change.units),
-                cash_amount: money_string(&change.cash_amount),
-                note: change.note.clone(),
+            .map(|change| {
+                let holding = change.holding_id.and_then(|id| valued.holding(id));
+                HoldingChangeResponse {
+                    id: change.id,
+                    holding_id: change.holding_id,
+                    symbol: holding.map(|h| h.symbol.clone()),
+                    name: holding.map(|h| h.name.clone()),
+                    day: change.day,
+                    kind: change.kind,
+                    units: plain_string(&change.units),
+                    cash_amount: money_string(&change.cash_amount),
+                    note: change.note.clone(),
+                }
             })
             .collect();
         // An account that left units x price has no schedule any more.
@@ -632,6 +652,7 @@ pub async fn view(
             changes,
             vests,
             has_price_key,
+            synced_from,
         })
     })
     .await

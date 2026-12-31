@@ -70,6 +70,7 @@ use services::investment_provider::{InvestmentProviders, all_investment_provider
 use services::price_source::{PriceSources, all_price_sources};
 use services::split_provider::all_providers;
 use services::split_sync_service::SplitSyncService;
+use services::zerodha::Kite;
 
 /// Database connection pool type alias
 pub type DbPool = r2d2::Pool<ConnectionManager<PgConnection>>;
@@ -93,6 +94,8 @@ pub struct AppState {
     pub investment_providers: Arc<InvestmentProviders>,
     /// Market price sources, in the order they are tried
     pub price_sources: Arc<PriceSources>,
+    /// Zerodha, which the user signs in to every time its units are read
+    pub zerodha: Arc<Kite>,
     /// How this request may write outside Master of Coin (#114)
     pub external_writes: ExternalWriteMode,
 }
@@ -123,6 +126,7 @@ impl AppState {
         let bank_providers = Arc::new(all_bank_providers(&provider_clients));
         let investment_providers = Arc::new(all_investment_providers(&provider_clients));
         let price_sources = Arc::new(all_price_sources(&provider_clients));
+        let zerodha = Arc::new(Kite::new(provider_clients.zerodha.clone()));
 
         Self {
             db,
@@ -133,6 +137,7 @@ impl AppState {
             bank_providers,
             investment_providers,
             price_sources,
+            zerodha,
             external_writes: ExternalWriteMode::default(),
         }
     }

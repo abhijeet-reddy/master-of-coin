@@ -52,6 +52,7 @@ use master_of_coin_backend::services::split_sync_service::SplitSyncService;
 use master_of_coin_backend::services::{
     bank_import_service, bank_sync_service, bulk_sync_service, drift_detection_service,
     portfolio_sync_service, schedule_service, trash_purge_service,
+    zerodha::{Kite, ZerodhaService},
 };
 use master_of_coin_backend::types::{
     BankProviderType, InvestmentProviderType, JobType, SplitProviderType,
@@ -146,6 +147,11 @@ async fn main() {
         Arc::new(all_price_sources(&provider_clients)),
         rates,
     );
+    let zerodha = ZerodhaService::new(
+        pool.clone(),
+        Arc::new(Kite::new(provider_clients.zerodha.clone())),
+        price_service.clone(),
+    );
 
     // 8. Read poll interval from environment
     let poll_interval_secs: u64 = std::env::var("WORKER_POLL_INTERVAL_SECS")
@@ -167,7 +173,7 @@ async fn main() {
         _ = run_health_server(health_pool) => {
             tracing::error!("Health check server exited unexpectedly");
         }
-        _ = run_poll_loop(pool, split_providers, investment_providers, bank_providers, sync_service, price_service, poll_interval_secs) => {
+        _ = run_poll_loop(pool, split_providers, investment_providers, bank_providers, sync_service, price_service, zerodha, poll_interval_secs) => {
             tracing::error!("Poll loop exited unexpectedly");
         }
     }
@@ -341,6 +347,7 @@ async fn run_poll_loop(
     bank_providers: HashMap<BankProviderType, Arc<dyn BankProvider>>,
     sync_service: SplitSyncService,
     price_service: PriceService,
+    zerodha: ZerodhaService,
     poll_interval_secs: u64,
 ) {
     let split_providers = Arc::new(split_providers);
@@ -421,6 +428,7 @@ async fn run_poll_loop(
                 let bank_providers_clone = Arc::clone(&bank_providers);
                 let sync_service_clone = sync_service.clone();
                 let price_service_clone = price_service.clone();
+                let zerodha_clone = zerodha.clone();
                 let running_types_clone = Arc::clone(&running_types);
 
                 tokio::spawn(async move {
@@ -431,6 +439,7 @@ async fn run_poll_loop(
                         &bank_providers_clone,
                         &sync_service_clone,
                         &price_service_clone,
+                        &zerodha_clone,
                         job_id,
                         job_type,
                         job.user_id,
@@ -585,6 +594,7 @@ async fn execute_job(
     bank_providers: &HashMap<BankProviderType, Arc<dyn BankProvider>>,
     sync_service: &SplitSyncService,
     price_service: &PriceService,
+    zerodha: &ZerodhaService,
     job_id: uuid::Uuid,
     job_type: JobType,
     user_id: uuid::Uuid,
@@ -598,7 +608,7 @@ async fn execute_job(
         }
         JobType::BulkSync => execute_bulk_sync_job(sync_service, pool, user_id, input).await,
         JobType::PortfolioSync => {
-            execute_portfolio_sync_job(pool, investment_providers, user_id, input).await
+            execute_portfolio_sync_job(pool, investment_providers, zerodha, user_id, input).await
         }
         JobType::BankSync => execute_bank_sync_job(pool, &bank_providers, user_id, input).await,
         JobType::BankImport => {
@@ -741,12 +751,20 @@ async fn execute_bulk_sync_job(
 async fn execute_portfolio_sync_job(
     pool: &DbPool,
     investment_providers: &HashMap<InvestmentProviderType, Arc<dyn InvestmentProvider>>,
+    zerodha: &ZerodhaService,
     user_id: uuid::Uuid,
     input: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
     tracing::info!("Running portfolio sync for user {}", user_id);
 
-    portfolio_sync_service::execute_portfolio_sync(pool, investment_providers, user_id, input).await
+    portfolio_sync_service::execute_portfolio_sync(
+        pool,
+        investment_providers,
+        zerodha,
+        user_id,
+        input,
+    )
+    .await
 }
 
 /// Execute a price refresh job: fetch the closing prices of everything the user holds.

@@ -1,12 +1,15 @@
 /** Account create/edit form: schema, defaults and request builders. */
 import { z } from 'zod';
-import { AccountType, type Account } from '@/api/types';
+import { AccountType, CurrencyCode, type Account } from '@/api/types';
 import {
   InvestmentProviderType,
+  ZerodhaProduct,
   type ConnectInvestmentProviderRequest,
+  type ZerodhaSignInRequest,
 } from '@/api/types/investmentProvider';
 import type { StartUnitsRequest } from '@/api/types/holding';
 import { SELECTABLE_TYPES } from '@/lib/accountTypes';
+import { ZERODHA_PRODUCT_NAME, type ZerodhaLinks } from '../lib/brokers';
 import { addHoldingIssues, emptyHolding, holdingShape, startUnitsRequest } from './holdingForm';
 
 export const NAME_MAX = 100;
@@ -29,6 +32,49 @@ export enum ValueChoice {
   Manual = 'manual',
 }
 
+/** What connecting a provider needs, on its own or inside the account form. */
+const brokerShape = {
+  provider: z.enum(InvestmentProviderType),
+  api_key: z.string(),
+  api_secret: z.string(),
+  /** Trading 212 only. */
+  environment: z.enum([BrokerEnv.Live, BrokerEnv.Demo]),
+  /** Zerodha only. */
+  product: z.enum(ZerodhaProduct),
+  /** Not typed: what is connected already, filled in when the form is checked. */
+  links: z.custom<ZerodhaLinks>(),
+};
+
+/** Standalone connect (from the Connect dialog or the provider panel). */
+export const brokerSchema = z.object(brokerShape).superRefine(addBrokerIssues);
+export type BrokerFormValues = z.infer<typeof brokerSchema>;
+
+export const brokerDefaults = (
+  provider = InvestmentProviderType.TRADING_212
+): BrokerFormValues => ({
+  provider,
+  api_key: '',
+  api_secret: '',
+  environment: BrokerEnv.Live,
+  product: ZerodhaProduct.Kite,
+  links: { hasKey: false, taken: [] },
+});
+
+function addBrokerIssues(v: BrokerFormValues, ctx: z.RefinementCtx) {
+  const issue = (path: string, message: string) =>
+    ctx.addIssue({ code: 'custom', path: [path], message });
+  const key = v.api_key.trim();
+  const secret = v.api_secret.trim();
+  if (v.provider === InvestmentProviderType.ZERODHA) {
+    if (v.links.taken.includes(v.product))
+      issue('product', `Another account follows ${ZERODHA_PRODUCT_NAME[v.product]} already`);
+    // The stored key is used when neither is typed.
+    if (v.links.hasKey && !key && !secret) return;
+  }
+  if (!key) issue('api_key', 'API key is required');
+  if (!secret) issue('api_secret', 'API secret is required');
+}
+
 const amount = (v: string) => v.trim() === '' || Number.isFinite(Number(v));
 
 export const accountSchema = z
@@ -48,19 +94,12 @@ export const accountSchema = z
     /** Create only, investment only. */
     method: z.enum(ValueChoice),
     holding: holdingShape,
-    provider: z.enum(InvestmentProviderType),
-    api_key: z.string(),
-    api_secret: z.string(),
-    environment: z.enum([BrokerEnv.Live, BrokerEnv.Demo]),
+    ...brokerShape,
   })
   .superRefine((v, ctx) => {
     if (v.account_type !== AccountType.INVESTMENT) return;
     if (v.method === ValueChoice.Units) addHoldingIssues(v.holding, ctx, ['holding']);
-    if (v.method !== ValueChoice.Synced) return;
-    if (!v.api_key.trim())
-      ctx.addIssue({ code: 'custom', path: ['api_key'], message: 'API key is required' });
-    if (!v.api_secret.trim())
-      ctx.addIssue({ code: 'custom', path: ['api_secret'], message: 'API secret is required' });
+    if (v.method === ValueChoice.Synced) addBrokerIssues(v, ctx);
   });
 
 export type AccountFormValues = z.infer<typeof accountSchema>;
@@ -81,12 +120,18 @@ export function accountDefaults(
     notes: account?.notes ?? '',
     method: ValueChoice.Manual,
     holding: emptyHolding,
-    provider: InvestmentProviderType.TRADING_212,
-    api_key: '',
-    api_secret: '',
-    environment: BrokerEnv.Live,
+    ...brokerDefaults(),
   };
 }
+
+type Synced = Pick<AccountFormValues, 'account_type' | 'method' | 'provider'>;
+
+const isSynced = (v: Synced) =>
+  v.account_type === AccountType.INVESTMENT && v.method === ValueChoice.Synced;
+
+/** Zerodha holds everything in rupees, so its accounts are in INR. */
+export const followsZerodha = (v: Synced) =>
+  isSynced(v) && v.provider === InvestmentProviderType.ZERODHA;
 
 export interface CreateAccountBody {
   name: string;
@@ -101,7 +146,7 @@ export function buildCreateRequest(v: AccountFormValues): CreateAccountBody {
   const body: CreateAccountBody = {
     name: v.name.trim(),
     account_type: v.account_type,
-    currency: v.currency,
+    currency: followsZerodha(v) ? CurrencyCode.INR : v.currency,
   };
   const investment = v.account_type === AccountType.INVESTMENT;
   const manual = !investment || v.method === ValueChoice.Manual;
@@ -128,25 +173,33 @@ export function buildUpdateRequest(
 }
 
 /** The brokerage connection to make after creating an investment account, or null. */
-export function buildConnectRequest(
+export const buildConnectRequest = (
   v: AccountFormValues,
   accountId: string
-): ConnectInvestmentProviderRequest | null {
-  if (v.method !== ValueChoice.Synced || v.account_type !== AccountType.INVESTMENT) return null;
-  return {
+): ConnectRequest | null => (isSynced(v) ? connectRequest(v, accountId) : null);
+
+/** Zerodha is connected by signing in there; the others take a permanent key. */
+export type ConnectRequest =
+  | { zerodha: ZerodhaSignInRequest }
+  | { zerodha?: undefined; key: ConnectInvestmentProviderRequest };
+
+export function connectRequest(v: BrokerFormValues, accountId: string): ConnectRequest {
+  const api_key = v.api_key.trim();
+  const api_secret = v.api_secret.trim();
+  if (v.provider === InvestmentProviderType.ZERODHA)
+    return {
+      zerodha: {
+        account_id: accountId,
+        product: v.product,
+        ...(api_key ? { api_key, api_secret } : {}),
+      },
+    };
+  const key = {
     account_id: accountId,
     provider_type: v.provider,
-    api_key: v.api_key.trim(),
-    api_secret: v.api_secret.trim(),
+    api_key,
+    api_secret,
     environment: v.environment,
   };
+  return { key };
 }
-
-/** Standalone connect (from the Connect dialog or the provider panel). */
-export const brokerSchema = z.object({
-  provider: z.enum(InvestmentProviderType),
-  api_key: z.string().trim().min(1, 'API key is required'),
-  api_secret: z.string().trim().min(1, 'API secret is required'),
-  environment: z.enum([BrokerEnv.Live, BrokerEnv.Demo]),
-});
-export type BrokerFormValues = z.infer<typeof brokerSchema>;

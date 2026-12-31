@@ -25,9 +25,10 @@ import {
   disconnectProvider as disconnectBroker,
   getPortfolioSyncJob,
   startPortfolioSync,
+  startZerodhaSignIn,
 } from '@/api/investmentProviders';
 import { keys } from '@/api/keys';
-import { AccountType, JobStatus, type Account } from '@/api/types';
+import { AccountType, JobStatus, type Account, type ZerodhaSignInRequest } from '@/api/types';
 import { DEFAULT_SYNC_RANGE, syncRange, syncRangeLabel } from '@/lib/syncRange';
 import { toastFailure } from '@/lib/toastFailure';
 import { toast } from '@/ui';
@@ -35,8 +36,10 @@ import {
   buildConnectRequest,
   buildCreateRequest,
   buildUpdateRequest,
+  connectRequest,
   type AccountFormValues,
   type BrokerFormValues,
+  type ConnectRequest,
 } from '../forms/accountForm';
 import { portfolioDrift } from '../lib/accountsModel';
 import { BROKER_NAME } from '../lib/brokers';
@@ -57,6 +60,20 @@ export function refreshAccounts(qc: QueryClient, extra: readonly (readonly unkno
 
 const fail = (title: string) => (err: unknown) => toastFailure(title, err);
 
+/** Sign in at Zerodha when that is needed. True when the browser is on its way there. */
+async function signInToZerodha(request: ZerodhaSignInRequest): Promise<boolean> {
+  const { login_url } = await startZerodhaSignIn(request);
+  if (login_url) window.location.assign(login_url);
+  return !!login_url;
+}
+
+/** Connect a provider. True when the browser is leaving for its sign-in page. */
+async function connect(request: ConnectRequest): Promise<boolean> {
+  if (request.zerodha) return signInToZerodha(request.zerodha);
+  await connectProvider(request.key);
+  return false;
+}
+
 /** Create (then optionally connect a provider) or edit. Resolves to the saved account. */
 export function useSaveAccount(before: Account | undefined) {
   const qc = useQueryClient();
@@ -65,19 +82,20 @@ export function useSaveAccount(before: Account | undefined) {
       if (before) {
         const patch = buildUpdateRequest(v, before);
         const saved = Object.keys(patch).length ? await updateAccount(before.id, patch) : before;
-        return { saved, connectError: null as string | null };
+        return { saved, connectError: null as string | null, leaving: false };
       }
       const saved = await createAccount(buildCreateRequest(v));
-      const connect = buildConnectRequest(v, saved.id);
+      const request = buildConnectRequest(v, saved.id);
       let connectError: string | null = null;
-      if (connect) {
+      let leaving = false;
+      if (request) {
         try {
-          await connectProvider(connect);
+          leaving = await connect(request);
         } catch (err) {
           connectError = toApiError(err).message;
         }
       }
-      return { saved, connectError };
+      return { saved, connectError, leaving };
     },
     onSuccess: ({ saved, connectError }) => {
       refreshAccounts(qc, [keys.investmentProviders, keys.preferences]);
@@ -230,19 +248,33 @@ export function useLinkBankAccount(providerId: string | null) {
 export function useConnectBroker() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ account, values }: { account: Account; values: BrokerFormValues }) =>
-      connectProvider({
-        account_id: account.id,
-        provider_type: values.provider,
-        api_key: values.api_key.trim(),
-        api_secret: values.api_secret.trim(),
-        environment: values.environment,
-      }),
-    onSuccess: (_p, { account, values }) => {
-      void qc.invalidateQueries({ queryKey: keys.investmentProviders });
+    mutationFn: async ({ account, values }: { account: Account; values: BrokerFormValues }) => ({
+      leaving: await connect(connectRequest(values, account.id)),
+    }),
+    onSuccess: ({ leaving }, { account, values }) => {
+      if (leaving) return;
+      refreshAccounts(qc, [keys.investmentProviders]);
       toast.success(`${BROKER_NAME[values.provider]} connected`, { description: account.name });
     },
   });
+}
+
+/** Read the units of a connected Zerodha account again, signing in first when needed. */
+export function useUpdateUnits(account: Account) {
+  const qc = useQueryClient();
+  const update = useMutation({
+    mutationFn: () => signInToZerodha({ account_id: account.id }),
+    onSuccess: (leaving) => {
+      if (leaving) return;
+      refreshAccounts(qc, [keys.investmentProviders]);
+      toast.success('Units updated', { description: account.name });
+    },
+    onError: (e) => {
+      void qc.invalidateQueries({ queryKey: keys.investmentProviders });
+      toastFailure("Couldn't update the units", e);
+    },
+  });
+  return { start: () => update.mutate(), pending: update.isPending || update.data === true };
 }
 
 /** Disconnect whichever provider the account has. */
@@ -259,6 +291,8 @@ export function useDisconnect(account: Account) {
         queryKey: investment ? keys.investmentProviders : keys.bankProviders,
         exact: !investment,
       });
+      // Units that came from a provider can be changed by hand from now on.
+      if (investment) void qc.invalidateQueries({ queryKey: keys.accounts.holdings(account.id) });
       toast.success('Provider disconnected', { description: account.name });
     },
   });

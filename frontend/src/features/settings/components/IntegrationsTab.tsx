@@ -113,7 +113,7 @@ function LinksPanel() {
             <EmptyState
               compact
               title="No bank or brokerage links"
-              description="Connect a bank through TrueLayer, or Trading 212, from an account's page."
+              description="Connect a bank through TrueLayer, or Trading 212 or Zerodha, from an account's page."
               action={
                 <Link
                   to="/accounts"

@@ -16,12 +16,10 @@ import { SyncRangeButton } from '@/features/accounts/components/SyncRangeButton'
 import { PanelState } from '@/ui/PanelState';
 import styles from './Dashboard.module.css';
 
-const NAMES = { bank: 'TrueLayer', investment: 'Trading 212' };
-
 /** Linked bank and brokerage accounts with a sync button each, then the FX rates in use. */
 export function ProviderLinksPanel() {
   const query = combineQueries(useBankProviders(), useInvestmentProviders(), useAccountList());
-  const links = query.data ? providerLinks(query.data[0], query.data[1], query.data[2], NAMES) : [];
+  const links = query.data ? providerLinks(query.data[0], query.data[1], query.data[2]) : [];
   return (
     <Panel
       title="Provider links"
@@ -91,6 +89,14 @@ function ProviderRow({ link }: { link: ProviderLink }) {
           loading={sync.isPending}
           onSync={(days) => sync.mutate(days)}
         />
+      ) : link.signInNeeded ? (
+        <Link
+          to={`/accounts/${link.accountId}`}
+          className={buttonClass(ButtonVariant.Secondary, ControlSize.Sm)}
+          aria-label={`Sign in to update ${link.accountName}`}
+        >
+          Sign in
+        </Link>
       ) : (
         <Button
           size={ControlSize.Sm}

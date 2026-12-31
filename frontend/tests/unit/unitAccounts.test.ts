@@ -94,8 +94,14 @@ describe('words for units and prices (#418)', () => {
   });
 
   it('names a change', () => {
-    expect(changeTitle({ kind: HoldingChangeKind.Sell, symbol: 'NWND' })).toBe('Sold, NWND');
-    expect(changeTitle({ kind: HoldingChangeKind.Start, symbol: null })).toBe('Starting cash');
+    expect(changeTitle({ kind: HoldingChangeKind.Sell, symbol: 'NWND', name: 'Northwind' })).toBe(
+      'Sold, NWND'
+    );
+    expect(changeTitle({ kind: HoldingChangeKind.Start, symbol: null, name: null })).toBe(
+      'Starting cash'
+    );
+    const isin = { symbol: 'INE062A01020', name: 'SBIN' };
+    expect(changeTitle({ kind: HoldingChangeKind.Start, ...isin })).toBe('Starting units, SBIN');
   });
 
   it('works out the units after a change without floating point dust', () => {

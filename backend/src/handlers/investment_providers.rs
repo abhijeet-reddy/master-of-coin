@@ -1,7 +1,8 @@
 use axum::{
     Json,
-    extract::{Extension, Path, State},
+    extract::{Extension, Path, Query, State},
     http::StatusCode,
+    response::Redirect,
 };
 use uuid::Uuid;
 use validator::Validate;
@@ -13,8 +14,10 @@ use crate::{
     models::investment_provider::{
         ConnectInvestmentProviderRequest, InvestmentProviderResponse, NewInvestmentProvider,
     },
+    models::zerodha::{ZerodhaCallbackQuery, ZerodhaSignInRequest, ZerodhaSignInResponse},
     repositories,
-    types::{AccountType, ValueMethod},
+    services::zerodha::ZerodhaService,
+    types::{AccountType, InvestmentProviderType, ValueMethod},
     utils::encryption,
 };
 
@@ -44,6 +47,12 @@ pub async fn connect_provider(
         request.account_id,
         user_id
     );
+
+    if request.provider_type == InvestmentProviderType::Zerodha {
+        return Err(ApiError::Validation(
+            "Zerodha is connected by signing in there.".to_string(),
+        ));
+    }
 
     // Verify account exists and belongs to user
     let account = repositories::account::find_by_id(&state.db, request.account_id).await?;
@@ -105,7 +114,8 @@ pub async fn connect_provider(
                     e
                 );
                 ApiError::Validation(format!(
-                    "Failed to validate credentials with Trading 212: {}",
+                    "Failed to validate credentials with {}: {}",
+                    request.provider_type.label(),
                     e
                 ))
             })?;
@@ -135,6 +145,7 @@ pub async fn connect_provider(
         credentials: credentials_stored,
         is_active: true,
         external_account_ref,
+        product: None,
     };
 
     let provider_record =
@@ -164,10 +175,41 @@ pub async fn list_providers(
 
     let providers = repositories::investment_provider::list_by_user(&state.db, user_id).await?;
 
-    let responses: Vec<InvestmentProviderResponse> =
-        providers.into_iter().map(|p| p.into()).collect();
+    let signed_in = ZerodhaService::of(&state).signed_in(user_id).await?;
+    let responses: Vec<InvestmentProviderResponse> = providers
+        .into_iter()
+        .map(|p| InvestmentProviderResponse::new(p, signed_in))
+        .collect();
 
     Ok(Json(responses))
+}
+
+/// Connect an account to Zerodha, or read its units again. Answers with the address to sign
+/// in at, unless today's session still works.
+///
+/// POST /api/v1/investment-providers/zerodha/sign-in
+pub async fn zerodha_sign_in(
+    State(state): State<AppState>,
+    Extension(auth_context): Extension<AuthContext>,
+    Json(request): Json<ZerodhaSignInRequest>,
+) -> Result<Json<ZerodhaSignInResponse>, ApiError> {
+    let answer = ZerodhaService::of(&state)
+        .sign_in(auth_context.user_id(), request)
+        .await?;
+    Ok(Json(answer))
+}
+
+/// Zerodha sends the browser here after a sign-in (PUBLIC: the encrypted `state` says who
+/// it is). Always goes on to the web app, which says how it ended.
+///
+/// GET /api/v1/investment-providers/zerodha/callback
+pub async fn zerodha_callback(
+    State(state): State<AppState>,
+    Query(query): Query<ZerodhaCallbackQuery>,
+) -> Redirect {
+    let (account_id, outcome) = ZerodhaService::of(&state).finish_sign_in(query).await;
+    let page = account_id.map_or("/accounts".to_string(), |id| format!("/accounts/{id}"));
+    Redirect::to(&format!("{page}?zerodha={}", outcome.as_str()))
 }
 
 /// Disconnect (delete) an investment provider.

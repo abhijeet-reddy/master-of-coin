@@ -22,6 +22,9 @@ const SPLIT_PROVIDER_TIMEOUT: Duration = Duration::from_secs(30);
 /// waits for the first price.
 const PRICE_TIMEOUT: Duration = Duration::from_secs(8);
 
+/// How long one Zerodha call may take. The user waits for it, right after signing in.
+const ZERODHA_TIMEOUT: Duration = Duration::from_secs(8);
+
 thread_local! {
     static CLIENTS_BUILT: Cell<usize> = const { Cell::new(0) };
 }
@@ -56,6 +59,7 @@ pub struct ProviderClients {
     pub splitpro: Client,
     pub truelayer: Client,
     pub trading212: Client,
+    pub zerodha: Client,
     /// Market prices, whichever source they come from
     pub prices: Client,
 }
@@ -68,6 +72,7 @@ impl ProviderClients {
             splitpro: build_split_client(),
             truelayer: build_client(),
             trading212: build_client(),
+            zerodha: build(Client::builder().timeout(ZERODHA_TIMEOUT)),
             prices: build(Client::builder().timeout(PRICE_TIMEOUT)),
         }
     }

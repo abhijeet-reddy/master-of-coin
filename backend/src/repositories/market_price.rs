@@ -9,7 +9,15 @@ use crate::models::holding::{MarketPrice, PriceCheck, PriceSourceKey};
 use crate::schema::{market_prices, price_checks, price_source_keys};
 use crate::types::PriceSourceType;
 
-/// Store prices; a day that has one already gets the new one.
+/// Prices that no source confirmed. A closing price replaces them.
+const PROVISIONAL: [PriceSourceType; 3] = [
+    PriceSourceType::User,
+    PriceSourceType::Zerodha,
+    PriceSourceType::Cost,
+];
+
+/// Store prices; a day that has one already gets the new one. A real price ends the use of
+/// the average cost, whichever day it is for.
 pub fn upsert_prices_conn(conn: &mut PgConnection, prices: &[MarketPrice]) -> Result<(), ApiError> {
     use diesel::upsert::excluded;
 
@@ -27,6 +35,17 @@ pub fn upsert_prices_conn(conn: &mut PgConnection, prices: &[MarketPrice]) -> Re
             market_prices::source.eq(excluded(market_prices::source)),
         ))
         .execute(conn)?;
+    // A caller stores the prices of one symbol at a time.
+    if let Some(price) = prices.first()
+        && price.source != PriceSourceType::Cost
+    {
+        diesel::delete(market_prices::table)
+            .filter(market_prices::user_id.eq(price.user_id))
+            .filter(market_prices::symbol.eq(&price.symbol))
+            .filter(market_prices::exchange.eq(&price.exchange))
+            .filter(market_prices::source.eq(PriceSourceType::Cost))
+            .execute(conn)?;
+    }
     Ok(())
 }
 
@@ -47,7 +66,7 @@ pub fn latest_conn(
         .optional()?)
 }
 
-/// The day of the latest price that came from a source, not from the user.
+/// The day of the latest closing price that came from a source.
 pub fn latest_fetched_day_conn(
     conn: &mut PgConnection,
     user_id: Uuid,
@@ -60,7 +79,7 @@ pub fn latest_fetched_day_conn(
         .filter(market_prices::user_id.eq(user_id))
         .filter(market_prices::symbol.eq(symbol))
         .filter(market_prices::exchange.eq(exchange))
-        .filter(market_prices::source.ne(PriceSourceType::User))
+        .filter(market_prices::source.ne_all(PROVISIONAL))
         .select(max(market_prices::day))
         .first(conn)?)
 }

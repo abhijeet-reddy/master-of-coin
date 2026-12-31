@@ -35,6 +35,7 @@ pub mod transfer;
 pub mod user;
 pub mod user_preferences;
 pub mod vest;
+pub mod zerodha;
 
 // Re-export base models
 pub use account::{Account, CreateAccount, UpdateAccount};

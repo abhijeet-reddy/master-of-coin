@@ -60,7 +60,8 @@ pub struct AccountSyncResult {
     pub adjustment_amount: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adjustment_transaction_id: Option<Uuid>,
-    /// "synced", "no_change", "failed"
+    /// "synced", "no_change", "failed", or "sign_in_needed" for a provider whose session
+    /// has ended, which is no failure
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,

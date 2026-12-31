@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import type { Account } from '@/api/types';
+import { CurrencyCode, InvestmentProviderType, type Account } from '@/api/types';
 import { typeMeta } from '@/lib/accountTypes';
 import { Button, ButtonVariant, Dialog, EmptyState, Field, Select, Skeleton } from '@/ui';
 import {
@@ -8,9 +8,10 @@ import {
   useInvestmentProviders,
 } from '../hooks/useAccountQueries';
 import { useConnectForm } from '../hooks/useConnectForm';
-import { PROVIDER_NAMES, ProviderKind, providerState } from '../lib/accountsModel';
+import { BANK_PROVIDER_NAME, ProviderKind, providerState } from '../lib/accountsModel';
 import { isBankType } from '@/lib/accountTypes';
 import { BROKER_NAME } from '../lib/brokers';
+import { isUnitAccount } from '../lib/unitsModel';
 import { Notice } from './Notice';
 import { NoticeKind } from './noticeKind';
 import { ProviderFields } from './ProviderFields';
@@ -48,6 +49,10 @@ export function ConnectDialog({ open, onOpenChange, account }: Props) {
       ? ProviderKind.Bank
       : ProviderKind.Investment;
   const errors = c.form.formState.errors;
+  const broker = c.form.watch('provider');
+  const zerodha = broker === InvestmentProviderType.ZERODHA;
+  const wrongCurrency = zerodha && !!picked && picked.currency !== CurrencyCode.INR;
+  const byUnits = !!picked && isUnitAccount(picked);
 
   const footer = (
     <>
@@ -56,12 +61,18 @@ export function ConnectDialog({ open, onOpenChange, account }: Props) {
       </Button>
       {kind === ProviderKind.Bank ? (
         <Button variant={ButtonVariant.Primary} loading={c.pending} onClick={c.connectBank}>
-          Continue to {PROVIDER_NAMES.bank}
+          Continue to {BANK_PROVIDER_NAME}
         </Button>
       ) : null}
       {kind === ProviderKind.Investment ? (
-        <Button type="submit" form={formId} variant={ButtonVariant.Primary} loading={c.pending}>
-          Connect {BROKER_NAME[c.form.watch('provider')]}
+        <Button
+          type="submit"
+          form={formId}
+          variant={ButtonVariant.Primary}
+          loading={c.pending}
+          disabled={wrongCurrency}
+        >
+          {zerodha ? 'Continue to' : 'Connect'} {BROKER_NAME[broker]}
         </Button>
       ) : null}
     </>
@@ -105,7 +116,7 @@ export function ConnectDialog({ open, onOpenChange, account }: Props) {
         ) : null}
         {kind === ProviderKind.Bank ? (
           <Notice kind={NoticeKind.Info}>
-            You will sign in with your bank on {PROVIDER_NAMES.bank}, then come back here to pick
+            You will sign in with your bank on {BANK_PROVIDER_NAME}, then come back here to pick
             which bank account feeds {picked?.name}.
           </Notice>
         ) : null}
@@ -116,7 +127,20 @@ export function ConnectDialog({ open, onOpenChange, account }: Props) {
             onSubmit={(e) => void c.submitBroker(e)}
             noValidate
           >
-            <ProviderFields form={c.form} />
+            <ProviderFields
+              form={c.form}
+              only={byUnits ? InvestmentProviderType.ZERODHA : undefined}
+            />
+            {wrongCurrency ? (
+              <Notice kind={NoticeKind.Warn}>
+                Zerodha holds everything in rupees, and {picked.name} is in {picked.currency}. Add a
+                new account for Zerodha instead.
+              </Notice>
+            ) : byUnits ? (
+              <Notice kind={NoticeKind.Warn}>
+                The units and cash you entered are replaced by what Zerodha says you hold.
+              </Notice>
+            ) : null}
             {errors.root?.message ? <Notice reveal>{errors.root.message}</Notice> : null}
           </form>
         ) : null}

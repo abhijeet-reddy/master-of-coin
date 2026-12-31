@@ -147,6 +147,7 @@ async fn proxied_server(proxy: &FakeProxy) -> TestServer {
         splitpro: proxy.client(),
         truelayer: proxy.client(),
         trading212: proxy.client(),
+        zerodha: proxy.client(),
         prices: proxy.client(),
     };
     let truelayer = TrueLayerProvider::new(
@@ -329,7 +330,7 @@ fn test_client_counter_counts_every_build() {
     build_client();
     assert_eq!(clients_built_on_this_thread() - before, 1);
     ProviderClients::build();
-    assert_eq!(clients_built_on_this_thread() - before, 6);
+    assert_eq!(clients_built_on_this_thread() - before, 7);
 }
 
 /// The counter only sees clients built by `build_client`, so nothing else may build one.

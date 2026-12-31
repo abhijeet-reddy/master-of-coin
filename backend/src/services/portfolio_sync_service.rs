@@ -21,6 +21,7 @@ use crate::repositories;
 use crate::services::investment_provider::{
     InvestmentProvider, InvestmentProviderError, PortfolioSnapshot,
 };
+use crate::services::zerodha::{ReadOutcome, ZerodhaService};
 use crate::types::InvestmentProviderType;
 use crate::utils::encryption;
 
@@ -46,6 +47,7 @@ fn adjustment_threshold() -> bigdecimal::BigDecimal {
 ///
 /// * `pool` - Database connection pool
 /// * `providers` - Map of provider_type -> provider implementation
+/// * `zerodha` - Reads the accounts that follow Zerodha, whose units are stored instead of a value
 /// * `user_id` - The user to run portfolio sync for
 /// * `input` - Optional JSON input with `account_id` filter
 ///
@@ -55,6 +57,7 @@ fn adjustment_threshold() -> bigdecimal::BigDecimal {
 pub async fn execute_portfolio_sync(
     pool: &DbPool,
     providers: &HashMap<InvestmentProviderType, Arc<dyn InvestmentProvider>>,
+    zerodha: &ZerodhaService,
     user_id: Uuid,
     input: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
@@ -133,14 +136,19 @@ pub async fn execute_portfolio_sync(
             _ => {}
         }
 
-        let result = sync_single_account(pool, providers, user_id, inv_provider).await;
+        let result = if inv_provider.provider_type == InvestmentProviderType::Zerodha {
+            read_zerodha_account(pool, zerodha, inv_provider).await
+        } else {
+            sync_single_account(pool, providers, user_id, inv_provider).await
+        };
 
         match result {
             Ok(sync_result) => {
-                if sync_result.status == "failed" {
-                    total_failed += 1;
-                } else {
-                    total_synced += 1;
+                match sync_result.status.as_str() {
+                    "failed" => total_failed += 1,
+                    // The session ends every morning, so this is neither.
+                    SIGN_IN_NEEDED => {}
+                    _ => total_synced += 1,
                 }
                 results.push(sync_result);
             }
@@ -179,6 +187,54 @@ pub async fn execute_portfolio_sync(
     );
 
     serde_json::to_value(&report).map_err(|e| format!("Failed to serialize report: {}", e))
+}
+
+/// Status of an account whose provider wants the user to sign in first.
+const SIGN_IN_NEEDED: &str = "sign_in_needed";
+
+/// Read the units of an account that follows Zerodha, if the user signed in today. Nothing
+/// is booked: the value follows from the units.
+async fn read_zerodha_account(
+    pool: &DbPool,
+    zerodha: &ZerodhaService,
+    inv_provider: &InvestmentProviderRecord,
+) -> Result<AccountSyncResult, String> {
+    let account_id = inv_provider.account_id;
+    let account = repositories::account::find_by_id(pool, account_id)
+        .await
+        .map_err(|e| format!("Failed to find account: {}", e))?;
+    let balance = || async {
+        repositories::account::calculate_balance(pool, account_id)
+            .await
+            .map_err(|e| format!("Failed to calculate account balance: {}", e))
+    };
+    let before = balance().await?;
+    let outcome = zerodha
+        .read(inv_provider.user_id, Some(account_id))
+        .await
+        .map_err(|e| format!("Failed to store the units: {}", e))?
+        .into_iter()
+        .next()
+        .map(|(_, outcome)| outcome)
+        .ok_or_else(|| "The account is no longer connected".to_string())?;
+    let after = balance().await?;
+    let (status, error) = match outcome {
+        ReadOutcome::Read if before == after => ("no_change", None),
+        ReadOutcome::Read => ("synced", None),
+        ReadOutcome::SignInNeeded => (SIGN_IN_NEEDED, None),
+        ReadOutcome::Failed(problem) => ("failed", Some(problem)),
+    };
+    Ok(AccountSyncResult {
+        account_id,
+        account_name: account.name,
+        provider_type: inv_provider.provider_type,
+        previous_balance: format!("{:.2}", before),
+        new_value: format!("{:.2}", after),
+        adjustment_amount: "0.00".to_string(),
+        adjustment_transaction_id: None,
+        status: status.to_string(),
+        error,
+    })
 }
 
 /// Sync a single investment account with its provider.
@@ -370,6 +426,7 @@ async fn shared_account(
     inv_provider: &InvestmentProviderRecord,
     own: &str,
 ) -> Option<String> {
+    let broker = inv_provider.provider_type.label();
     let older =
         match repositories::investment_provider::list_older_feeding(pool, inv_provider).await {
             Ok(older) => older,
@@ -383,7 +440,7 @@ async fn shared_account(
                 Ok(external_ref) => external_ref,
                 Err(e) => {
                     return Some(format!(
-                        "Couldn't check whether \"{name}\" uses the same Trading 212 account, so \
+                        "Couldn't check whether \"{name}\" uses the same {broker} account, so \
                          the balance here was not changed. {e}"
                     ));
                 }
@@ -391,7 +448,7 @@ async fn shared_account(
         };
         if external_ref.as_deref() == Some(own) {
             return Some(format!(
-                "\"{name}\" already syncs from this Trading 212 account, so the balance here was \
+                "\"{name}\" already syncs from this {broker} account, so the balance here was \
                  not changed. Disconnect this account and update its value by hand."
             ));
         }

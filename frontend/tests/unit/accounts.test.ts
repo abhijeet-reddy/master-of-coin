@@ -417,10 +417,12 @@ describe('account form', () => {
       environment: BrokerEnv.Demo,
     };
     expect(buildConnectRequest(inv, 'id')).toMatchObject({
-      account_id: 'id',
-      provider_type: 'TRADING_212',
-      api_key: 'k',
-      environment: 'demo',
+      key: {
+        account_id: 'id',
+        provider_type: 'TRADING_212',
+        api_key: 'k',
+        environment: 'demo',
+      },
     });
   });
 

@@ -1,4 +1,5 @@
-//! The value lists of the units x price tables. They are TEXT columns with a CHECK.
+//! The value lists of the units x price tables and of Zerodha's products. They are TEXT
+//! columns with a CHECK.
 
 use diesel::deserialize::{self, FromSql};
 use diesel::pg::Pg;
@@ -100,6 +101,33 @@ text_enum! {
         AlphaVantage = "ALPHA_VANTAGE",
         /// Typed by hand.
         User = "USER",
+        /// The daily price files of the NSE and the BSE.
+        IndiaExchanges = "INDIA_EXCHANGES",
+        /// The daily fund prices of India's fund association.
+        Amfi = "AMFI",
+        /// What Zerodha gave as the last price when the units were read.
+        Zerodha = "ZERODHA",
+        /// The average price paid, for want of any market price.
+        Cost = "COST",
+    }
+}
+
+text_enum! {
+    /// What an account follows at Zerodha. One sign-in serves both.
+    ZerodhaProduct {
+        /// Shares and exchange-traded funds.
+        Kite = "KITE",
+        /// Mutual funds.
+        Coin = "COIN",
+    }
+}
+
+impl ZerodhaProduct {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Kite => "Kite",
+            Self::Coin => "Coin",
+        }
     }
 }
 
@@ -117,6 +145,10 @@ impl PriceSourceType {
             Self::Eodhd => "EODHD",
             Self::AlphaVantage => "Alpha Vantage",
             Self::User => "you",
+            Self::IndiaExchanges => "NSE and BSE",
+            Self::Amfi => "AMFI",
+            Self::Zerodha => "Zerodha",
+            Self::Cost => "your average cost",
         }
     }
 }

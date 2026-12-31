@@ -95,6 +95,7 @@ const PORTFOLIO_STATUS: Record<string, { label: string; tone: Tone }> = {
   synced: { label: 'Synced', tone: Tone.Pos },
   no_change: { label: 'No change', tone: Tone.Neutral },
   failed: { label: 'Failed', tone: Tone.Crit },
+  sign_in_needed: { label: 'Sign-in needed', tone: Tone.Neutral },
 };
 
 /** Portfolio sync result: one row per investment account. */

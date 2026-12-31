@@ -42,7 +42,7 @@ fn file_import(fx: &GroupFixture, rows: &[Value]) -> Call {
 }
 
 /// A finished bank sync that returned a row for each of these titles.
-async fn bank_sync(fx: &GroupFixture, titles: &[&str]) -> Uuid {
+pub(super) async fn bank_sync(fx: &GroupFixture, titles: &[&str]) -> Uuid {
     let provider = connect(fx.user_id, fx.account_id).await;
     let transactions: Vec<Value> = titles
         .iter()
@@ -84,7 +84,7 @@ fn bank_import(sync: Uuid, rows: &[Value]) -> Call {
 }
 
 /// Do what the worker does with the last queued bank import, and return its report.
-async fn work(fx: &GroupFixture) -> (Uuid, Value) {
+pub(super) async fn work(fx: &GroupFixture) -> (Uuid, Value) {
     let (id, input) = background_jobs::table
         .filter(background_jobs::user_id.eq(fx.user_id))
         .filter(background_jobs::job_type.eq(JobType::BankImport))
@@ -131,7 +131,7 @@ async fn run_queued_sync(fx: &GroupFixture) -> BulkSyncReport {
     run_bulk_sync(&service, &fx.pool, fx.user_id, request.items, keep).await
 }
 
-fn id_of(fx: &GroupFixture, title: &str) -> Uuid {
+pub(super) fn id_of(fx: &GroupFixture, title: &str) -> Uuid {
     transactions::table
         .filter(transactions::user_id.eq(fx.user_id))
         .filter(transactions::title.eq(title))

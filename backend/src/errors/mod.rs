@@ -47,6 +47,11 @@ pub enum ApiError {
     #[error("Conflict: {0}")]
     Conflict(String),
 
+    /// The choices about split links no longer fit what is on the providers. Answered with
+    /// a 428 that lists what is there now.
+    #[error("Something changed on the split provider since you looked")]
+    LinksChanged(Vec<crate::models::split_link::ChangedLink>),
+
     #[error("Configuration error: {0}")]
     Configuration(String),
 
@@ -98,6 +103,13 @@ pub struct ErrorResponse {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        if let ApiError::LinksChanged(links) = &self {
+            let body = serde_json::json!({
+                "error": format!("{self}. Nothing was saved yet."),
+                "links": links,
+            });
+            return (StatusCode::PRECONDITION_REQUIRED, Json(body)).into_response();
+        }
         let (status, error_message) = match &self {
             ApiError::Database(e) => {
                 error!("Database error: {:?}", e);
@@ -163,7 +175,7 @@ impl IntoResponse for ApiError {
                 error!("External service error: {}", msg);
                 (StatusCode::BAD_GATEWAY, msg.clone())
             }
-            ApiError::Internal => {
+            ApiError::Internal | ApiError::LinksChanged(_) => {
                 error!("Internal server error");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,

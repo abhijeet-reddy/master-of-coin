@@ -28,6 +28,7 @@ pub mod preferences_service;
 pub mod schedule_service;
 pub mod split_comparison;
 pub mod split_group_import_service;
+pub mod split_links;
 pub mod split_matching;
 pub mod split_provider;
 pub mod split_sync_lock;

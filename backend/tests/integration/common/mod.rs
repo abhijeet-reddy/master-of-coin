@@ -202,11 +202,14 @@ impl InjectedWriteFailure {
 impl Drop for InjectedWriteFailure {
     fn drop(&mut self) {
         if let Ok(mut conn) = self.pool.get() {
-            let _ = diesel::sql_query(format!(
-                "DROP TRIGGER IF EXISTS {} ON {}",
-                self.name, self.table
-            ))
-            .execute(&mut conn);
+            // Two guards dropped at the same moment can deadlock on the table, and Postgres
+            // then refuses one of them. Its trigger would fail the rest of the test.
+            let drop_trigger = format!("DROP TRIGGER IF EXISTS {} ON {}", self.name, self.table);
+            for _ in 0..5 {
+                if diesel::sql_query(&drop_trigger).execute(&mut conn).is_ok() {
+                    break;
+                }
+            }
             let _ = diesel::sql_query(format!("DROP FUNCTION IF EXISTS {}()", self.name))
                 .execute(&mut conn);
         }

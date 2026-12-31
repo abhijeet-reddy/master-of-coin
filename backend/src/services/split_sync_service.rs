@@ -16,6 +16,7 @@ use crate::models::debt_transaction_metadata::{
 use crate::models::person::NewPerson;
 use crate::models::person_split_config::{NewPersonSplitConfig, PersonSplitConfig};
 use crate::models::split_group_config::NewSplitGroupConfig;
+use crate::models::split_link::{SplitLinkAction, SplitLinkReview};
 use crate::models::split_provider::SplitProvider as SplitProviderModel;
 use crate::models::split_sync_record::{
     NewSplitSyncRecord, SplitSyncRecord, SyncStatus, UpdateSplitSyncRecord,
@@ -27,7 +28,8 @@ use crate::repositories::split_sync_record::{CreateOutcome, SplitSyncRecordRepos
 use crate::schema::{
     accounts, person_split_configs, split_providers, transaction_splits, transactions,
 };
-use crate::services::external_writes::provider_name;
+use crate::services::drift_ignore_service;
+use crate::services::external_writes::{WriteLog, provider_name};
 use crate::services::http_clients::ProviderClients;
 use crate::services::preferences_service;
 use crate::services::split_comparison::{DebtDetails, LocalExpense, is_repayment};
@@ -40,6 +42,9 @@ use crate::services::split_sync_lock::SplitSyncLocks;
 use crate::services::transaction_rules as rules;
 use crate::types::{AccountType, CurrencyCode, SplitProviderType};
 use crate::utils::encryption;
+
+/// `status` of a sync that has to ask the user first
+pub(crate) const NEEDS_REVIEW: &str = "needs_review";
 
 /// Maximum number of retry attempts for failed syncs
 const MAX_RETRY_COUNT: i32 = 5;
@@ -69,6 +74,8 @@ pub struct SplitSyncService {
     locks: SplitSyncLocks,
     /// What the match preview read from the providers a moment ago (#365).
     recent_searches: RecentSearches,
+    /// Set when this is a rehearsal: where its writes are listed.
+    rehearsal: Option<Arc<WriteLog>>,
 }
 
 impl SplitSyncService {
@@ -93,6 +100,7 @@ impl SplitSyncService {
             groups_cache: Some(Arc::new(Mutex::new(HashMap::new()))),
             locks: self.locks.clone(),
             recent_searches: self.recent_searches.clone(),
+            rehearsal: self.rehearsal.clone(),
         }
     }
 
@@ -113,6 +121,7 @@ impl SplitSyncService {
             groups_cache: None,
             locks: self.locks.clone(),
             recent_searches: self.recent_searches.clone(),
+            rehearsal: self.rehearsal.clone(),
         }
     }
 
@@ -120,10 +129,12 @@ impl SplitSyncService {
     pub fn for_rehearsal(
         &self,
         pool: DbPool,
+        log: Arc<WriteLog>,
         wrap: impl Fn(Arc<dyn SplitProvider>) -> Arc<dyn SplitProvider>,
     ) -> Self {
         Self {
             pool,
+            rehearsal: Some(log),
             locks: SplitSyncLocks::none(),
             ..self.with_wrapped_providers(wrap)
         }
@@ -207,6 +218,7 @@ impl SplitSyncService {
             providers: Arc::new(providers),
             groups_cache: None,
             recent_searches: RecentSearches::default(),
+            rehearsal: None,
         }
     }
 
@@ -1371,7 +1383,7 @@ impl SplitSyncService {
             if record.external_expense_id.is_some() {
                 // The record links a live expense, so the retry re-pushes INTO it.
                 // Creating here made a second expense next to the linked one (#153).
-                self.update_splits_group(&transaction, provider_id, splits_group.clone())
+                self.push_edit(&transaction, provider_id, splits_group.clone())
                     .await?;
             } else {
                 // No expense id is recorded, but the failed attempt may still have
@@ -2112,6 +2124,18 @@ impl SplitSyncService {
         provider_id: Uuid,
         splits: Vec<(TransactionSplit, PersonSplitConfig)>,
     ) -> ApiResult<()> {
+        self.update_splits_group_keeping(transaction, provider_id, splits, None)
+            .await
+    }
+
+    /// [`Self::update_splits_group`], with the cost and the shares of `keep` when it is set.
+    async fn update_splits_group_keeping(
+        &self,
+        transaction: &Transaction,
+        provider_id: Uuid,
+        splits: Vec<(TransactionSplit, PersonSplitConfig)>,
+        keep: Option<ExternalExpenseDetail>,
+    ) -> ApiResult<()> {
         // Never rewrite an expense so that it leaves out an unmapped person (#106).
         self.refuse_unmapped_splits(transaction.id, provider_id, &splits)?;
 
@@ -2184,9 +2208,27 @@ impl SplitSyncService {
             .first::<Account>(&mut conn)?;
         drop(conn);
 
-        let (users, expense_cost) = self
-            .expense_users_and_cost(transaction, &account, &splits, &payer_external_id)
-            .await?;
+        let (users, expense_cost, currency) = match keep {
+            Some(expense) => (
+                expense
+                    .users
+                    .into_iter()
+                    .map(|user| ExpenseUser {
+                        external_user_id: user.external_user_id,
+                        paid_share: user.paid_share,
+                        owed_share: user.owed_share,
+                    })
+                    .collect(),
+                expense.cost,
+                expense.currency_code,
+            ),
+            None => {
+                let (users, cost) = self
+                    .expense_users_and_cost(transaction, &account, &splits, &payer_external_id)
+                    .await?;
+                (users, cost, account.currency.as_str().to_string())
+            }
+        };
 
         // Resolve and validate the split group on the update path too.
         //
@@ -2254,7 +2296,7 @@ impl SplitSyncService {
         let request = UpdateExternalExpense {
             description: Some(transaction.title.clone()),
             cost: Some(expense_cost),
-            currency_code: Some(account.currency.as_str().to_string()),
+            currency_code: Some(currency),
             date: Some(transaction.date),
             group_id,
             remove_from_group,
@@ -2720,7 +2762,16 @@ impl SplitSyncService {
     /// JSON value with `status` field: "synced", "linked", "created", or "mismatch"
     pub async fn sync_transaction(&self, transaction_id: Uuid) -> ApiResult<serde_json::Value> {
         self.with_transaction_lock(transaction_id, move |service| async move {
-            service.sync_buckets(transaction_id, None).await
+            service.sync_buckets(transaction_id, None, true).await
+        })
+        .await
+    }
+
+    /// [`Self::sync_transaction`] as part of saving a transaction, not asked for by hand:
+    /// what the user keeps here on every provider is not sent (#365).
+    pub async fn sync_after_save(&self, transaction_id: Uuid) -> ApiResult<serde_json::Value> {
+        self.with_transaction_lock(transaction_id, move |service| async move {
+            service.sync_buckets(transaction_id, None, false).await
         })
         .await
     }
@@ -2734,7 +2785,7 @@ impl SplitSyncService {
     ) -> ApiResult<serde_json::Value> {
         self.with_transaction_lock(transaction_id, move |service| async move {
             service
-                .sync_buckets(transaction_id, Some(provider_type))
+                .sync_buckets(transaction_id, Some(provider_type), true)
                 .await
         })
         .await
@@ -2744,6 +2795,7 @@ impl SplitSyncService {
         &self,
         transaction_id: Uuid,
         only: Option<SplitProviderType>,
+        by_hand: bool,
     ) -> ApiResult<serde_json::Value> {
         let (transaction, splits_with_configs) =
             self.fetch_transaction_and_splits(transaction_id).await?;
@@ -2770,6 +2822,18 @@ impl SplitSyncService {
                     "Transaction is not split with anyone on {provider_type}"
                 )));
             }
+        }
+
+        // A provider the user keeps out of it stays out while another one is synced (#365).
+        // When all of them are, only a sync asked for by hand sends them.
+        if !by_hand || !grouped.values().all(|bucket| self.is_kept_here(bucket)) {
+            grouped.retain(|_, bucket| !self.is_kept_here(bucket));
+        }
+        if grouped.is_empty() {
+            return Ok(serde_json::json!({
+                "status": "sync_skipped",
+                "message": "Kept here, as chosen",
+            }));
         }
 
         // Every provider bucket gets its own expense, so sync them all (#153).
@@ -2811,6 +2875,37 @@ impl SplitSyncService {
         retry_count: i32,
     ) -> ApiResult<serde_json::Value> {
         let transaction = transaction.clone();
+
+        // What the user or the client chose goes before anything found here (#365).
+        if self.get_linked_expense_id(&splits_group).is_none()
+            && let Some(review) =
+                repositories::split_link_review::find(&self.pool, transaction.id, provider_id)?
+        {
+            return self
+                .carry_out_choice(&transaction, provider_id, splits_group, review, retry_count)
+                .await;
+        }
+
+        if let Some(expense) = self
+            .accepted_expense(&transaction, provider_id, &splits_group)
+            .await?
+        {
+            for (split, _) in &splits_group {
+                self.upsert_sync_record(
+                    split.id,
+                    provider_id,
+                    Some(expense.external_expense_id.clone()),
+                    SyncStatus::Synced,
+                    None,
+                    0,
+                );
+            }
+            return Ok(serde_json::json!({
+                "status": "synced",
+                "external_expense_id": expense.external_expense_id,
+                "message": "Linked, with a difference you chose to leave",
+            }));
+        }
 
         // Refuse before any branch below can create, LINK or mark an expense in sync:
         // matching an expense against only the mapped splits would also report
@@ -3223,6 +3318,308 @@ impl SplitSyncService {
         )
     }
 
+    /// Do what was chosen for one provider, and nothing else (#365).
+    ///
+    /// The review row goes when it is done. When it fails, the row stays with the reason,
+    /// and the next sync of this provider tries the same choice again.
+    async fn carry_out_choice(
+        &self,
+        transaction: &Transaction,
+        provider_id: Uuid,
+        splits_group: Vec<(TransactionSplit, PersonSplitConfig)>,
+        review: SplitLinkReview,
+        retry_count: i32,
+    ) -> ApiResult<serde_json::Value> {
+        let Some(choice) = review.stated() else {
+            return Ok(serde_json::json!({
+                "status": NEEDS_REVIEW,
+                "message": "Saved here. Pick what to do with it on the split provider",
+            }));
+        };
+        let done = match &choice.action {
+            SplitLinkAction::Link { expense_id } => self
+                .link_chosen_expense(transaction, provider_id, &splits_group, expense_id)
+                .await
+                .inspect_err(|e| {
+                    self.record_sync_failure(&splits_group, provider_id, e, retry_count)
+                }),
+            SplitLinkAction::Create => {
+                self.create_chosen_expense(
+                    transaction,
+                    provider_id,
+                    &splits_group,
+                    &review,
+                    retry_count,
+                )
+                .await
+            }
+            // Neither is ever stored as a choice to carry out.
+            SplitLinkAction::Local | SplitLinkAction::Review => {
+                return Ok(serde_json::json!({ "status": NEEDS_REVIEW }));
+            }
+        };
+        match done {
+            Ok(result) => {
+                repositories::split_link_review::delete(&self.pool, transaction.id, provider_id)?;
+                Ok(result)
+            }
+            Err(e) => {
+                let detail = match &e {
+                    ApiError::External(reason) => reason.clone(),
+                    other => other.reason_or("Something went wrong on our side"),
+                };
+                repositories::split_link_review::mark_failed(&self.pool, review.id, &detail)?;
+                Err(e)
+            }
+        }
+    }
+
+    /// Link the expense the user picked. Neither side is changed, whatever differs.
+    async fn link_chosen_expense(
+        &self,
+        transaction: &Transaction,
+        provider_id: Uuid,
+        splits_group: &[(TransactionSplit, PersonSplitConfig)],
+        expense_id: &str,
+    ) -> ApiResult<serde_json::Value> {
+        self.refuse_unmapped_splits(transaction.id, provider_id, splits_group)?;
+        let expense = self
+            .fetch_linked_expense(provider_id, expense_id)
+            .await?
+            .ok_or_else(|| {
+                ApiError::Conflict("The expense you picked was deleted there".to_string())
+            })?;
+        let owner_id = self.get_payer_info(provider_id)?.0;
+        let is_on_it = |id: &str| expense.users.iter().any(|u| u.external_user_id == id);
+        if !is_on_it(&owner_id)
+            || !splits_group
+                .iter()
+                .any(|(_, config)| is_on_it(&config.external_user_id))
+        {
+            return Err(ApiError::Conflict(
+                "The expense you picked is not shared with anybody in this split".to_string(),
+            ));
+        }
+
+        let split_ids: Vec<Uuid> = splits_group.iter().map(|(split, _)| split.id).collect();
+        let linked = SplitSyncRecordRepository::record_link(
+            &self.pool,
+            transaction.id,
+            &split_ids,
+            provider_id,
+            expense_id,
+        )
+        .map_err(|e| match e {
+            ApiError::Database(diesel::result::Error::DatabaseError(
+                diesel::result::DatabaseErrorKind::UniqueViolation,
+                _,
+            )) => ApiError::Conflict(
+                "The expense you picked is linked to another transaction".to_string(),
+            ),
+            other => other,
+        })?;
+        if !linked {
+            return Err(ApiError::Conflict(
+                "The split was removed while it was being linked".to_string(),
+            ));
+        }
+
+        // Of something someone else paid, the expense also says who else is on it. Only
+        // taken over when it says the same: nothing here changes because of a link.
+        let account = {
+            let mut conn = self.pool.get().map_err(|e| {
+                tracing::error!("Failed to get DB connection: {}", e);
+                ApiError::Internal
+            })?;
+            accounts::table
+                .find(transaction.account_id)
+                .first::<Account>(&mut conn)?
+        };
+        if account.account_type == AccountType::Debt
+            && self.debt_agrees(
+                transaction,
+                account.currency,
+                splits_group,
+                &expense,
+                &owner_id,
+            )
+        {
+            self.update_debt_metadata_from_expense(transaction.id, &expense, &owner_id)
+                .await;
+        }
+        // The link stands either way: without this, a drift check lists the difference.
+        if let Err(e) =
+            drift_ignore_service::accept(&self.pool, transaction, &expense, &owner_id).await
+        {
+            tracing::error!(
+                "Failed to accept the difference between {} and expense {}: {}",
+                transaction.id,
+                expense_id,
+                e
+            );
+        }
+        Ok(serde_json::json!({
+            "status": "linked",
+            "external_expense_id": expense_id,
+            "message": "Linked to the expense that was picked",
+        }))
+    }
+
+    /// Add the new expense the user asked for.
+    ///
+    /// Trying again must not add a second one: what an earlier attempt may have left there
+    /// is linked first (#261), and so is an expense that has come to say exactly the same.
+    async fn create_chosen_expense(
+        &self,
+        transaction: &Transaction,
+        provider_id: Uuid,
+        splits_group: &[(TransactionSplit, PersonSplitConfig)],
+        review: &SplitLinkReview,
+        retry_count: i32,
+    ) -> ApiResult<serde_json::Value> {
+        self.refuse_unmapped_splits(transaction.id, provider_id, splits_group)?;
+        if review.attempted {
+            let adopted = self
+                .adopt_unconfirmed_create(transaction, provider_id, splits_group, retry_count)
+                .await?;
+            if let Some(expense_id) = adopted {
+                return Ok(serde_json::json!({
+                    "status": "linked",
+                    "external_expense_id": expense_id,
+                    "message": "The expense of an earlier attempt was found, linked and updated",
+                }));
+            }
+            let same = self
+                .same_expense_on(transaction, provider_id, splits_group)
+                .await
+                .inspect_err(|e| {
+                    self.record_sync_failure(splits_group, provider_id, e, retry_count)
+                })?;
+            if let Some(expense_id) = same {
+                return self
+                    .link_chosen_expense(transaction, provider_id, splits_group, &expense_id)
+                    .await;
+            }
+        }
+
+        self.sync_splits_group_with_retry_count(
+            transaction,
+            provider_id,
+            splits_group.to_vec(),
+            retry_count,
+        )
+        .await?;
+        let expense_id = self.get_linked_expense_id(splits_group);
+        if let Some(id) = &expense_id {
+            // Picked from a preview, so the form was the question already (#114).
+            let was_shown = review.stated().is_some_and(|choice| choice.seen.is_some());
+            if let Some(log) = self.rehearsal.as_ref().filter(|_| was_shown) {
+                log.was_chosen(id);
+            }
+            if self.is_debt(transaction)?
+                && let Ok(Some(expense)) = self.fetch_linked_expense(provider_id, id).await
+            {
+                let owner_id = self.get_payer_info(provider_id)?.0;
+                self.update_debt_metadata_from_expense(transaction.id, &expense, &owner_id)
+                    .await;
+            }
+        }
+        Ok(serde_json::json!({
+            "status": "created",
+            "external_expense_id": expense_id,
+            "message": "New expense created on split provider",
+        }))
+    }
+
+    /// The linked expense, when the user leaves its difference as it is and neither side has
+    /// changed since. `None` too when it can't be read: then the caller finds out why.
+    async fn accepted_expense(
+        &self,
+        transaction: &Transaction,
+        provider_id: Uuid,
+        splits_group: &[(TransactionSplit, PersonSplitConfig)],
+    ) -> ApiResult<Option<ExternalExpenseDetail>> {
+        let Some(expense_id) = self.get_linked_expense_id(splits_group) else {
+            return Ok(None);
+        };
+        let ignored =
+            repositories::ignored_drift::list_by_user(&self.pool, transaction.user_id).await?;
+        if ignored.iter().all(|row| {
+            row.transaction_id != Some(transaction.id)
+                || row.external_expense_id.as_ref() != Some(&expense_id)
+        }) {
+            return Ok(None);
+        }
+        let Ok(Some(expense)) = self.fetch_linked_expense(provider_id, &expense_id).await else {
+            return Ok(None);
+        };
+        let owner_id = self.get_payer_info(provider_id)?.0;
+        let accepted =
+            drift_ignore_service::is_accepted(&self.pool, transaction, &expense, &owner_id).await?;
+        Ok(accepted.then_some(expense))
+    }
+
+    fn is_debt(&self, transaction: &Transaction) -> ApiResult<bool> {
+        let mut conn = self.pool.get().map_err(|e| {
+            tracing::error!("Failed to get DB connection: {}", e);
+            ApiError::Internal
+        })?;
+        let account_type = accounts::table
+            .find(transaction.account_id)
+            .select(accounts::type_)
+            .first::<AccountType>(&mut conn)?;
+        Ok(account_type == AccountType::Debt)
+    }
+
+    /// A free expense that says exactly what this transaction does.
+    async fn same_expense_on(
+        &self,
+        transaction: &Transaction,
+        provider_id: Uuid,
+        splits_group: &[(TransactionSplit, PersonSplitConfig)],
+    ) -> ApiResult<Option<String>> {
+        let owner_id = self.get_payer_info(provider_id)?.0;
+        let account = {
+            let mut conn = self.pool.get().map_err(|e| {
+                tracing::error!("Failed to get DB connection: {}", e);
+                ApiError::Internal
+            })?;
+            accounts::table
+                .find(transaction.account_id)
+                .first::<Account>(&mut conn)?
+        };
+        let is_debt = account.account_type == AccountType::Debt;
+        let found = if is_debt {
+            self.find_debt_split_match(transaction, splits_group, provider_id)
+                .await?
+        } else {
+            self.find_split_match_on_provider(transaction, provider_id, splits_group)
+                .await?
+        };
+        Ok(found
+            .into_iter()
+            .find(|expense| {
+                if is_debt {
+                    self.debt_agrees(
+                        transaction,
+                        account.currency,
+                        splits_group,
+                        expense,
+                        &owner_id,
+                    )
+                } else {
+                    Self::compare_splits(
+                        transaction,
+                        account.currency,
+                        splits_group,
+                        expense,
+                        &owner_id,
+                    )
+                }
+            })
+            .map(|expense| expense.external_expense_id))
+    }
+
     /// Sync on transaction update.
     ///
     /// First deletes any remote expense the edit released by removing its splits
@@ -3257,11 +3654,7 @@ impl SplitSyncService {
         // `skip_split_sync`, or an old Settle up row) is never pushed by an edit either: the edit
         // would create an expense nobody asked for (#92). Once it IS linked (the owner
         // synced it by hand), edits keep that expense up to date as usual.
-        if splits_with_configs
-            .iter()
-            .any(|(split, _)| split.sync_skipped)
-            && !self.any_split_linked(&splits_with_configs)
-        {
+        if self.is_kept_here(&splits_with_configs) {
             tracing::info!(
                 "Not pushing transaction {} on update: its splits are marked sync-skipped \
                  and it has no linked expense",
@@ -3289,6 +3682,11 @@ impl SplitSyncService {
                 // Already linked -> push updated local splits to provider
                 self.push_provider_bucket(&transaction, provider_id, splits_group)
                     .await
+            } else if self.is_kept_here(&splits_group) {
+                Ok(serde_json::json!({
+                    "status": "sync_skipped",
+                    "message": "Kept here for this provider; edits do not push it",
+                }))
             } else {
                 // Not linked -> run regular sync logic for this bucket
                 self.sync_provider_bucket(&transaction, provider_id, splits_group, 0)
@@ -3307,7 +3705,7 @@ impl SplitSyncService {
         splits_group: Vec<(TransactionSplit, PersonSplitConfig)>,
     ) -> ApiResult<serde_json::Value> {
         // `update_splits_group` refuses an unmapped person first (#106).
-        self.update_splits_group(transaction, provider_id, splits_group)
+        self.push_edit(transaction, provider_id, splits_group)
             .await?;
         Ok(serde_json::json!({
             "status": "pushed",
@@ -3315,10 +3713,25 @@ impl SplitSyncService {
         }))
     }
 
+    /// Update the linked expense after an edit. While the user leaves a difference as it is,
+    /// the expense keeps its own figures, and only the title, date and notes are sent.
+    async fn push_edit(
+        &self,
+        transaction: &Transaction,
+        provider_id: Uuid,
+        splits_group: Vec<(TransactionSplit, PersonSplitConfig)>,
+    ) -> ApiResult<()> {
+        let keep = self
+            .accepted_expense(transaction, provider_id, &splits_group)
+            .await?;
+        self.update_splits_group_keeping(transaction, provider_id, splits_group, keep)
+            .await
+    }
+
     /// Whether any split of the transaction points at a live remote expense, on any
     /// provider, or may have left one there (#261). Errors reading the records count as linked, so a read failure never
     /// silently stops an expense that does exist from being updated.
-    fn any_split_linked(&self, splits: &[(TransactionSplit, Option<PersonSplitConfig>)]) -> bool {
+    fn any_split_linked<C>(&self, splits: &[(TransactionSplit, C)]) -> bool {
         splits.iter().any(|(split, _)| {
             match SplitSyncRecordRepository::find_by_split_id(&self.pool, split.id) {
                 Ok(records) => records.iter().any(|record| {
@@ -3328,6 +3741,11 @@ impl SplitSyncService {
                 Err(_) => true,
             }
         })
+    }
+
+    /// Whether this split stays out of the provider on purpose, and nothing of it is there.
+    fn is_kept_here<C>(&self, splits: &[(TransactionSplit, C)]) -> bool {
+        splits.iter().all(|(split, _)| split.sync_skipped) && !self.any_split_linked(splits)
     }
 
     /// Get the linked external expense ID from existing sync records, if any.
@@ -4542,6 +4960,36 @@ impl SplitSyncService {
                 .map(|(split, config)| (config.external_user_id.as_str(), &split.amount))
                 .collect(),
             debt: Some(&debt),
+        }
+        .agrees_with(external_expense, owner_external_id)
+    }
+
+    /// [`Self::compare_debt_splits`], or for a debt with only the user's own share stored,
+    /// whether that is what the expense says between the two of them.
+    fn debt_agrees(
+        &self,
+        transaction: &Transaction,
+        currency: CurrencyCode,
+        local_splits: &[(TransactionSplit, PersonSplitConfig)],
+        external_expense: &ExternalExpenseDetail,
+        owner_external_id: &str,
+    ) -> bool {
+        if self.get_debt_participants(transaction.id).is_some() {
+            return self.compare_debt_splits(
+                transaction,
+                currency,
+                local_splits,
+                external_expense,
+                owner_external_id,
+            );
+        }
+        let debt = DebtDetails {
+            total_cost: transaction.amount.abs(),
+            participants: None,
+        };
+        LocalExpense {
+            debt: Some(&debt),
+            ..Self::as_expense(transaction, currency, local_splits)
         }
         .agrees_with(external_expense, owner_external_id)
     }

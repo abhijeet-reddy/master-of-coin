@@ -187,6 +187,16 @@ fn queue(
     Ok((job, total))
 }
 
+/// The account a finished bank sync read. `None` when there is no readable report, which
+/// [`start`] refuses with the reason.
+pub fn account_of(pool: &DbPool, user_id: Uuid, sync_job_id: Uuid) -> ApiResult<Option<Uuid>> {
+    let job = own_job(pool, user_id, sync_job_id, JobType::BankSync)?;
+    Ok(job
+        .result
+        .and_then(|result| serde_json::from_value::<BankSyncReport>(result).ok())
+        .and_then(|report| Uuid::parse_str(&report.account_id).ok()))
+}
+
 /// The user's job of this type. Another user's looks the same as a missing one.
 fn own_job(
     pool: &DbPool,
@@ -331,7 +341,7 @@ pub async fn import(
 /// Send one imported split to its provider, as saving a transaction does. The import
 /// stands whatever happens here: `Err` is the reason to show, and the sync record keeps it.
 async fn sync_split(service: &SplitSyncService, transaction_id: Uuid) -> Result<(), String> {
-    match service.sync_transaction(transaction_id).await {
+    match service.sync_after_save(transaction_id).await {
         Ok(result) if result["status"] == "mismatch" => Err(MISMATCH_KEPT.to_string()),
         Ok(_) => Ok(()),
         Err(e) => {

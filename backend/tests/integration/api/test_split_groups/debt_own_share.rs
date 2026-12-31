@@ -32,6 +32,7 @@ async fn add_bill(fx: &GroupFixture, shares: &Shares, user_last: bool) -> Uuid {
             total_cost: Some(93.0),
             expense_participants: Some(participants),
             parts: None,
+            split_links: Vec::new(),
         },
     )
     .await

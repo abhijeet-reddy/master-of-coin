@@ -1,6 +1,6 @@
 //! A split provider for rehearsals: reads go to the real one, writes are only recorded.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -80,6 +80,8 @@ struct Log {
     /// same request see them that way.
     expenses: HashMap<(SplitProviderType, String), Option<ExternalExpenseDetail>>,
     groups: HashMap<SplitProviderType, Vec<ExternalGroup>>,
+    /// Expenses the request itself says to create, from a choice the user made.
+    chosen: HashSet<String>,
     read_time: Duration,
 }
 
@@ -95,6 +97,15 @@ impl WriteLog {
     /// Record a write to a service that is not a split provider.
     pub fn record(&self, write: ExternalWrite) {
         self.lock().other.push(write);
+    }
+
+    /// The user picked this new expense from the preview, so it needs no second question.
+    pub fn was_chosen(&self, expense_id: &str) {
+        self.lock().chosen.insert(expense_id.to_string());
+    }
+
+    pub(super) fn is_chosen(&self, write: &RecordedWrite) -> bool {
+        write.action == WriteAction::Create && self.lock().chosen.contains(&write.expense_id)
     }
 
     pub(super) fn writes(&self) -> Vec<RecordedWrite> {

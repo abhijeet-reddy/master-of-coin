@@ -73,15 +73,17 @@ with a caller's `key`, the fields of the transaction to be saved, and `transacti
 ]
 ```
 
-`action` is `link`, `create` or `local`. `seen` is optional: a script that states its choice without
+`action` is `link`, `create`, `local` or `review` (ask me later). `seen` is optional: a script that states its choice without
 it gets that choice, provided a `link` still names a free expense.
 
 ### Checking again at submit
 
 The save repeats the search. If `seen` no longer fits, nothing is saved and the answer is the `428` of
-#114 with one more field, `links`: what changed (`new_match`, `changed`, `deleted`,
-`linked_elsewhere`) and the fresh suggestions. Every option has a token, and the web app sends back
-the picked ones in the `confirmed` header it already uses.
+#114 with `links` instead of `writes`: for each choice why it no longer holds (`gone` when the chosen
+expense is, else `changed`) and the fresh preview, whose `seen` the next request states. A provider
+that can't be read at this point turns the choice into `review`, and the save goes on.
+
+The answer to a save has `split_links` too: `synced`, `local` or `waiting` for each choice.
 
 A `create` whose choice came with a fitting `seen` counts as confirmed, so it is left out of the list.
 **The form is the confirmation, and the #114 dialog opens only for something the form did not show.**
@@ -108,17 +110,18 @@ One migration, additive. Existing links and records are not touched, and no exis
 added to the list.
 
 - `split_link_reviews`: `transaction_id`, `split_provider_id`, `user_id`, `reason` (`not_asked`,
-  `unreachable`, `link_failed`, `changed`), `detail`, `created_at`. Unique per transaction and
-  provider; cascades with the transaction. A row is deleted when it is answered.
-- `split_sync_records.accepted_difference` (JSONB): both sides' figures at the time of the link.
-- `split_sync_records.link_choice` (JSONB): the stated choice, for a retry.
+  `unreachable`, `link_failed`, `changed`), `detail`, `choice` (the stated one, for a retry),
+  `attempted`, `created_at`. Unique per transaction and provider; cascades with the transaction. A
+  row is deleted when it is answered.
+- An accepted difference is a row of `ignored_drift_items` (#41): it already means "leave this until an
+  amount or a share changes on either side", and it can be undone under Ignored in the drift report.
 
 ## Accepted differences
 
-- The sync and the drift check treat a linked pair as equal while both sides still say what
-  `accepted_difference` holds. When either changes, it is reported as before.
+- The sync treats a linked pair as equal while both sides still say what was accepted, and the drift
+  check lists it under Ignored. When either changes, it is reported as before.
 - An edit that changes no figures (title, date, notes) pushes only those fields. An edit that changes
-  the amount or a share pushes everything, clears the accepted difference, and the confirmation shows
+  the amount or a share pushes everything, and the confirmation shows
   the old and new amounts.
 
 ## Links to review

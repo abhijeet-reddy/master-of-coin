@@ -85,7 +85,8 @@ pub struct Rehearsal {
 /// What a rehearsal found.
 pub struct Findings {
     pub writes: Vec<ExternalWrite>,
-    /// Lets the confirmed request send exactly these writes.
+    /// Lets the confirmed request send exactly these writes, and the ones that need no
+    /// question because the request states them as the user's choice.
     pub tokens: Vec<String>,
 }
 
@@ -119,7 +120,7 @@ impl Rehearsal {
 
         let log = Arc::new(WriteLog::default());
         let split_sync = state.split_sync.as_ref().map(|service| {
-            service.for_rehearsal(pool.clone(), |provider| {
+            service.for_rehearsal(pool.clone(), log.clone(), |provider| {
                 RecordingProvider::wrap(provider, log.clone())
             })
         });
@@ -186,6 +187,7 @@ impl Rehearsal {
         let public_url = self.state.config.splitpro_public_url.as_deref();
         let writes = recorded
             .iter()
+            .filter(|write| !self.log.is_chosen(write))
             .map(|write| self.describe(write, &now, &then, public_url))
             .chain(self.log.other_writes())
             .chain(extra)

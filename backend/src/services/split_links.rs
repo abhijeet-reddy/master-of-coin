@@ -1,0 +1,266 @@
+//! Holding a save to the choice the user made about its split links (#365).
+//!
+//! 1. [`check`] looks again, right before the save. When what the user saw no longer holds,
+//!    nothing is saved and the answer lists what is there now.
+//! 2. The choice is written with the transaction (`repositories::split_link_review`).
+//! 3. The sync carries it out (`SplitSyncService::carry_out_choice`).
+//! 4. [`results`] tells the caller how it ended.
+
+use std::collections::{HashMap, HashSet};
+use std::str::FromStr;
+
+use bigdecimal::BigDecimal;
+use uuid::Uuid;
+
+use crate::AppState;
+use crate::errors::{ApiError, ApiResult};
+use crate::models::debt_transaction_metadata::ExpenseParticipantInput;
+use crate::models::split_link::{
+    ChangedLink, LinkChange, SplitLinkAction, SplitLinkInput, SplitLinkResult, SplitLinkStatus,
+};
+use crate::models::split_match::{MatchStatus, PaidByOther, SplitMatchRequest, SplitMatchRow};
+use crate::models::transaction::TransactionSplitInput;
+use crate::models::{
+    CreateDebtTransactionRequest, CreateTransactionRequest, UpdateTransactionRequest,
+};
+use crate::repositories;
+use crate::services::debt_transaction_service::find_user_owed_share;
+use crate::services::external_writes::provider_name;
+use crate::services::split_matching::{self, Reads};
+use crate::types::SplitProviderType;
+
+/// Look at the providers again for every choice that says what it was made from.
+///
+/// `rows` are the transactions about to be saved, each with its choices. A provider that
+/// can't be read now is not "no match": the transaction can still be saved, and its choice
+/// becomes "ask me later".
+pub async fn check(
+    state: &AppState,
+    user_id: Uuid,
+    rows: Vec<(SplitMatchRow, &mut Vec<SplitLinkInput>)>,
+) -> ApiResult<()> {
+    let mut taken: HashSet<(SplitProviderType, String)> = HashSet::new();
+    for (row, links) in &rows {
+        for link in links.iter() {
+            if let SplitLinkAction::Link { expense_id } = &link.action
+                && !taken.insert((link.provider_type, expense_id.clone()))
+            {
+                return Err(ApiError::Validation(format!(
+                    "{}: that expense on {} is picked for another row too",
+                    row.title,
+                    provider_name(link.provider_type)
+                )));
+            }
+        }
+    }
+
+    let stated = |link: &SplitLinkInput| {
+        let writes = matches!(
+            link.action,
+            SplitLinkAction::Link { .. } | SplitLinkAction::Create
+        );
+        link.seen.is_some() && writes
+    };
+    let mut choices: Vec<(usize, String, &mut Vec<SplitLinkInput>)> = Vec::new();
+    let mut look_up = Vec::new();
+    for (index, (mut row, links)) in rows.into_iter().enumerate() {
+        if links.iter().any(stated) {
+            row.key = index.to_string();
+            choices.push((index, row.title.clone(), links));
+            look_up.push(row);
+        }
+    }
+    if look_up.is_empty() {
+        return Ok(());
+    }
+
+    let request = SplitMatchRequest { rows: look_up };
+    request.check()?;
+    let found = split_matching::preview(state, user_id, &request.rows, Reads::Fresh).await?;
+    let mut changed = Vec::new();
+    for ((index, title, links), row) in choices.into_iter().zip(found) {
+        let mut providers: HashMap<_, _> = row
+            .providers
+            .into_iter()
+            .map(|p| (p.provider_type, p))
+            .collect();
+        for link in links.iter_mut().filter(|link| stated(link)) {
+            // Nobody of the split is there: refused when it is stored.
+            let Some(now) = providers.remove(&link.provider_type) else {
+                continue;
+            };
+            match now.status {
+                MatchStatus::Unreachable => link.action = SplitLinkAction::Review,
+                MatchStatus::Linked => {}
+                MatchStatus::Checked if now.seen == link.seen => {}
+                MatchStatus::Checked | MatchStatus::Blocked => {
+                    let why = match &link.action {
+                        SplitLinkAction::Link { expense_id }
+                            if now.suggestions.iter().all(|s| s.expense_id != *expense_id) =>
+                        {
+                            LinkChange::Gone
+                        }
+                        _ => LinkChange::Changed,
+                    };
+                    changed.push(ChangedLink {
+                        title: title.clone(),
+                        index,
+                        why,
+                        now,
+                    });
+                }
+            }
+        }
+    }
+    if changed.is_empty() {
+        Ok(())
+    } else {
+        Err(ApiError::LinksChanged(changed))
+    }
+}
+
+/// How the choices of a saved transaction ended, for each provider they were stated for.
+pub async fn results(
+    state: &AppState,
+    transaction_id: Uuid,
+    links: &[SplitLinkInput],
+) -> ApiResult<Vec<SplitLinkResult>> {
+    if links.is_empty() {
+        return Ok(Vec::new());
+    }
+    let found = repositories::split_link_review::outcomes(&state.db, transaction_id).await?;
+    Ok(links
+        .iter()
+        .map(|link| {
+            let (expense_id, review) = found
+                .iter()
+                .find(|(provider_type, _, _)| *provider_type == link.provider_type)
+                .map(|(_, expense_id, review)| (expense_id.clone(), review.as_ref()))
+                .unwrap_or_default();
+            let status = if expense_id.is_some() {
+                SplitLinkStatus::Synced
+            } else if link.action == SplitLinkAction::Local {
+                SplitLinkStatus::Local
+            } else {
+                SplitLinkStatus::Waiting
+            };
+            SplitLinkResult {
+                provider_type: link.provider_type,
+                status,
+                expense_id,
+                detail: review
+                    .filter(|_| status == SplitLinkStatus::Waiting)
+                    .and_then(|review| review.detail.clone()),
+            }
+        })
+        .collect())
+}
+
+/// What a preview of a new transaction looks for.
+pub fn row_for_create(request: &CreateTransactionRequest) -> SplitMatchRow {
+    SplitMatchRow {
+        key: String::new(),
+        transaction_id: None,
+        title: request.title.clone(),
+        amount: request.amount.clone(),
+        date: request.date,
+        account_id: Some(request.account_id),
+        splits: request.splits.clone().unwrap_or_default(),
+        paid_by_other: None,
+    }
+}
+
+/// What a preview of something someone else paid looks for.
+pub fn row_for_debt(request: &CreateDebtTransactionRequest) -> ApiResult<SplitMatchRow> {
+    Ok(SplitMatchRow {
+        key: String::new(),
+        transaction_id: None,
+        title: request.title.clone(),
+        amount: money(request.amount)?,
+        date: request.date,
+        account_id: None,
+        splits: Vec::new(),
+        paid_by_other: Some(PaidByOther {
+            payer_person_id: request.payer_person_id,
+            currency: request.currency,
+            total_cost: request.total_cost.map(money).transpose()?,
+            expense_participants: request.expense_participants.clone(),
+        }),
+    })
+}
+
+/// What a preview of a saved transaction looks for, as `edit` will leave it.
+pub async fn row_for_edit(
+    state: &AppState,
+    transaction_id: Uuid,
+    edit: &UpdateTransactionRequest,
+) -> ApiResult<SplitMatchRow> {
+    let pool = &state.db;
+    let stored = repositories::transaction::find_by_id(pool, transaction_id)
+        .await?
+        .transaction;
+    let mut row = SplitMatchRow {
+        key: String::new(),
+        transaction_id: Some(transaction_id),
+        title: edit.title.clone().unwrap_or(stored.title),
+        amount: edit.amount.clone().unwrap_or(stored.amount),
+        date: edit.date.unwrap_or(stored.date),
+        account_id: Some(edit.account_id.unwrap_or(stored.account_id)),
+        splits: Vec::new(),
+        paid_by_other: None,
+    };
+
+    let metadata =
+        repositories::debt_transaction_metadata::find_by_transaction_id(pool, transaction_id)
+            .await?;
+    if let Some(metadata) = metadata {
+        let account = repositories::account::find_by_id(pool, stored.account_id).await?;
+        let (total_cost, participants) = match &edit.expense_details {
+            Some(details) => {
+                let payer =
+                    repositories::person::find_by_id(pool, metadata.payer_person_id).await?;
+                if edit.amount.is_none() {
+                    let own = find_user_owed_share(&details.expense_participants, &payer.name);
+                    let own = BigDecimal::from_str(&own)
+                        .map_err(|_| ApiError::Validation("Invalid owed_share".to_string()))?;
+                    row.amount = -own.abs();
+                }
+                (
+                    money(details.total_cost)?,
+                    Some(details.expense_participants.clone()),
+                )
+            }
+            None => (
+                metadata.total_cost,
+                metadata.expense_participants.and_then(|json| {
+                    serde_json::from_value::<Vec<ExpenseParticipantInput>>(json).ok()
+                }),
+            ),
+        };
+        row.account_id = None;
+        row.paid_by_other = Some(PaidByOther {
+            payer_person_id: metadata.payer_person_id,
+            currency: Some(account.currency),
+            total_cost: Some(total_cost),
+            expense_participants: participants,
+        });
+        return Ok(row);
+    }
+
+    row.splits = match &edit.splits {
+        Some(splits) => splits.clone(),
+        None => repositories::transaction::list_splits_for_transaction(pool, transaction_id)
+            .await?
+            .into_iter()
+            .map(|split| TransactionSplitInput {
+                person_id: split.person_id,
+                amount: split.amount.abs(),
+            })
+            .collect(),
+    };
+    Ok(row)
+}
+
+fn money(amount: f64) -> ApiResult<BigDecimal> {
+    crate::utils::decimal::from_f64(amount)
+}

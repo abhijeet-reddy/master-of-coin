@@ -15,7 +15,7 @@ use crate::{
         BackgroundJob,
         bank_import::{BankImportRequest, StartBankImportResponse},
     },
-    services::bank_import_service,
+    services::{bank_import_service, split_links},
 };
 
 fn accepted(
@@ -38,9 +38,21 @@ pub async fn start_import(
     State(state): State<AppState>,
     Extension(auth_context): Extension<AuthContext>,
     Path(sync_job_id): Path<Uuid>,
-    Json(body): Json<BankImportRequest>,
+    Json(mut body): Json<BankImportRequest>,
 ) -> Result<(StatusCode, Json<StartBankImportResponse>), ApiError> {
     let user_id = auth_context.user_id();
+    // Rows of a sync that isn't the user's are refused by `start`, which knows the account.
+    if let Some(account_id) = bank_import_service::account_of(&state.db, user_id, sync_job_id)? {
+        let rows = body
+            .transactions
+            .iter_mut()
+            .map(|row| {
+                let look_for = split_links::row_for_create(&row.to_request(account_id));
+                (look_for, &mut row.split_links)
+            })
+            .collect();
+        split_links::check(&state, user_id, rows).await?;
+    }
     bank_import_service::start(
         &state.db,
         user_id,

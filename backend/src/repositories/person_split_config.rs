@@ -214,3 +214,16 @@ pub fn find_by_person_id_conn(
         .first::<PersonSplitConfig>(conn)
         .optional()?)
 }
+
+/// The providers these people are on.
+pub fn provider_ids_conn(
+    conn: &mut PgConnection,
+    person_ids: &[Uuid],
+) -> Result<std::collections::HashSet<Uuid>, ApiError> {
+    Ok(person_split_configs::table
+        .filter(person_split_configs::person_id.eq_any(person_ids))
+        .select(person_split_configs::split_provider_id)
+        .load::<Uuid>(conn)?
+        .into_iter()
+        .collect())
+}

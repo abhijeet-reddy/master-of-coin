@@ -8,7 +8,7 @@ use crate::{
         CreateDebtTransactionRequest, TransactionResponse,
         debt_transaction_metadata::UpdateExpenseDetailsRequest,
     },
-    services::{debt_transaction_service, split_sync_service::SplitSyncService},
+    services::{debt_transaction_service, split_links, split_sync_service::SplitSyncService},
 };
 use axum::{
     Json,
@@ -22,16 +22,21 @@ use uuid::Uuid;
 pub async fn create(
     State(state): State<AppState>,
     Extension(auth_context): Extension<AuthContext>,
-    Json(request): Json<CreateDebtTransactionRequest>,
+    Json(mut request): Json<CreateDebtTransactionRequest>,
 ) -> Result<(StatusCode, Json<TransactionResponse>), ApiError> {
     let user_id = auth_context.user_id();
     tracing::info!("Creating debt transaction for user {}", user_id);
 
-    let response =
+    let row = split_links::row_for_debt(&request)?;
+    split_links::check(&state, user_id, vec![(row, &mut request.split_links)]).await?;
+    let links = request.split_links.clone();
+
+    let mut response =
         debt_transaction_service::create_debt_transaction(&state.db, user_id, request).await?;
 
     // Auto-sync to Splitwise if the payer person has a split provider configured
     trigger_split_sync(state.split_sync.clone(), response.id).await;
+    response.split_links = split_links::results(&state, response.id, &links).await?;
 
     Ok((StatusCode::CREATED, Json(response)))
 }
@@ -40,7 +45,7 @@ pub async fn create(
 /// Non-blocking — errors are logged but don't fail the request.
 async fn trigger_split_sync(sync_service: Option<SplitSyncService>, transaction_id: Uuid) {
     if let Some(service) = sync_service {
-        match service.sync_transaction(transaction_id).await {
+        match service.sync_after_save(transaction_id).await {
             Ok(result) => {
                 let status = result
                     .get("status")

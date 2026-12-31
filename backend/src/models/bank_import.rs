@@ -45,6 +45,9 @@ pub struct BankImportRow {
     /// The saved group the split was made from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_group_id: Option<Uuid>,
+    /// What to do with its split on each provider (#365).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub split_links: Vec<super::split_link::SplitLinkInput>,
 }
 
 impl BankImportRow {
@@ -64,6 +67,7 @@ impl BankImportRow {
             splits: self.splits.clone(),
             skip_split_sync: false,
             split_group_id: self.split_group_id,
+            split_links: self.split_links.clone(),
         }
     }
 }

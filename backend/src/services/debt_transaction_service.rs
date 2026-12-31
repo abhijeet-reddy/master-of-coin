@@ -123,6 +123,7 @@ pub async fn create_debt_transaction(
     let date = request.date;
     let notes = request.notes.clone();
     let metadata_total_cost = total_cost.clone();
+    let split_links = request.split_links.clone();
     let (transaction, split) =
         repositories::in_transaction(pool, "create_debt_transaction", move |conn| {
             let debt_account =
@@ -162,6 +163,12 @@ pub async fn create_debt_transaction(
                 sync_skipped: false,
             };
             let split = repositories::transaction::create_split_conn(conn, new_split)?;
+            repositories::split_link_review::store_conn(
+                conn,
+                user_id,
+                transaction.id,
+                Some(&split_links),
+            )?;
             if !part_plan.is_empty() {
                 part_plan.write(conn, user_id, transaction.id)?;
             }
@@ -405,7 +412,10 @@ fn match_paid_shares_to_total(
 /// Find the user's owed_share from the participants list.
 /// The user is identified as the participant without an external_user_id.
 /// If all participants have external_user_ids, fall back to finding by name exclusion.
-fn find_user_owed_share(participants: &[ExpenseParticipantInput], payer_name: &str) -> String {
+pub(crate) fn find_user_owed_share(
+    participants: &[ExpenseParticipantInput],
+    payer_name: &str,
+) -> String {
     // First: look for participant with no external_user_id (the local user)
     if let Some(user_participant) = participants.iter().find(|p| p.external_user_id.is_none()) {
         return user_participant.owed_share.clone();

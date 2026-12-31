@@ -16,12 +16,15 @@ use uuid::Uuid;
 
 use crate::DbPool;
 use crate::errors::ApiError;
+use crate::models::Transaction;
 use crate::models::background_job::BackgroundJob;
 use crate::models::drift_detection::{
     DriftItemRef, DriftReport, DriftedItem, ExternalSplitInfo, IgnoredDriftItem, LocalSplitInfo,
     MissingOnExternal, MissingOnLocal, NewIgnoredDriftItem,
 };
 use crate::repositories::{self, ignored_drift};
+use crate::services::drift_detection_service::drift_of;
+use crate::services::split_provider::ExternalExpenseDetail;
 use crate::types::{JobStatus, JobType, SplitProviderType};
 
 /// Which item of a report an ignore is about: the transaction, the expense, or both when
@@ -296,6 +299,47 @@ pub async fn set_ignored(
         ignored_drift::upsert_conn(conn, &rows)
     })
     .await
+}
+
+/// Leave the difference between a transaction and the expense the user linked it to, until
+/// an amount or a share changes on either side (#365). Nothing to do when they agree.
+pub async fn accept(
+    pool: &DbPool,
+    transaction: &Transaction,
+    expense: &ExternalExpenseDetail,
+    owner_id: &str,
+) -> Result<(), ApiError> {
+    let Some(item) = drift_of(pool, transaction, expense, owner_id)? else {
+        return Ok(());
+    };
+    let key = item.key();
+    let row = NewIgnoredDriftItem {
+        user_id: transaction.user_id,
+        transaction_id: key.transaction_id,
+        provider_type: key.provider_type,
+        external_expense_id: key.external_expense_id.clone(),
+        difference: item.difference(),
+    };
+    repositories::in_transaction(pool, "accept_difference", move |conn| {
+        ignored_drift::upsert_conn(conn, &[row])
+    })
+    .await
+}
+
+/// Whether the user leaves this pair as it is, and neither side has changed since.
+pub async fn is_accepted(
+    pool: &DbPool,
+    transaction: &Transaction,
+    expense: &ExternalExpenseDetail,
+    owner_id: &str,
+) -> Result<bool, ApiError> {
+    let mut rows = ignored_drift::list_by_user(pool, transaction.user_id).await?;
+    rows.retain(|row| row.transaction_id == Some(transaction.id));
+    if rows.is_empty() {
+        return Ok(false);
+    }
+    let item = drift_of(pool, transaction, expense, owner_id)?;
+    Ok(item.is_some_and(|item| Ignored::new(rows).covers(&item)))
 }
 
 /// The item of the report that a request names.

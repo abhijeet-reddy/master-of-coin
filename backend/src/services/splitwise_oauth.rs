@@ -31,13 +31,31 @@ pub struct SplitwiseTokens {
     pub token_type: String,
 }
 
-/// Splitwise user information
+/// The Splitwise user who connected.
+///
+/// Only the id is read. Splitwise sends `null` for a name or email the user doesn't
+/// have, and a missing one must not stop them from connecting (#351).
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SplitwiseUser {
     pub id: i64,
-    pub first_name: String,
-    pub last_name: String,
-    pub email: String,
+}
+
+/// Read the user from the body of Splitwise's `get_current_user` answer
+///
+/// # Errors
+///
+/// Returns `SplitwiseOAuthError::InvalidResponse` if the body names no user with an id
+pub fn read_splitwise_user(body: &str) -> Result<SplitwiseUser, SplitwiseOAuthError> {
+    // The user is nested under the "user" key
+    let json_response: Value = serde_json::from_str(body)
+        .map_err(|e| SplitwiseOAuthError::InvalidResponse(e.to_string()))?;
+
+    let user_data = json_response
+        .get("user")
+        .ok_or_else(|| SplitwiseOAuthError::InvalidResponse("Missing 'user' field".to_string()))?;
+
+    serde_json::from_value(user_data.clone())
+        .map_err(|e| SplitwiseOAuthError::InvalidResponse(e.to_string()))
 }
 
 /// Splitwise OAuth2 service
@@ -206,7 +224,7 @@ impl SplitwiseOAuth {
     ///
     /// # Returns
     ///
-    /// User ID, name, and email
+    /// The user's Splitwise ID
     pub async fn get_splitwise_user_info(
         &self,
         access_token: String,
@@ -232,16 +250,7 @@ impl SplitwiseOAuth {
             )));
         }
 
-        // Parse response - user is nested under "user" key
-        let json_response: Value = serde_json::from_str(&body)
-            .map_err(|e| SplitwiseOAuthError::InvalidResponse(e.to_string()))?;
-
-        let user_data = json_response.get("user").ok_or_else(|| {
-            SplitwiseOAuthError::InvalidResponse("Missing 'user' field".to_string())
-        })?;
-
-        serde_json::from_value(user_data.clone())
-            .map_err(|e| SplitwiseOAuthError::InvalidResponse(e.to_string()))
+        read_splitwise_user(&body)
     }
 
     /// Build complete credentials JSON from tokens and user info

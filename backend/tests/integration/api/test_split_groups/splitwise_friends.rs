@@ -1,4 +1,5 @@
-//! People on Splitwise without a last name or an email are still read (#334).
+//! People on Splitwise without a last name or an email are still read (#334), and can
+//! connect their own account (#351).
 //!
 //! Splitwise sends `null` for either, and for many real friends it does.
 
@@ -7,7 +8,10 @@ use super::*;
 use axum::{Json, Router, routing::get};
 use master_of_coin_backend::{
     handlers::split_providers::read_splitwise_friends,
-    services::split_provider::{SplitProvider, SplitwiseProvider},
+    services::{
+        split_provider::{SplitProvider, SplitwiseProvider},
+        splitwise_oauth::read_splitwise_user,
+    },
 };
 use serde_json::Value;
 use tracing::Level;
@@ -67,6 +71,38 @@ fn test_splitwise_friends_that_cannot_be_read_are_counted_in_a_warning() {
         !log.contains("Nameless") && !log.contains("nobody@"),
         "the log must not hold personal details: {log}"
     );
+}
+
+#[test]
+fn test_splitwise_user_without_a_name_or_email_can_connect() {
+    for user in [
+        json!({ "id": 9, "first_name": "Arya", "last_name": "Stark", "email": "arya@example.test" }),
+        json!({ "id": 9, "first_name": "Hodor", "last_name": null, "email": "hodor@example.test" }),
+        json!({ "id": 9, "first_name": "Jon", "last_name": "Snow", "email": null }),
+        json!({ "id": 9, "first_name": null, "last_name": null, "email": null }),
+        json!({ "id": 9 }),
+    ] {
+        let read = read_splitwise_user(&json!({ "user": user }).to_string());
+        assert_eq!(
+            read.map(|u| u.id).map_err(|e| e.to_string()),
+            Ok(9),
+            "{user}"
+        );
+    }
+}
+
+/// The id is what the connection is stored under, so an answer without one is refused.
+#[test]
+fn test_splitwise_answer_without_a_user_id_is_refused() {
+    for body in [
+        json!({ "user": { "id": null, "first_name": "Nameless" } }),
+        json!({ "user": { "first_name": "Faceless" } }),
+        json!({ "user": null }),
+        json!({}),
+    ] {
+        assert!(read_splitwise_user(&body.to_string()).is_err(), "{body}");
+    }
+    assert!(read_splitwise_user("<html>").is_err());
 }
 
 /// Group members and the expenses a drift check reads have the same gaps.

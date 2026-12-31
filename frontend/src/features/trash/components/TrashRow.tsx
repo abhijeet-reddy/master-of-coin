@@ -2,6 +2,7 @@ import { RotateCcw, Trash2 } from 'lucide-react';
 import type { Account, Transaction } from '@/api/types';
 import { DateStyle } from '@/lib/format';
 import { usePreferences } from '@/lib/preferences';
+import { txAccountName } from '@/lib/txAccountName';
 import { txCurrency } from '@/lib/txCurrency';
 import { Button, Checkbox, ControlSize, IconButton, Money, SignDisplay } from '@/ui';
 import { daysLeft, isSoon, purgeLabel } from '../lib/trashModel';
@@ -39,7 +40,7 @@ export function TrashRow({
         <p className={styles.title}>{tx.title}</p>
         <p className={styles.meta}>
           <span>{fmt.date(tx.date, DateStyle.Medium)}</span>
-          <span>{account?.name ?? 'Unknown account'}</span>
+          <span>{txAccountName(tx, account)}</span>
           {category ? <span>{category}</span> : null}
           {tx.transfer_info ? <span>Transfer</span> : null}
         </p>

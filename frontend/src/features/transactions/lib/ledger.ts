@@ -6,6 +6,7 @@
 import type { Account, Category, Person, Transaction, TransactionSplit } from '@/api/types';
 import { toNumber } from '@/lib/format';
 import { convert, sumConverted, type RateTable } from '@/lib/fx';
+import { txAccountName } from '@/lib/txAccountName';
 import { txCurrency, type TxCurrencySource } from '@/lib/txCurrency';
 import { localDay } from './datetime';
 import { categoryText, countedAmount, needsCategory } from './parts';
@@ -79,9 +80,7 @@ export function ledgerRow(tx: Transaction, ctx: LedgerContext): LedgerRow {
     amount,
     currency,
     converted: currency === ctx.base ? null : convert(amount, currency, ctx.base, ctx.rates),
-    accountName: tx.debt_metadata
-      ? `Paid by ${tx.debt_metadata.payer_person_name}`
-      : (account?.name ?? 'Unknown account'),
+    accountName: txAccountName(tx, account),
     category: tx.category_id ? (ctx.categories.get(tx.category_id) ?? null) : null,
     categoryText: categoryText(tx, ctx.categories),
     uncategorised: needsCategory(tx),

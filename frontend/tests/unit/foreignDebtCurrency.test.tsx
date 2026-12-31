@@ -2,7 +2,7 @@
  * What someone else paid in a foreign currency reads in that currency everywhere, with its
  * converted figure (#350). These rows sit on a hidden account that `GET /accounts` leaves out,
  * and here every account the user can see is in euros, so nothing but the row itself says
- * "rupees", nor that a rate is needed.
+ * "rupees", nor that a rate is needed. In place of that account they name the payer (#381).
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, render, renderHook, screen, waitFor, within } from '@testing-library/react';
@@ -150,6 +150,10 @@ describe('a foreign expense someone else paid (#350)', () => {
     render(<RecentActivityPanel />, { wrapper: wrap('/dashboard') });
     const row = (await screen.findByRole('link', { name: 'Trip to Goa' })).closest('tr')!;
     await waitFor(() => expect(seen(row)).toContain('-₹20,000.00approx. -€200.00'));
+    expect(within(row).getByRole('cell', { name: 'Paid by Robin' })).toBeTruthy();
+    expect(seen(row)).not.toContain('Unknown account');
+    const cafe = screen.getByRole('link', { name: 'Cafe' }).closest('tr')!;
+    expect(within(cafe).getByRole('cell', { name: 'Everyday' })).toBeTruthy();
   });
 
   it('large spend alert', async () => {
@@ -182,6 +186,8 @@ describe('a foreign expense someone else paid (#350)', () => {
     render(<TrashPage />, { wrapper: wrap('/trash') });
     const row = await screen.findByRole('listitem', { name: 'Trip to Goa' });
     expect(seen(row)).toContain('-₹20,000.00');
+    expect(within(row).getByText('Paid by Robin')).toBeTruthy();
+    expect(seen(row)).not.toContain('Unknown account');
   });
 
   it('category spend converts it', async () => {

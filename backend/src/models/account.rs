@@ -1,10 +1,11 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use diesel::{Identifiable, Insertable, Queryable, Selectable};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::models::holding::StartUnitsRequest;
 use crate::schema::accounts;
-use crate::types::{AccountType, CurrencyCode};
+use crate::types::{AccountType, CurrencyCode, ValueMethod};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Queryable, Selectable, Identifiable)]
 #[diesel(table_name = accounts)]
@@ -67,6 +68,9 @@ pub struct CreateAccountRequest {
     pub initial_balance: Option<f64>,
     #[validate(length(max = 500))]
     pub notes: Option<String>,
+    /// Investment accounts only: value it by units x market price, starting with these.
+    #[serde(default)]
+    pub units: Option<StartUnitsRequest>,
 }
 
 #[derive(Debug, Deserialize, validator::Validate)]
@@ -103,6 +107,15 @@ pub struct AccountResponse {
     pub archived_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub notes: Option<String>,
+    /// How `balance` is worked out.
+    pub value_method: ValueMethod,
+    /// The day the account was first valued by units. From then on its history comes from
+    /// `/accounts/:id/value-history`, not from its transactions.
+    pub valued_since: Option<NaiveDate>,
+    /// Day of the oldest market price in `balance`.
+    pub price_day: Option<NaiveDate>,
+    /// A newer price should have arrived by now.
+    pub price_old: bool,
 }
 
 /// Query parameters for `GET /accounts`.

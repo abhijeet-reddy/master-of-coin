@@ -25,6 +25,7 @@ import { BankImportPanel } from '../components/BankImportPanel';
 import { BankReportPanel } from '../components/BankReportPanel';
 import { DriftReportPanel } from '../components/DriftReportPanel';
 import { JobStatusBadge, ScheduleBadge } from '../components/JobBadges';
+import { PriceReportPanel } from '../components/PriceReportPanel';
 import { SyncWizard } from '../components/SyncWizard';
 import { BulkSyncReportPanel, PortfolioReportPanel } from '../components/SyncReports';
 import {
@@ -309,6 +310,8 @@ function ReportSection({
       return <BulkSyncReportPanel report={data as JobReports[JobType.BULK_SYNC]} />;
     case JobType.PORTFOLIO_SYNC:
       return <PortfolioReportPanel report={data as JobReports[JobType.PORTFOLIO_SYNC]} />;
+    case JobType.PRICE_REFRESH:
+      return <PriceReportPanel report={data as JobReports[JobType.PRICE_REFRESH]} />;
     case JobType.BANK_SYNC:
       return <BankReportPanel jobId={job.id} report={data as JobReports[JobType.BANK_SYNC]} />;
     case JobType.BANK_IMPORT:

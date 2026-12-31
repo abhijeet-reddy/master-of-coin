@@ -90,10 +90,10 @@ fn require_scopes(auth: &AuthContext, scopes: &[Scope]) -> Result<(), ApiError> 
 /// What a caller needs to see jobs and schedules of a type, on top of the route's own
 /// policy. `/jobs` and `/schedules` serve every job type, so the type decides the rest.
 ///
-/// Portfolio jobs report account values, so they match `GET /portfolio-sync/:job_id`.
+/// Portfolio and price jobs report account values, so they match `GET /portfolio-sync/:job_id`.
 pub fn job_type_read_policy(job_type: JobType) -> Policy {
     match job_type {
-        JobType::PortfolioSync => ACCOUNTS_READ,
+        JobType::PortfolioSync | JobType::PriceRefresh => ACCOUNTS_READ,
         JobType::DriftDetection | JobType::BulkSync | JobType::BankSync | JobType::BankImport => {
             TRANSACTIONS_READ
         }
@@ -105,7 +105,7 @@ pub fn job_type_read_policy(job_type: JobType) -> Policy {
 /// schedule is never a way around it.
 pub fn job_type_start_policy(job_type: JobType) -> Policy {
     match job_type {
-        JobType::PortfolioSync | JobType::BankSync => ACCOUNTS_WRITE,
+        JobType::PortfolioSync | JobType::BankSync | JobType::PriceRefresh => ACCOUNTS_WRITE,
         JobType::DriftDetection | JobType::BulkSync | JobType::BankImport => TRANSACTIONS_WRITE,
     }
 }
@@ -118,6 +118,7 @@ pub fn visible_job_types(auth: &AuthContext) -> Vec<JobType> {
         JobType::PortfolioSync,
         JobType::BankSync,
         JobType::BankImport,
+        JobType::PriceRefresh,
     ]
     .into_iter()
     .filter(|job_type| job_type_read_policy(*job_type).check(auth).is_ok())

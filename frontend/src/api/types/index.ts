@@ -14,6 +14,7 @@ export * from './schedule';
 export * from './navigation';
 export * from './investmentProvider';
 export * from './portfolioSync';
+export * from './holding';
 export * from './preferences';
 export * from './analytics';
 export * from './apiKey';

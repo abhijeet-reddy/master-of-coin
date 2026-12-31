@@ -10,6 +10,7 @@ use crate::{
         account_service,
         account_summary_service::{self, AccountsSummary},
         preferences_service,
+        price_service::PriceService,
     },
 };
 use axum::{
@@ -66,7 +67,8 @@ pub async fn create(
     let user_id = auth_context.user_id();
     tracing::info!("Creating account for user {}", user_id);
 
-    let account = account_service::create_account(&state.db, user_id, request).await?;
+    let prices = PriceService::of(&state);
+    let account = account_service::create_account(&state.db, &prices, user_id, request).await?;
 
     Ok((StatusCode::CREATED, Json(account)))
 }

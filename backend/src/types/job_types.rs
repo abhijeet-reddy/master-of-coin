@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::io::Write;
 
 /// PostgreSQL ENUM: job_type
-/// Maps to: CREATE TYPE job_type AS ENUM ('DRIFT_DETECTION', 'BULK_SYNC', 'PORTFOLIO_SYNC', 'BANK_SYNC', 'BANK_IMPORT')
+/// Maps to: CREATE TYPE job_type AS ENUM ('DRIFT_DETECTION', 'BULK_SYNC', 'PORTFOLIO_SYNC', 'BANK_SYNC', 'BANK_IMPORT', 'PRICE_REFRESH')
 #[derive(
     Debug,
     Clone,
@@ -26,6 +26,7 @@ pub enum JobType {
     PortfolioSync,
     BankSync,
     BankImport,
+    PriceRefresh,
 }
 
 impl ToSql<crate::schema::sql_types::JobType, Pg> for JobType {
@@ -36,6 +37,7 @@ impl ToSql<crate::schema::sql_types::JobType, Pg> for JobType {
             JobType::PortfolioSync => out.write_all(b"PORTFOLIO_SYNC")?,
             JobType::BankSync => out.write_all(b"BANK_SYNC")?,
             JobType::BankImport => out.write_all(b"BANK_IMPORT")?,
+            JobType::PriceRefresh => out.write_all(b"PRICE_REFRESH")?,
         }
         Ok(serialize::IsNull::No)
     }
@@ -49,6 +51,7 @@ impl FromSql<crate::schema::sql_types::JobType, Pg> for JobType {
             b"PORTFOLIO_SYNC" => Ok(JobType::PortfolioSync),
             b"BANK_SYNC" => Ok(JobType::BankSync),
             b"BANK_IMPORT" => Ok(JobType::BankImport),
+            b"PRICE_REFRESH" => Ok(JobType::PriceRefresh),
             _ => Err("Unrecognized enum variant for JobType".into()),
         }
     }

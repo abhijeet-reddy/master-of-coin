@@ -1,5 +1,5 @@
 import { apiClient } from './client';
-import type { Account, AccountsSummary } from './types';
+import type { Account, AccountsSummary, StartUnitsRequest } from './types';
 
 /**
  * Get all accounts for the current user
@@ -42,8 +42,12 @@ export async function createAccount(data: {
   currency: string;
   initial_balance?: number;
   notes?: string;
+  /** Value it by units x market price, starting with these. */
+  units?: StartUnitsRequest;
 }): Promise<Account> {
-  const response = await apiClient.post<Account>('/accounts', data);
+  // Starting with units can mean fetching their price first.
+  const config = data.units ? { timeout: 45_000 } : undefined;
+  const response = await apiClient.post<Account>('/accounts', data, config);
   return response.data;
 }
 

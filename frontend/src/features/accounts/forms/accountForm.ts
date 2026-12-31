@@ -5,7 +5,9 @@ import {
   InvestmentProviderType,
   type ConnectInvestmentProviderRequest,
 } from '@/api/types/investmentProvider';
+import type { StartUnitsRequest } from '@/api/types/holding';
 import { SELECTABLE_TYPES } from '@/lib/accountTypes';
+import { addHoldingIssues, emptyHolding, holdingShape, startUnitsRequest } from './holdingForm';
 
 export const NAME_MAX = 100;
 export const NOTES_MAX = 500;
@@ -19,6 +21,13 @@ export const ENV_OPTIONS = [
   { value: BrokerEnv.Live, label: 'Live' },
   { value: BrokerEnv.Demo, label: 'Demo (practice)' },
 ];
+
+/** How a new investment account's value is set. */
+export enum ValueChoice {
+  Units = 'units',
+  Synced = 'synced',
+  Manual = 'manual',
+}
 
 const amount = (v: string) => v.trim() === '' || Number.isFinite(Number(v));
 
@@ -36,14 +45,18 @@ export const accountSchema = z
     /** Create only. Blank means 0. */
     initial_balance: z.string().refine(amount, 'Enter a number, e.g. 250 or -80.50'),
     notes: z.string().max(NOTES_MAX, `Keep notes under ${NOTES_MAX} characters`),
-    /** Create only, investment only: connect Trading 212 straight away. */
-    connect: z.boolean(),
+    /** Create only, investment only. */
+    method: z.enum(ValueChoice),
+    holding: holdingShape,
+    provider: z.enum(InvestmentProviderType),
     api_key: z.string(),
     api_secret: z.string(),
     environment: z.enum([BrokerEnv.Live, BrokerEnv.Demo]),
   })
   .superRefine((v, ctx) => {
-    if (!v.connect || v.account_type !== AccountType.INVESTMENT) return;
+    if (v.account_type !== AccountType.INVESTMENT) return;
+    if (v.method === ValueChoice.Units) addHoldingIssues(v.holding, ctx, ['holding']);
+    if (v.method !== ValueChoice.Synced) return;
     if (!v.api_key.trim())
       ctx.addIssue({ code: 'custom', path: ['api_key'], message: 'API key is required' });
     if (!v.api_secret.trim())
@@ -66,7 +79,9 @@ export function accountDefaults(
     currency: account ? String(account.currency) : defaultCurrency,
     initial_balance: '',
     notes: account?.notes ?? '',
-    connect: false,
+    method: ValueChoice.Manual,
+    holding: emptyHolding,
+    provider: InvestmentProviderType.TRADING_212,
     api_key: '',
     api_secret: '',
     environment: BrokerEnv.Live,
@@ -79,6 +94,7 @@ export interface CreateAccountBody {
   currency: string;
   initial_balance?: number;
   notes?: string;
+  units?: StartUnitsRequest;
 }
 
 export function buildCreateRequest(v: AccountFormValues): CreateAccountBody {
@@ -87,8 +103,11 @@ export function buildCreateRequest(v: AccountFormValues): CreateAccountBody {
     account_type: v.account_type,
     currency: v.currency,
   };
+  const investment = v.account_type === AccountType.INVESTMENT;
+  const manual = !investment || v.method === ValueChoice.Manual;
+  if (investment && v.method === ValueChoice.Units) body.units = startUnitsRequest(v.holding);
   const bal = v.initial_balance.trim();
-  if (bal !== '' && Number(bal) !== 0) body.initial_balance = Number(bal);
+  if (manual && bal !== '' && Number(bal) !== 0) body.initial_balance = Number(bal);
   if (v.notes.trim()) body.notes = v.notes.trim();
   return body;
 }
@@ -113,18 +132,19 @@ export function buildConnectRequest(
   v: AccountFormValues,
   accountId: string
 ): ConnectInvestmentProviderRequest | null {
-  if (!v.connect || v.account_type !== AccountType.INVESTMENT) return null;
+  if (v.method !== ValueChoice.Synced || v.account_type !== AccountType.INVESTMENT) return null;
   return {
     account_id: accountId,
-    provider_type: InvestmentProviderType.TRADING_212,
+    provider_type: v.provider,
     api_key: v.api_key.trim(),
     api_secret: v.api_secret.trim(),
     environment: v.environment,
   };
 }
 
-/** Standalone Trading 212 connect (from the Connect dialog or the provider panel). */
+/** Standalone connect (from the Connect dialog or the provider panel). */
 export const brokerSchema = z.object({
+  provider: z.enum(InvestmentProviderType),
   api_key: z.string().trim().min(1, 'API key is required'),
   api_secret: z.string().trim().min(1, 'API secret is required'),
   environment: z.enum([BrokerEnv.Live, BrokerEnv.Demo]),

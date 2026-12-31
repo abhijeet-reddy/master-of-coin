@@ -469,6 +469,105 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    use diesel::sql_types::*;
+
+    account_value_periods (id) {
+        id -> Uuid,
+        account_id -> Uuid,
+        method -> Text,
+        starts_on -> Date,
+        opening_balance -> Numeric,
+        created_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+
+    holding_changes (id) {
+        id -> Uuid,
+        period_id -> Uuid,
+        holding_id -> Nullable<Uuid>,
+        day -> Date,
+        kind -> Text,
+        units -> Numeric,
+        cash_amount -> Numeric,
+        #[max_length = 500]
+        note -> Nullable<Varchar>,
+        created_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+    use super::sql_types::CurrencyCode;
+
+    holdings (id) {
+        id -> Uuid,
+        period_id -> Uuid,
+        #[max_length = 32]
+        symbol -> Varchar,
+        #[max_length = 16]
+        exchange -> Varchar,
+        #[max_length = 255]
+        name -> Varchar,
+        kind -> Text,
+        currency -> CurrencyCode,
+        quoted_in_pence -> Bool,
+        rate -> Numeric,
+        rate_day -> Date,
+        created_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+
+    market_prices (user_id, symbol, exchange, day) {
+        user_id -> Uuid,
+        #[max_length = 32]
+        symbol -> Varchar,
+        #[max_length = 16]
+        exchange -> Varchar,
+        day -> Date,
+        price -> Numeric,
+        source -> Text,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+
+    price_checks (user_id, symbol, exchange) {
+        user_id -> Uuid,
+        #[max_length = 32]
+        symbol -> Varchar,
+        #[max_length = 16]
+        exchange -> Varchar,
+        checked_at -> Timestamptz,
+        error -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+
+    price_source_keys (user_id, source) {
+        user_id -> Uuid,
+        source -> Text,
+        encrypted_key -> Text,
+        created_at -> Timestamptz,
+    }
+}
+
+diesel::joinable!(account_value_periods -> accounts (account_id));
+diesel::joinable!(holding_changes -> account_value_periods (period_id));
+diesel::joinable!(holding_changes -> holdings (holding_id));
+diesel::joinable!(holdings -> account_value_periods (period_id));
+diesel::joinable!(market_prices -> users (user_id));
+diesel::joinable!(price_checks -> users (user_id));
+diesel::joinable!(price_source_keys -> users (user_id));
 diesel::joinable!(accounts -> users (user_id));
 diesel::joinable!(api_keys -> users (user_id));
 diesel::joinable!(background_jobs -> users (user_id));
@@ -514,6 +613,12 @@ diesel::joinable!(user_default_accounts -> users (user_id));
 diesel::joinable!(user_preferences -> users (user_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
+    account_value_periods,
+    holding_changes,
+    holdings,
+    market_prices,
+    price_checks,
+    price_source_keys,
     accounts,
     api_keys,
     background_jobs,

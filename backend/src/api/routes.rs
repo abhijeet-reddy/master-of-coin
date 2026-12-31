@@ -191,6 +191,23 @@ fn api_routes() -> RouteTable {
         .post("/accounts/:id/archive", ACCOUNTS_WRITE, handlers::accounts::archive)
         .post("/accounts/:id/unarchive", ACCOUNTS_WRITE, handlers::accounts::unarchive)
 
+        // Investment accounts valued by units x market price
+        .put("/accounts/:id/value-method", ACCOUNTS_WRITE, handlers::holdings::set_value_method)
+        .get("/accounts/:id/holdings", ACCOUNTS_READ, handlers::holdings::list)
+        .post("/accounts/:id/holdings", ACCOUNTS_WRITE, handlers::holdings::add)
+        .post("/accounts/:id/holding-changes", ACCOUNTS_WRITE, handlers::holdings::change)
+        .get("/accounts/:id/value-history", ACCOUNTS_READ, handlers::holdings::value_history)
+        .post("/accounts/:id/prices/refresh", ACCOUNTS_WRITE, handlers::prices::refresh)
+        .delete("/holdings/:id", ACCOUNTS_WRITE, handlers::holdings::remove)
+        .put("/holdings/:id/price", ACCOUNTS_WRITE, handlers::holdings::set_price)
+        // These two use up the user's lookups at the price source, so they need write
+        .get("/instruments/search", ACCOUNTS_WRITE, handlers::prices::search)
+        .get("/instruments/price", ACCOUNTS_WRITE, handlers::prices::price)
+        .get("/instruments/value", ACCOUNTS_READ, handlers::prices::value)
+        .get("/price-sources", ACCOUNTS_READ, handlers::prices::list_sources)
+        .put("/price-sources/:source", ACCOUNTS_WRITE, handlers::prices::set_key)
+        .delete("/price-sources/:source", ACCOUNTS_WRITE, handlers::prices::delete_key)
+
         // Budgets
         .get("/budgets", BUDGETS_READ, handlers::budgets::list)
         .post("/budgets", BUDGETS_WRITE, handlers::budgets::create)

@@ -13,6 +13,7 @@ import type { BankBalanceResponse, BankProvider, PendingStatus } from '@/api/typ
 import type { PortfolioSyncReport } from '@/api/types/portfolioSync';
 import { isBankType, isInvestmentType, TYPE_ORDER, typeMeta } from '@/lib/accountTypes';
 import { toNumber } from '@/lib/format';
+import { ValueMethod } from '@/api/types/holding';
 
 const num = (v: string | number | null | undefined) => {
   const n = toNumber(v);
@@ -277,7 +278,7 @@ export const PROVIDER_NAMES = { bank: 'TrueLayer', investment: 'Trading 212' } a
  * or expired bank connection stays visible with `reconnect` set.
  */
 export function providerState(
-  account: Pick<Account, 'id' | 'account_type' | 'archived_at'>,
+  account: Pick<Account, 'id' | 'account_type' | 'archived_at' | 'value_method'>,
   banks: readonly Pick<
     BankProvider,
     | 'id'
@@ -339,7 +340,10 @@ export function providerState(
     linked: false,
     sync: null,
     connectable:
-      !archived && (isBankType(account.account_type) || isInvestmentType(account.account_type)),
+      !archived &&
+      // Its value comes from its units; a provider would be a second answer.
+      account.value_method !== ValueMethod.Units &&
+      (isBankType(account.account_type) || isInvestmentType(account.account_type)),
     reconnect: null,
     consentExpiresAt: null,
     reconnectDue: false,

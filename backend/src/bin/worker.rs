@@ -12,6 +12,7 @@
 //! - **One-per-type concurrency**: Multiple job types can run simultaneously, but only one job per type
 //! - **Daily cleanup**: Deletes terminal jobs older than 1 year at 00:00 UTC
 //! - **Job dispatch**: Routes jobs to the appropriate service by `job_type`
+//! - **Daily prices**: Queues a price refresh for users with accounts valued by units, from 06:00 UTC
 //! - **Schedule checking**: Triggers due schedules by creating background jobs
 //! - **Health endpoint**: Lightweight HTTP server on `WORKER_HEALTH_PORT` (default 13154) for container health checks
 
@@ -35,12 +36,17 @@ use master_of_coin_backend::repositories::schedule::ScheduleRepository;
 use master_of_coin_backend::services::bank_provider::{
     self as bank_provider_registry, BankProvider,
 };
+use master_of_coin_backend::services::exchange_rate_service::{
+    ExchangeRateProvider, LiveExchangeRateProvider,
+};
 use master_of_coin_backend::services::external_writes::ConfirmedWrites;
 use master_of_coin_backend::services::external_writes::guard::GuardedProvider;
-use master_of_coin_backend::services::http_clients::ProviderClients;
+use master_of_coin_backend::services::http_clients::{ProviderClients, build_client};
 use master_of_coin_backend::services::investment_provider::{
     InvestmentProvider, all_investment_providers,
 };
+use master_of_coin_backend::services::price_service::{self, PriceService};
+use master_of_coin_backend::services::price_source::all_price_sources;
 use master_of_coin_backend::services::split_provider::{SplitProvider, all_providers};
 use master_of_coin_backend::services::split_sync_service::SplitSyncService;
 use master_of_coin_backend::services::{
@@ -125,6 +131,22 @@ async fn main() {
     let sync_service = SplitSyncService::with_providers(pool.clone(), split_providers.clone());
     tracing::info!("SplitSyncService initialized for bulk sync jobs");
 
+    // Market prices, and the exchange rates they are converted with. Without a rate key the
+    // prices still refresh, and holdings keep the rate they have.
+    let rates = if std::env::var("EXCHANGE_RATE_API_KEY").is_ok_and(|key| !key.is_empty()) {
+        LiveExchangeRateProvider::new(build_client())
+            .ok()
+            .map(|rates| Arc::new(rates) as Arc<dyn ExchangeRateProvider>)
+    } else {
+        tracing::warn!("EXCHANGE_RATE_API_KEY is not set: price refreshes keep the old rates");
+        None
+    };
+    let price_service = PriceService::new(
+        pool.clone(),
+        Arc::new(all_price_sources(&provider_clients)),
+        rates,
+    );
+
     // 8. Read poll interval from environment
     let poll_interval_secs: u64 = std::env::var("WORKER_POLL_INTERVAL_SECS")
         .ok()
@@ -145,7 +167,7 @@ async fn main() {
         _ = run_health_server(health_pool) => {
             tracing::error!("Health check server exited unexpectedly");
         }
-        _ = run_poll_loop(pool, split_providers, investment_providers, bank_providers, sync_service, poll_interval_secs) => {
+        _ = run_poll_loop(pool, split_providers, investment_providers, bank_providers, sync_service, price_service, poll_interval_secs) => {
             tracing::error!("Poll loop exited unexpectedly");
         }
     }
@@ -318,6 +340,7 @@ async fn run_poll_loop(
     investment_providers: HashMap<InvestmentProviderType, Arc<dyn InvestmentProvider>>,
     bank_providers: HashMap<BankProviderType, Arc<dyn BankProvider>>,
     sync_service: SplitSyncService,
+    price_service: PriceService,
     poll_interval_secs: u64,
 ) {
     let split_providers = Arc::new(split_providers);
@@ -341,6 +364,12 @@ async fn run_poll_loop(
             run_cleanup(&pool);
             purge_soft_deleted_transactions(&pool, &sync_service, retention_days).await;
             last_cleanup_date = today;
+        }
+
+        match price_service::queue_daily_refresh(&pool, Utc::now()).await {
+            Ok(0) => {}
+            Ok(count) => tracing::info!("Queued {} daily price refresh(es)", count),
+            Err(e) => tracing::error!("Failed to queue the daily price refreshes: {}", e),
         }
 
         // Get currently running job types to exclude from polling
@@ -391,6 +420,7 @@ async fn run_poll_loop(
                 let investment_providers_clone = Arc::clone(&investment_providers);
                 let bank_providers_clone = Arc::clone(&bank_providers);
                 let sync_service_clone = sync_service.clone();
+                let price_service_clone = price_service.clone();
                 let running_types_clone = Arc::clone(&running_types);
 
                 tokio::spawn(async move {
@@ -400,6 +430,7 @@ async fn run_poll_loop(
                         &investment_providers_clone,
                         &bank_providers_clone,
                         &sync_service_clone,
+                        &price_service_clone,
                         job_id,
                         job_type,
                         job.user_id,
@@ -553,6 +584,7 @@ async fn execute_job(
     investment_providers: &HashMap<InvestmentProviderType, Arc<dyn InvestmentProvider>>,
     bank_providers: &HashMap<BankProviderType, Arc<dyn BankProvider>>,
     sync_service: &SplitSyncService,
+    price_service: &PriceService,
     job_id: uuid::Uuid,
     job_type: JobType,
     user_id: uuid::Uuid,
@@ -572,6 +604,7 @@ async fn execute_job(
         JobType::BankImport => {
             bank_import_service::run_job(pool, Some(sync_service), job_id, user_id, input).await
         }
+        JobType::PriceRefresh => execute_price_refresh_job(price_service, user_id).await,
     };
 
     match result {
@@ -714,6 +747,20 @@ async fn execute_portfolio_sync_job(
     tracing::info!("Running portfolio sync for user {}", user_id);
 
     portfolio_sync_service::execute_portfolio_sync(pool, investment_providers, user_id, input).await
+}
+
+/// Execute a price refresh job: fetch the closing prices of everything the user holds.
+/// A symbol that fails is listed in the report and keeps its last price.
+async fn execute_price_refresh_job(
+    price_service: &PriceService,
+    user_id: uuid::Uuid,
+) -> Result<serde_json::Value, String> {
+    let report = price_service
+        .refresh(user_id, None)
+        .await
+        .map_err(|e| format!("Price refresh failed: {}", e))?;
+    serde_json::to_value(&report)
+        .map_err(|e| format!("Failed to serialize price refresh report: {}", e))
 }
 
 /// Execute a bank sync job.

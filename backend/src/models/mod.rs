@@ -13,6 +13,7 @@ pub mod category;
 pub mod debt_transaction_metadata;
 pub mod drift_detection;
 pub mod exchange_rate;
+pub mod holding;
 pub mod import;
 pub mod investment_provider;
 pub mod job_summary;

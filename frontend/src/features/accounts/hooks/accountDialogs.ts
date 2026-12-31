@@ -8,6 +8,7 @@ export enum AccountDialog {
   Delete = 'delete',
   Connect = 'connect',
   Balance = 'balance',
+  StartUnits = 'start-units',
 }
 
 export interface AccountDialogState {
@@ -29,6 +30,8 @@ export interface AccountDialogsApi {
   /** No account: pick one first. */
   openConnect: (account?: Account) => void;
   openBalance: (account: Account) => void;
+  /** Switch from a value entered by hand to units x market price. */
+  openStartUnits: (account: Account) => void;
 }
 
 export const AccountDialogsContext = createContext<AccountDialogsApi | null>(null);

@@ -14,7 +14,7 @@ use crate::{
         ConnectInvestmentProviderRequest, InvestmentProviderResponse, NewInvestmentProvider,
     },
     repositories,
-    types::AccountType,
+    types::{AccountType, ValueMethod},
     utils::encryption,
 };
 
@@ -56,6 +56,15 @@ pub async fn connect_provider(
     if account.account_type != AccountType::Investment {
         return Err(ApiError::Validation(
             "Only INVESTMENT accounts can have brokerage providers connected".to_string(),
+        ));
+    }
+
+    let value = repositories::account::account_value(&state.db, account.id).await?;
+    if value.method == ValueMethod::Units {
+        return Err(ApiError::Validation(
+            "This account is valued by its units. Switch it to a value entered by hand before \
+             you connect a provider."
+                .to_string(),
         ));
     }
 

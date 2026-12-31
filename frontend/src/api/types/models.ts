@@ -1,6 +1,7 @@
 // Domain model types
 
 import type { CurrencyCode } from './currency';
+import type { ValueMethod } from './holding';
 import type { SplitProviderType, SplitSyncStatus } from './splitIntegration';
 
 // Account types
@@ -26,6 +27,13 @@ export interface Account {
   archived_at?: string | null;
   created_at: string;
   notes?: string;
+  value_method?: ValueMethod;
+  /** First day it was valued by units. From then on transactions don't tell its history. */
+  valued_since?: string | null;
+  /** Valued by units: the day of its oldest price. Null when it holds only cash. */
+  price_day?: string | null;
+  /** Valued by units: a newer price was expected by now. */
+  price_old?: boolean;
 }
 
 /** An account in `GET /accounts/summary`, with its balance in the summary's currency. */

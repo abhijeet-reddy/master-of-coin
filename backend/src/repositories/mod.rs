@@ -9,8 +9,10 @@ pub mod bank_sync;
 pub mod budget;
 pub mod category;
 pub mod debt_transaction_metadata;
+pub mod holding;
 pub mod ignored_drift;
 pub mod investment_provider;
+pub mod market_price;
 pub mod person;
 pub mod person_split_config;
 pub mod schedule;
@@ -22,6 +24,7 @@ pub mod split_sync_record;
 pub mod transaction;
 pub mod transaction_part;
 pub mod transfer;
+pub mod unit_value;
 pub mod user;
 pub mod user_preferences;
 

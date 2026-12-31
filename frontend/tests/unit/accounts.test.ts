@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   AccountType,
+  HoldingKind,
   type Account,
   type AccountsSummary,
   type ConvertedAccount,
@@ -13,7 +14,9 @@ import {
   buildCreateRequest,
   buildUpdateRequest,
   BrokerEnv,
+  ValueChoice,
 } from '@/features/accounts/forms/accountForm';
+import { emptyHolding } from '@/features/accounts/forms/holdingForm';
 import {
   accountsDueReconnect,
   accountsNeedingReauth,
@@ -356,7 +359,7 @@ describe('account form', () => {
     expect(base).toMatchObject({
       account_type: AccountType.CHECKING,
       currency: 'EUR',
-      connect: false,
+      method: ValueChoice.Manual,
     });
     expect(accountDefaults(undefined, 'EUR', AccountType.SAVINGS).account_type).toBe(
       AccountType.SAVINGS
@@ -377,7 +380,12 @@ describe('account form', () => {
   });
 
   it('needs broker keys only when connecting an investment account', () => {
-    const inv = { ...base, name: 'ISA', account_type: AccountType.INVESTMENT, connect: true };
+    const inv = {
+      ...base,
+      name: 'ISA',
+      account_type: AccountType.INVESTMENT,
+      method: ValueChoice.Synced,
+    };
     expect(accountSchema.safeParse(inv).success).toBe(false);
     expect(accountSchema.safeParse({ ...inv, api_key: 'k', api_secret: 's' }).success).toBe(true);
     expect(accountSchema.safeParse({ ...inv, account_type: AccountType.CASH }).success).toBe(true);
@@ -403,16 +411,49 @@ describe('account form', () => {
     const inv = {
       ...v,
       account_type: AccountType.INVESTMENT,
-      connect: true,
+      method: ValueChoice.Synced,
       api_key: 'k',
       api_secret: 's',
       environment: BrokerEnv.Demo,
     };
     expect(buildConnectRequest(inv, 'id')).toMatchObject({
       account_id: 'id',
+      provider_type: 'TRADING_212',
       api_key: 'k',
       environment: 'demo',
     });
+  });
+
+  it('sends only what the chosen way of setting the value needs (#418)', () => {
+    const instrument = {
+      symbol: 'NWND',
+      exchange: 'US',
+      name: 'Northwind Inc',
+      kind: HoldingKind.Stock,
+      price_currency: 'USD',
+    };
+    const inv = {
+      ...base,
+      name: 'Shares',
+      account_type: AccountType.INVESTMENT,
+      initial_balance: '99',
+      holding: { ...emptyHolding, instrument, units: '10', cash: '25' },
+    };
+    const units = { ...inv, method: ValueChoice.Units };
+    expect(accountSchema.safeParse(units).success).toBe(true);
+    expect(accountSchema.safeParse({ ...units, holding: emptyHolding }).success).toBe(false);
+    expect(buildConnectRequest(units, 'id')).toBeNull();
+    const body = buildCreateRequest(units);
+    expect(body).not.toHaveProperty('initial_balance');
+    expect(body.units).toEqual({ cash: '25', holdings: [{ ...instrument, units: '10' }] });
+
+    const manual = buildCreateRequest(inv);
+    expect(manual.initial_balance).toBe(99);
+    expect(manual).not.toHaveProperty('units');
+    // The choice only counts for an investment account.
+    const cash = buildCreateRequest({ ...units, account_type: AccountType.CASH });
+    expect(cash.initial_balance).toBe(99);
+    expect(cash).not.toHaveProperty('units');
   });
 });
 

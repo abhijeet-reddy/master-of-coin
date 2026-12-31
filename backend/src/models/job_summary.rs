@@ -88,8 +88,9 @@ pub fn parse_job_type(value: &str) -> Result<JobType, ApiError> {
         "PORTFOLIO_SYNC" => Ok(JobType::PortfolioSync),
         "BANK_SYNC" => Ok(JobType::BankSync),
         "BANK_IMPORT" => Ok(JobType::BankImport),
+        "PRICE_REFRESH" => Ok(JobType::PriceRefresh),
         other => Err(ApiError::BadRequest(format!(
-            "Invalid job_type '{}'. Must be DRIFT_DETECTION, BULK_SYNC, PORTFOLIO_SYNC, BANK_SYNC, or BANK_IMPORT",
+            "Invalid job_type '{}'. Must be DRIFT_DETECTION, BULK_SYNC, PORTFOLIO_SYNC, BANK_SYNC, BANK_IMPORT, or PRICE_REFRESH",
             other
         ))),
     }

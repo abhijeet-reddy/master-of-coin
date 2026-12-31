@@ -216,8 +216,8 @@ impl Rehearsal {
             .load::<BackgroundJob>(&mut self.connection()?)?;
         for job in jobs {
             match job.job_type {
-                // Only reads and compares.
-                JobType::DriftDetection => {}
+                // Only reads.
+                JobType::DriftDetection | JobType::PriceRefresh => {}
                 // Writes nothing at the bank, but its splits go to their providers.
                 JobType::BankImport => {
                     if let Some(service) = self.state.split_sync.as_ref() {

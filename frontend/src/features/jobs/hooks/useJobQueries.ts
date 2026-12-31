@@ -16,6 +16,7 @@ import {
   type BulkSyncReport,
   type DriftReport,
   type PortfolioSyncReport,
+  type PriceRefreshReport,
   type SyncItem,
 } from '@/api/types';
 import type { BankImportReport, BankSyncReport } from '@/api/types/bankProvider';
@@ -54,6 +55,7 @@ export interface JobReports {
   [JobType.PORTFOLIO_SYNC]: PortfolioSyncReport;
   [JobType.BANK_SYNC]: BankSyncReport;
   [JobType.BANK_IMPORT]: BankImportReport;
+  [JobType.PRICE_REFRESH]: PriceRefreshReport;
 }
 
 async function fetchReport(type: JobType, id: string): Promise<unknown> {
@@ -68,6 +70,7 @@ async function fetchReport(type: JobType, id: string): Promise<unknown> {
       // The bank endpoint re-checks which rows are already imported on every read.
       return (await getSyncJob(id)).result ?? null;
     case JobType.BANK_IMPORT:
+    case JobType.PRICE_REFRESH:
       return (await getJob(id)).result ?? null;
   }
 }
@@ -107,6 +110,8 @@ export function canRetry(
   job: Pick<BackgroundJobDetail, 'status' | 'input' | 'summary'>
 ) {
   if (type === JobType.BANK_SYNC) return typeof job.input?.bank_provider_id === 'string';
+  // Prices are refreshed from the account, and by themselves every day.
+  if (type === JobType.PRICE_REFRESH) return false;
   if (type === JobType.BANK_IMPORT) return job.status === JobStatus.FAILED || !!job.summary?.failed;
   return true;
 }
@@ -140,6 +145,8 @@ export function useRetryJob(type: JobType) {
           // Reach back as far as the original sync did, ending now.
           return (await startSync(provider, syncRange(syncRangeDaysOf(input)))).job_id;
         }
+        case JobType.PRICE_REFRESH:
+          throw new Error('Refresh the prices from the account page.');
       }
     },
     onSuccess: (jobId) => {

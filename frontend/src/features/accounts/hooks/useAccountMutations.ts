@@ -27,7 +27,7 @@ import {
   startPortfolioSync,
 } from '@/api/investmentProviders';
 import { keys } from '@/api/keys';
-import { AccountType, InvestmentProviderType, JobStatus, type Account } from '@/api/types';
+import { AccountType, JobStatus, type Account } from '@/api/types';
 import { DEFAULT_SYNC_RANGE, syncRange, syncRangeLabel } from '@/lib/syncRange';
 import { toastFailure } from '@/lib/toastFailure';
 import { toast } from '@/ui';
@@ -39,6 +39,7 @@ import {
   type BrokerFormValues,
 } from '../forms/accountForm';
 import { portfolioDrift } from '../lib/accountsModel';
+import { BROKER_NAME } from '../lib/brokers';
 import { rememberBankConnect } from '../lib/bankConnect';
 
 /** People too: a debt is in the currency of the account it was made on, which can be edited. */
@@ -50,13 +51,13 @@ const ACCOUNT_ROOTS = [
   keys.people.all,
 ];
 
-function refreshAccounts(qc: QueryClient, extra: readonly (readonly unknown[])[] = []) {
+export function refreshAccounts(qc: QueryClient, extra: readonly (readonly unknown[])[] = []) {
   for (const k of [...ACCOUNT_ROOTS, ...extra]) void qc.invalidateQueries({ queryKey: k });
 }
 
 const fail = (title: string) => (err: unknown) => toastFailure(title, err);
 
-/** Create (then optionally connect Trading 212) or edit. Resolves to the saved account. */
+/** Create (then optionally connect a provider) or edit. Resolves to the saved account. */
 export function useSaveAccount(before: Account | undefined) {
   const qc = useQueryClient();
   return useMutation({
@@ -82,7 +83,7 @@ export function useSaveAccount(before: Account | undefined) {
       refreshAccounts(qc, [keys.investmentProviders, keys.preferences]);
       toast.success(before ? 'Account saved' : 'Account created', { description: saved.name });
       if (connectError)
-        toast.error("Couldn't connect Trading 212", {
+        toast.error("Couldn't connect the provider", {
           description: `${connectError} Connect it from the account page.`,
         });
     },
@@ -232,14 +233,14 @@ export function useConnectBroker() {
     mutationFn: ({ account, values }: { account: Account; values: BrokerFormValues }) =>
       connectProvider({
         account_id: account.id,
-        provider_type: InvestmentProviderType.TRADING_212,
+        provider_type: values.provider,
         api_key: values.api_key.trim(),
         api_secret: values.api_secret.trim(),
         environment: values.environment,
       }),
-    onSuccess: (_p, { account }) => {
+    onSuccess: (_p, { account, values }) => {
       void qc.invalidateQueries({ queryKey: keys.investmentProviders });
-      toast.success('Trading 212 connected', { description: account.name });
+      toast.success(`${BROKER_NAME[values.provider]} connected`, { description: account.name });
     },
   });
 }

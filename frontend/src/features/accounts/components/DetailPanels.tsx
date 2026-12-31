@@ -1,6 +1,7 @@
 import {
   Archive,
   ArchiveRestore,
+  Layers,
   Link2,
   MoreHorizontal,
   Pencil,
@@ -54,6 +55,8 @@ import {
   useLatestPortfolioSync,
 } from '../hooks/useAccountQueries';
 import { useAccountSync } from '../hooks/useAccountSync';
+import { useRefreshPrices, useValueHistory } from '../hooks/useHoldings';
+import { isUnitAccount, pricesLine } from '../lib/unitsModel';
 import { SyncRangeButton } from './SyncRangeButton';
 import {
   balanceHistory,
@@ -105,6 +108,7 @@ export function SummaryPanel({
               </Badge>
             ) : null}
             {archived ? <Badge tone={Tone.Warn}>Archived</Badge> : null}
+            {account.price_old ? <Badge tone={Tone.Warn}>Old price</Badge> : null}
           </div>
           <span className={styles.kicker}>{meta.liability ? 'Owed' : 'Balance'}</span>
           <Money {...lead} size={MoneySize.Large} converted={second ? null : undefined} />
@@ -113,6 +117,9 @@ export function SummaryPanel({
               {word} {fmt.money(second.amount, second.currency)} at{' '}
               {(converted.rate ?? 0).toFixed(4)}
             </span>
+          ) : null}
+          {isUnitAccount(account) ? (
+            <span className={styles.eq}>{pricesLine(account, fmt, DateStyle.Medium)}</span>
           ) : null}
         </div>
       </div>
@@ -131,6 +138,8 @@ export function SummaryPanel({
             </Button>
           </div>
         </div>
+      ) : isUnitAccount(account) ? (
+        <UnitActions account={account} />
       ) : isInvestmentType(account.account_type) ? (
         <div className={styles.pad}>
           <Button icon={<Wallet aria-hidden />} onClick={() => dialogs.openBalance(account)}>
@@ -186,6 +195,113 @@ function SummaryMenu({ account }: { account: Account }) {
   );
 }
 
+interface ChartPoint {
+  /** `YYYY-MM-DD` */
+  day: string;
+  value: number;
+}
+
+/** The change over the period in words, then the line. */
+function HistoryChart({
+  title,
+  currency,
+  points,
+}: {
+  title: string;
+  currency: string;
+  points: ChartPoint[];
+}) {
+  const { fmt } = usePreferences();
+  const change = points.length > 1 ? points[points.length - 1].value - points[0].value : 0;
+  return (
+    <>
+      <p className={change >= 0 ? styles.deltaUp : styles.deltaDown}>
+        <span>{change >= 0 ? 'Up' : 'Down'}</span>
+        <Money amount={Math.abs(change)} currency={currency} sign={SignDisplay.Never} />
+        <span className={styles.since}>since {fmt.date(points[0]?.day, DateStyle.DayMonth)}</span>
+      </p>
+      <AreaChart
+        title={title}
+        height={220}
+        includeZero={false}
+        format={(n) => fmt.money(n, currency)}
+        axisFormat={(n) => fmt.money(n, currency, { compact: true })}
+        data={points.map((p) => ({
+          label: fmt.date(p.day, DateStyle.DayMonth),
+          value: p.value,
+        }))}
+      />
+    </>
+  );
+}
+
+/**
+ * For an account that is, or once was, valued by units: its value over the last 90 days,
+ * worked out by the server. Transactions alone don't know what the units were worth.
+ */
+export function ValueHistoryPanel({ account }: { account: Account }) {
+  const { fmt } = usePreferences();
+  const history = useValueHistory(account.id);
+  const { currency: cur, rate, pending } = useShownCurrency(String(account.currency));
+  return (
+    <Panel
+      title="Value history"
+      actions={<span className={styles.meta}>{`${cur}, ${HISTORY_DAYS} days`}</span>}
+    >
+      <PanelState
+        query={{ ...history, data: pending ? undefined : history.data }}
+        skeleton={<Skeleton height={220} />}
+        empty={({ points }) =>
+          points.length < 2 ? (
+            <EmptyState
+              compact
+              title="The history starts today"
+              description={`The value is ${fmt.money(toNumber(account.balance) * rate, cur)}. Come back tomorrow for the first change.`}
+            />
+          ) : null
+        }
+      >
+        {({ points }) => (
+          <div className={styles.stack}>
+            <HistoryChart
+              title="Value"
+              currency={cur}
+              points={points.map((p) => ({ day: p.day, value: toNumber(p.value) * rate }))}
+            />
+          </div>
+        )}
+      </PanelState>
+    </Panel>
+  );
+}
+
+/** How fresh the prices are, and the button that fetches new ones. */
+function UnitActions({ account }: { account: Account }) {
+  const { fmt } = usePreferences();
+  const refresh = useRefreshPrices(account);
+  return (
+    <div className={`${styles.pad} ${styles.stack}`}>
+      {account.price_old && account.price_day ? (
+        <Notice kind={NoticeKind.Warn}>
+          No new price since {fmt.date(account.price_day, DateStyle.Medium)}. The balance uses the
+          last one we have.
+        </Notice>
+      ) : null}
+      {account.price_day ? (
+        <div className={styles.actionsRow}>
+          <Button
+            icon={<RefreshCw aria-hidden />}
+            loading={refresh.isPending}
+            onClick={() => refresh.mutate()}
+          >
+            Refresh prices
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /** End-of-day balance over the last 90 days, rebuilt from the account's transactions. */
 export function HistoryPanel({ account }: { account: Account }) {
   const { fmt } = usePreferences();
@@ -219,23 +335,10 @@ export function HistoryPanel({ account }: { account: Account }) {
           );
           return (
             <div className={styles.stack}>
-              <p className={h.change >= 0 ? styles.deltaUp : styles.deltaDown}>
-                <span>{h.change >= 0 ? 'Up' : 'Down'}</span>
-                <Money amount={Math.abs(h.change) * rate} currency={cur} sign={SignDisplay.Never} />
-                <span className={styles.since}>
-                  since {fmt.date(h.points[0]?.day, DateStyle.DayMonth)}
-                </span>
-              </p>
-              <AreaChart
+              <HistoryChart
                 title="Balance"
-                height={220}
-                includeZero={false}
-                format={(n) => fmt.money(n, cur)}
-                axisFormat={(n) => fmt.money(n, cur, { compact: true })}
-                data={h.points.map((p) => ({
-                  label: fmt.date(p.day, DateStyle.DayMonth),
-                  value: p.balance * rate,
-                }))}
+                currency={cur}
+                points={h.points.map((p) => ({ day: p.day, value: p.balance * rate }))}
               />
               {!h.complete ? (
                 <p className={styles.note}>
@@ -277,16 +380,28 @@ export function ProviderPanel({
           title="Manual ledger"
           description={
             provider.connectable
-              ? 'Connect a provider to sync the balance and transactions.'
+              ? isInvestmentType(account.account_type)
+                ? 'Connect a provider to sync the value, or enter your units and let it follow the market price.'
+                : 'Connect a provider to sync the balance and transactions.'
               : archived
                 ? 'Unarchive the account to connect a provider.'
                 : `${typeMeta(account.account_type).label} accounts are kept by hand.`
           }
           action={
             provider.connectable ? (
-              <Button icon={<Link2 aria-hidden />} onClick={() => dialogs.openConnect(account)}>
-                Connect provider
-              </Button>
+              <>
+                <Button icon={<Link2 aria-hidden />} onClick={() => dialogs.openConnect(account)}>
+                  Connect provider
+                </Button>
+                {isInvestmentType(account.account_type) ? (
+                  <Button
+                    icon={<Layers aria-hidden />}
+                    onClick={() => dialogs.openStartUnits(account)}
+                  >
+                    Value by units
+                  </Button>
+                ) : null}
+              </>
             ) : undefined
           }
         />

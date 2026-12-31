@@ -15,6 +15,7 @@ import {
 import { useConnectSplitwise } from '../hooks/useIntegrations';
 import { useProviderLinks, useSplitProviders } from '../hooks/useSettingsQueries';
 import { DriftDialog } from './DriftDialog';
+import { PriceSourcesPanel } from './PriceSourcesPanel';
 import { ProviderLinkRow } from './ProviderLinkRow';
 import { SplitProDialog } from './SplitProDialog';
 import { SplitProviderRow } from './SplitProviderRow';
@@ -26,13 +27,14 @@ const rows = (
   </div>
 );
 
-/** Split providers, drift detection, and bank or brokerage links. */
+/** Split providers, drift detection, bank or brokerage links, and price sources. */
 export function IntegrationsTab() {
   return (
     <div className={styles.tabBody}>
       <SplitPanel />
       <ReconnectBanner />
       <LinksPanel />
+      <PriceSourcesPanel />
     </div>
   );
 }

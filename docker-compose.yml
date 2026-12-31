@@ -62,6 +62,8 @@ services:
       - RUST_LOG=${RUST_LOG:-info}
       - WORKER_POLL_INTERVAL_SECS=30
       - WORKER_HEALTH_PORT=13154
+      # Converts market prices in the daily price refresh
+      - EXCHANGE_RATE_API_KEY=${EXCHANGE_RATE_API_KEY}
       # Splitwise OAuth2 Configuration
       - SPLITWISE_CLIENT_ID=${SPLITWISE_CLIENT_ID}
       - SPLITWISE_CLIENT_SECRET=${SPLITWISE_CLIENT_SECRET}

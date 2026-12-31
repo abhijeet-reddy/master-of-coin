@@ -1,11 +1,16 @@
 use bigdecimal::BigDecimal;
 use diesel::prelude::*;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::{
     DbPool,
     errors::ApiError,
     models::account::{Account, NewAccount, UpdateAccount},
+    repositories::{
+        in_transaction,
+        unit_value::{self, AccountValue, Scope},
+    },
     schema::{accounts, transactions},
     types::{AccountType, CurrencyCode},
 };
@@ -186,38 +191,21 @@ pub async fn delete_account(pool: &DbPool, account_id: Uuid) -> Result<(), ApiEr
     })?
 }
 
-/// Calculate account balance from transactions
+/// An account's balance: the sum of its transactions, or its units x market price.
 pub async fn calculate_balance(pool: &DbPool, account_id: Uuid) -> Result<BigDecimal, ApiError> {
-    let mut conn = pool.get().map_err(|e| {
-        tracing::error!("Failed to get DB connection: {}", e);
-        ApiError::Internal
-    })?;
+    Ok(account_value(pool, account_id).await?.balance)
+}
 
-    tokio::task::spawn_blocking(move || {
-        use diesel::dsl::sum;
-
-        let balance: Option<BigDecimal> = transactions::table
-            .filter(transactions::account_id.eq(account_id))
-            .filter(transactions::is_deleted.eq(false))
-            .select(sum(transactions::amount))
-            .first(&mut conn)
-            .map_err(|e| {
-                tracing::error!(
-                    "Failed to calculate balance for account {}: {}",
-                    account_id,
-                    e
-                );
-                ApiError::from(e)
-            })?;
-
-        // If no transactions, balance is 0
-        Ok(balance.unwrap_or_else(|| BigDecimal::from(0)))
+/// [`calculate_balance`], and how the balance came about.
+pub async fn account_value(pool: &DbPool, account_id: Uuid) -> Result<AccountValue, ApiError> {
+    in_transaction(pool, "account_value", move |conn| {
+        let mut values = unit_value::values_conn(conn, Scope::Account(account_id))?;
+        // Without transactions or units the balance is 0.
+        Ok(values
+            .remove(&account_id)
+            .unwrap_or_else(|| AccountValue::ledger(BigDecimal::from(0))))
     })
     .await
-    .map_err(|e| {
-        tracing::error!("Task join error: {}", e);
-        ApiError::Internal
-    })?
 }
 
 /// List all accounts for a user, excluding DEBT pseudo-accounts
@@ -381,46 +369,28 @@ pub async fn has_transactions(pool: &DbPool, account_id: Uuid) -> Result<bool, A
     })?
 }
 
-/// Sum of non-deleted transaction amounts per account for a user, in ONE grouped query.
-/// Accounts without transactions are absent from the map (callers treat as zero).
+/// The balance of every account of a user. Accounts without transactions or units are
+/// absent from the map (callers treat as zero).
 pub async fn balances_by_account(
     pool: &DbPool,
     user_id: Uuid,
-) -> Result<std::collections::HashMap<Uuid, BigDecimal>, ApiError> {
-    let mut conn = pool.get().map_err(|e| {
-        tracing::error!("Failed to get DB connection: {}", e);
-        ApiError::Internal
-    })?;
+) -> Result<HashMap<Uuid, BigDecimal>, ApiError> {
+    Ok(values_by_account(pool, user_id)
+        .await?
+        .into_iter()
+        .map(|(id, value)| (id, value.balance))
+        .collect())
+}
 
-    tokio::task::spawn_blocking(move || {
-        use diesel::dsl::sum;
-
-        let rows: Vec<(Uuid, Option<BigDecimal>)> = transactions::table
-            .inner_join(accounts::table.on(accounts::id.eq(transactions::account_id)))
-            .filter(accounts::user_id.eq(user_id))
-            .filter(transactions::is_deleted.eq(false))
-            .group_by(transactions::account_id)
-            .select((transactions::account_id, sum(transactions::amount)))
-            .load(&mut conn)
-            .map_err(|e| {
-                tracing::error!(
-                    "Failed to load grouped balances for user {}: {}",
-                    user_id,
-                    e
-                );
-                ApiError::from(e)
-            })?;
-
-        Ok(rows
-            .into_iter()
-            .map(|(id, total)| (id, total.unwrap_or_else(|| BigDecimal::from(0))))
-            .collect())
+/// [`balances_by_account`], and how each balance came about.
+pub async fn values_by_account(
+    pool: &DbPool,
+    user_id: Uuid,
+) -> Result<HashMap<Uuid, AccountValue>, ApiError> {
+    in_transaction(pool, "values_by_account", move |conn| {
+        unit_value::values_conn(conn, Scope::User(user_id))
     })
     .await
-    .map_err(|e| {
-        tracing::error!("Task join error: {}", e);
-        ApiError::Internal
-    })?
 }
 
 /// List a user's non-DEBT accounts, optionally including archived ones.

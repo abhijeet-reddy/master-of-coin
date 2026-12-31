@@ -142,12 +142,7 @@ async fn test_an_expense_files_in_the_created_group() {
     let transaction = scene
         .fx
         .add_group_transaction("Dinner", "-30.00", "2026-12-01T12:00:00Z");
-    scene
-        .fx
-        .service
-        .sync_transaction(transaction)
-        .await
-        .unwrap();
+    scene.fx.service.send_split(transaction).await.unwrap();
 
     assert_eq!(scene.fx.stub.created_group_ids(), [Some(7_000_001)]);
 }

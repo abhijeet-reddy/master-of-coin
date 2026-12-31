@@ -71,7 +71,7 @@ impl Scene {
 
     async fn add_synced(&self, title: &str, amount: &str, split: &str) -> Uuid {
         let id = self.add(title, amount, split);
-        self.fx.service.sync_transaction(id).await.unwrap();
+        self.fx.service.send_split(id).await.unwrap();
         id
     }
 
@@ -236,7 +236,7 @@ async fn test_balances_are_compared_per_currency_without_converting() {
         .set(transactions::account_id.eq(usd.id))
         .execute(&mut scene.fx.pool.get().unwrap())
         .unwrap();
-    scene.fx.service.sync_transaction(taxi).await.unwrap();
+    scene.fx.service.send_split(taxi).await.unwrap();
     // A currency only the provider has, also one with no accounts here, is listed too.
     scene.says(&[("USD", "7.5"), ("EUR", "30.0"), ("THB", "-100.0")]);
 
@@ -320,7 +320,7 @@ async fn test_every_reason_for_a_difference_is_named() {
     scene.add("Never sent", "-4.00", "2.00");
     let failed = scene.add("Failed", "-8.00", "4.00");
     stub.fail_creates(Some("no thanks"));
-    let _ = scene.fx.service.sync_transaction(failed).await;
+    let _ = scene.fx.service.send_split(failed).await;
     stub.fail_creates(None);
     let gone = scene.add_synced("Deleted there", "-16.00", "8.00").await;
     stub.take_expense(&scene.fx.linked_expense_id(gone).unwrap());

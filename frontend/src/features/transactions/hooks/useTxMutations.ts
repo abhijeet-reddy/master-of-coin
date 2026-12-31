@@ -180,8 +180,11 @@ export function useConvertToTransfer() {
 
 export type MismatchResult = Extract<SplitSyncResult, { status: 'mismatch' }>;
 
-/** Sync a split with the provider; a mismatch is handed back for the user to resolve. */
-export function useSplitSync(onMismatch: (m: MismatchResult) => void) {
+/**
+ * Sync a split with the provider. A mismatch is handed back for the user to resolve, and so is
+ * a split that nobody has said yet what to do with.
+ */
+export function useSplitSync(onMismatch: (m: MismatchResult) => void, onNeedsReview: () => void) {
   const qc = useQueryClient();
   const refresh = () => invalidateAfterWrite(qc);
   const sync = useMutation({
@@ -189,6 +192,7 @@ export function useSplitSync(onMismatch: (m: MismatchResult) => void) {
     onSuccess: (res) => {
       if (res.status === 'mismatch') return onMismatch(res);
       refresh();
+      if (res.status === 'needs_review') return onNeedsReview();
       if (res.status === 'synced') toast.info('Already in sync');
       else if (res.status === 'linked')
         toast.success('Synced', { description: 'Existing expense found and linked.' });

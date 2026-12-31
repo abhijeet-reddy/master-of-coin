@@ -1,5 +1,6 @@
 import { ArrowLeftRight, Copy, Pencil, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import type { Transaction } from '@/api/types';
 import { Button, ButtonVariant, IconButton } from '@/ui';
 import { useTxDialogs } from '../hooks/txDialogs';
@@ -12,7 +13,8 @@ export function TxDetailActions({ tx, onDeleted }: { tx: Transaction; onDeleted?
   const dialogs = useTxDialogs();
   const restore = useRestore();
   const [mismatch, setMismatch] = useState<MismatchResult | null>(null);
-  const { sync, resolve } = useSplitSync(setMismatch);
+  const navigate = useNavigate();
+  const { sync, resolve } = useSplitSync(setMismatch, () => void navigate('/transactions/links'));
 
   if (tx.deleted_at) {
     return (

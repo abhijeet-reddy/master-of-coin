@@ -24,9 +24,9 @@ export const RESOURCES: readonly Resource[] = [
     label: 'Transactions',
     covers: {
       [ScopePermission.Read]:
-        'See transactions, transfers, reports, sync jobs and schedules, and check for drift.',
+        'See transactions, transfers, reports, sync jobs and schedules, and check for drift. With People, also find a split on Splitwise and SplitPro.',
       [ScopePermission.Write]:
-        'Add, edit and delete transactions, transfers and schedules, import from a file or bank sync, sync splits, and ignore drift.',
+        'Add, edit and delete transactions, transfers and schedules, import from a file or bank sync, say what to do with a split on Splitwise and SplitPro, and ignore drift.',
     },
   },
   {

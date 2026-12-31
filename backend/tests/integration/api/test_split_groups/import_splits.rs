@@ -30,6 +30,14 @@ fn row(title: &str, amount: &str) -> Value {
 fn split(fx: &GroupFixture, title: &str, amount: &str, shares: &[&str]) -> Value {
     let mut row = row(title, amount);
     row["splits"] = splits(fx, shares);
+    row["split_links"] = NEW_ENTRY.clone();
+    row
+}
+
+/// A split from a client that doesn't say what to do with it on the provider.
+fn unstated(fx: &GroupFixture, title: &str, amount: &str, shares: &[&str]) -> Value {
+    let mut row = split(fx, title, amount, shares);
+    row.as_object_mut().unwrap().remove("split_links");
     row
 }
 
@@ -363,51 +371,33 @@ async fn test_a_bank_import_lists_its_provider_entries_first() {
 
 /// An entry like it is already there with other shares: nobody overwrites it unasked.
 #[tokio::test]
-async fn test_an_import_leaves_a_different_provider_entry_alone() {
+async fn test_an_import_that_states_nothing_sends_nothing() {
     let fx = fixture();
     let api = Api::new(&fx).await;
-    let already_there = |amount: &str| {
-        let person = |id: &str, paid: &str, owed: &str| {
-            json!({ "external_user_id": id, "first_name": "Group", "last_name": "Member",
-                    "paid_share": paid, "owed_share": owed })
-        };
-        let users = json!([
-            person(&fx.payer_external_id, amount, "1.00"),
-            person(&fx.member_external_ids[0], "0.00", "1.00"),
-        ]);
-        let mut expense = external_expense(&format!("there-{}", Uuid::new_v4().simple()), users);
-        expense.cost = amount.to_string();
-        fx.stub.seed_expense(expense);
-    };
-    already_there("30.00");
-    already_there("40.00");
     let sync = bank_sync(&fx, &["Bank dinner"]).await;
-    let bank = bank_import(sync, &[split(&fx, "Bank dinner", "-30.00", &["10.00"])]);
-    let file = file_import(&fx, &[split(&fx, "File dinner", "-40.00", &["10.00"])]);
-
+    let bank = bank_import(sync, &[unstated(&fx, "Bank dinner", "-30.00", &["10.00"])]);
     assert_status(&api.send(&bank, Some("ask")).await, 202);
     let (_, report) = work(&fx).await;
-    assert_eq!(
-        outcomes(&report),
-        [("Bank dinner", "created", MISMATCH_KEPT)]
+    assert_eq!(outcomes(&report), [("Bank dinner", "created", "")]);
+
+    let file = file_import(&fx, &[unstated(&fx, "File dinner", "-30.00", &["10.00"])]);
+    let response = api.send(&file, Some("ask")).await;
+    assert_status(&response, 200);
+    let data = extract_json::<Value>(response)["data"].clone();
+    assert!(
+        data["split_sync_job_id"].is_null(),
+        "nothing to send: {data}"
     );
 
-    assert_status(&api.send(&file, Some("ask")).await, 200);
-    let report = run_queued_sync(&fx).await;
-    assert_eq!(report.items[0].error.as_deref(), Some(MISMATCH_KEPT));
     assert_eq!(sent(&fx.stub), [0; 4]);
-
-    // Trying again must not turn into an overwrite either.
-    let job = background_jobs::table
-        .filter(background_jobs::user_id.eq(fx.user_id))
-        .filter(background_jobs::job_type.eq(JobType::BulkSync))
-        .select(background_jobs::id)
-        .first::<Uuid>(&mut fx.pool.get().unwrap())
-        .unwrap();
-    BackgroundJobRepository::update_completed(&fx.pool, job, json!(report)).unwrap();
-    let retry = call(Method::POST, format!("/sync/{job}/retry"), json!(null));
-    assert_status(&api.send(&retry, Some("ask")).await, 202);
-    assert_eq!(last_job_input(&fx).unwrap()["keep_mismatches"], true);
+    let list = call(Method::GET, "/split-links", json!(null));
+    let waiting: Vec<Value> = extract_json(api.send(&list, None).await);
+    let mut titles: Vec<&str> = waiting
+        .iter()
+        .map(|w| w["title"].as_str().unwrap())
+        .collect();
+    titles.sort();
+    assert_eq!(titles, ["Bank dinner", "File dinner"]);
 }
 
 #[tokio::test]
@@ -471,12 +461,12 @@ async fn test_rows_without_a_linked_person_ask_and_send_nothing() {
     });
     let api = Api::new(&fx).await;
     let sync = bank_sync(&fx, &["Bank"]).await;
-    let bank = bank_import(sync, &[split(&fx, "Bank", "-10.00", &["5.00"])]);
+    let bank = bank_import(sync, &[unstated(&fx, "Bank", "-10.00", &["5.00"])]);
     assert_status(&api.send(&bank, Some("ask")).await, 202);
     assert_eq!(outcomes(&work(&fx).await.1), [("Bank", "created", "")]);
 
     let rows = [
-        split(&fx, "File", "-11.00", &["5.00"]),
+        unstated(&fx, "File", "-11.00", &["5.00"]),
         row("Plain", "-1.00"),
     ];
     let resp = api.send(&file_import(&fx, &rows), Some("ask")).await;

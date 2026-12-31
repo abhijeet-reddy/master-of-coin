@@ -2,12 +2,15 @@
 pub mod auth_helpers;
 pub mod factories;
 pub mod request_helpers;
+pub mod split_choice;
 pub mod test_server;
 
 // Re-export commonly used items
 pub use auth_helpers::*;
 pub use factories::*;
 pub use request_helpers::*;
+#[allow(unused_imports)]
+pub use split_choice::*;
 pub use test_server::*;
 
 use std::sync::OnceLock;

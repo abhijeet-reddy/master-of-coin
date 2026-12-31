@@ -1,6 +1,7 @@
 import { test, expect } from "../../fixtures/test-fixtures";
 import type { Locator, Page } from "@playwright/test";
 import { api } from "../../helpers/api";
+import { openReview } from "../../helpers/import";
 import { createPerson, createTx, tag } from "../../helpers/transactions";
 
 /**
@@ -41,8 +42,8 @@ const answer = (over: object = {}) => ({
   ...over,
 });
 
-/** Open the form with money in from a person who is on Splitwise. */
-async function openSplit(page: Page, title: string, found: () => object) {
+/** A person who is on Splitwise, as far as the web app can tell. */
+async function onSplitwise(page: Page) {
   const person = await createPerson(page, tag("E2E links "));
   const people = await api<{ id: string }[]>(page, "GET", "/people");
   await page.route("**/api/v1/people", (r) =>
@@ -50,6 +51,12 @@ async function openSplit(page: Page, title: string, found: () => object) {
       json: people.map((p) => (p.id === person.id ? { ...p, split_config: config } : p)),
     }),
   );
+  return person;
+}
+
+/** Open the form with money in from a person who is on Splitwise. */
+async function openSplit(page: Page, title: string, found: () => object) {
+  const person = await onSplitwise(page);
   await page.route("**/api/v1/split-matches", (r) =>
     r.fulfill({ json: { rows: [{ key: "form", providers: [found()], not_connected: [] }] } }),
   );
@@ -254,3 +261,113 @@ for (const width of [320, 768, 1280]) {
     });
   });
 }
+
+for (const width of [320, 390, 768, 1280]) {
+  test(`every split of an import gets its own choice at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    const person = await onSplitwise(page);
+    const run = tag("Links ");
+    const titles = ["near", "exact", "new", "plain"].map((t) => `${run} ${t}`);
+    const { dialog } = await openReview(page, titles);
+    const one = { exact: true, reasons: [] };
+    const looks: { title: string; key: string }[][] = [];
+    await page.route("**/api/v1/split-matches", (r) => {
+      const { rows } = r.request().postDataJSON() as { rows: { title: string; key: string }[] };
+      looks.push(rows);
+      const found = (title: string) => {
+        if (title.endsWith("near")) return answer();
+        if (title.endsWith("exact"))
+          return answer({
+            suggestions: [suggestion("2", "Exactly this", one)],
+            preselected: { action: "link", expense_id: "2" },
+          });
+        return answer({ suggestions: [], preselected: { action: "create" } });
+      };
+      const providers = (title: string) => [found(title)];
+      return r.fulfill({
+        json: {
+          rows: rows.map((x) => ({ key: x.key, providers: providers(x.title), not_connected: [] })),
+        },
+      });
+    });
+    let sent: { title: string; split_links?: unknown }[] = [];
+    await page.route("**/api/v1/transactions/bulk-create", (r) => {
+      sent = r.request().postDataJSON().transactions;
+      const data = { created: 4, transfers: 0, failed: 0, transactions: [], errors: [] };
+      return r.fulfill({ json: { success: true, data } });
+    });
+
+    // Split the first three at once: that is one look-up, not three.
+    await dialog.getByRole("checkbox", { name: "Import row 4" }).uncheck();
+    await dialog.getByRole("combobox", { name: "Split selected rows with" }).click();
+    await page.getByRole("option", { name: person.name }).click();
+    await page.keyboard.press("Escape");
+    await dialog.getByRole("button", { name: "Split equally" }).click();
+    await dialog.getByRole("checkbox", { name: "Import row 4" }).check();
+
+    await expect(dialog.getByText("1 split needs a choice on Splitwise.")).toBeVisible();
+    await expect(dialog.getByText("1 linked, 1 new.")).toBeVisible();
+    expect(looks.map((rows) => rows.length)).toEqual([3]);
+    const importAll = dialog.getByRole("button", { name: "Import 4 rows" });
+    await expect(importAll).toBeDisabled();
+    await expect(dialog.getByText("Pick what to do with each split, then import.")).toBeVisible();
+    // What was picked for the user is one line; what is open is not.
+    await expect(dialog.getByText("Links to Exactly this on Splitwise.")).toBeVisible();
+    await expect(dialog.getByRole("radiogroup")).toHaveCount(1);
+
+    await dialog.getByRole("button", { name: "Go to the next one" }).click();
+    const near = dialog.getByRole("radio", { name: /Link to Settle up/ });
+    await expect(near).toBeFocused();
+    await expect(near).toBeInViewport();
+    // On the smallest phones the row and its question don't fit together.
+    if (width > 320) await expect(dialog.getByLabel("Title, row 1")).toBeInViewport();
+    await fits(dialog);
+
+    await near.check();
+    await expect(dialog.getByText("Every split has a choice.")).toBeVisible();
+    await expect(importAll).toBeEnabled();
+    await dialog.getByRole("button", { name: "Done" }).click();
+    await expect(dialog.getByRole("radiogroup")).toHaveCount(0);
+    const change = dialog.getByRole("button", { name: "Change what happens on Splitwise" });
+    await expect(change.first()).toBeFocused();
+    await change.nth(2).click();
+    await dialog.getByRole("radio", { name: /Keep in MOC only/ }).check();
+    await expect(dialog.getByText("2 linked, 1 MOC only.")).toBeVisible();
+
+    await importAll.click();
+    await expect(dialog.getByText("4 transactions imported.")).toBeVisible();
+    const choice = (over: object) => [{ provider_type: "splitwise", ...over, seen: "s1" }];
+    expect(sent.map((r) => r.split_links)).toEqual([
+      choice({ action: "link", expense_id: "1" }),
+      choice({ action: "link", expense_id: "2" }),
+      choice({ action: "local" }),
+      undefined,
+    ]);
+  });
+}
+
+test("an import asks again when Splitwise changed since the review", async ({ page }) => {
+  const person = await onSplitwise(page);
+  const run = tag("Again ");
+  const { dialog } = await openReview(page, [`${run} plain`, `${run} split`]);
+  await page.route("**/api/v1/split-matches", (r) => {
+    const [row] = (r.request().postDataJSON() as { rows: { key: string }[] }).rows;
+    const providers = [answer({ suggestions: [], preselected: { action: "create" } })];
+    return r.fulfill({ json: { rows: [{ key: row.key, providers, not_connected: [] }] } });
+  });
+  await page.route("**/api/v1/transactions/bulk-create", (r) =>
+    r.fulfill({
+      status: 428,
+      json: { error: "Changed", links: [{ ...answer({ seen: "s2" }), title: "x", index: 1, why: "changed" }] },
+    }),
+  );
+  await dialog.getByRole("button", { name: "Split, row 2" }).click();
+  await dialog.getByRole("combobox", { name: /Person 1/ }).click();
+  await page.getByRole("option", { name: person.name }).click();
+  await expect(dialog.getByText("Adds a new entry on Splitwise")).toBeVisible();
+
+  await dialog.getByRole("button", { name: "Import 2 rows" }).click();
+  await expect(dialog.getByText("Something changed on the split provider")).toBeVisible();
+  await expect(dialog.getByRole("radio", { name: /Link to Settle up/ })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Import 2 rows" })).toBeDisabled();
+});

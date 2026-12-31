@@ -191,7 +191,7 @@ async fn execute_push(
 
     // An import whose choice is still open is saved as asked. A push by hand did nothing.
     if status == NEEDS_REVIEW && !keep_mismatches {
-        return Err("Pick what to do with it on the split provider first".to_string());
+        return Err("Pick what to do with it in Links to review".to_string());
     }
     if status == "mismatch" && keep_mismatches {
         return Err(MISMATCH_KEPT.to_string());

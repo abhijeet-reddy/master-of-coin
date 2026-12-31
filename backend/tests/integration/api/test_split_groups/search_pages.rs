@@ -9,7 +9,7 @@ use super::splitpro_repayments::Listing;
 use super::*;
 use axum::{
     Json, Router,
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     routing::{get, post},
 };
@@ -48,12 +48,12 @@ fn forget(fx: &GroupFixture, transaction: Uuid) {
 
 /// Sync again and expect the buried expense to be linked, with nothing new created.
 async fn assert_links_the_buried_one(fx: &GroupFixture, transaction: Uuid) {
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     let wanted = bury(fx);
     forget(fx, transaction);
     let before = fx.stub.searched_offsets().len();
 
-    let result = fx.service.sync_transaction(transaction).await.unwrap();
+    let result = fx.service.send_split(transaction).await.unwrap();
 
     assert_eq!(result["status"], "linked", "{result}");
     assert_eq!(fx.linked_expense_id(transaction), Some(wanted));
@@ -85,7 +85,7 @@ async fn lost_create(provider: SplitProviderType) -> (GroupFixture, Uuid, String
     let fx = fixture(provider);
     let id = add_split(&fx, "-40.00", "20.00");
     fx.stub.lose_create_responses(true);
-    fx.service.sync_transaction(id).await.unwrap_err();
+    fx.service.send_split(id).await.unwrap_err();
     fx.stub.lose_create_responses(false);
     let wanted = bury(&fx);
     (fx, id, wanted)
@@ -102,7 +102,7 @@ async fn test_a_sync_finds_a_lost_create_on_a_later_page() {
             .execute(&mut fx.pool.get().unwrap())
             .unwrap();
 
-        fx.service.sync_transaction(id).await.unwrap();
+        fx.service.send_split(id).await.unwrap();
 
         assert_eq!(fx.linked_expense_id(id), Some(wanted.clone()));
         assert_eq!(fx.stub.created_count(), 1, "{provider}");
@@ -148,7 +148,7 @@ async fn test_a_busy_week_on_splitpro_is_searched_to_the_end() {
         let before = scene.splitpro.saved();
         let id = add_split(&scene.fx, "-40.00", "20.00");
 
-        let result = scene.fx.service.sync_transaction(id).await.unwrap();
+        let result = scene.fx.service.send_split(id).await.unwrap();
 
         assert_eq!(result["status"], "linked", "{listing:?}: {result}");
         let linked = scene.fx.linked_expense_id(id);
@@ -179,6 +179,10 @@ impl Splitwise {
         }
         let page: Vec<&Value> = this.expenses.iter().skip(offset).take(100).collect();
         Ok(Json(json!({ "expenses": page })))
+    }
+
+    async fn one(State(this): State<Arc<Self>>, Path(id): Path<usize>) -> Json<Value> {
+        Json(json!({ "expense": this.expenses[id] }))
     }
 
     async fn create(State(this): State<Arc<Self>>) -> StatusCode {
@@ -212,6 +216,7 @@ impl Splitwise {
         });
         let app = Router::new()
             .route("/get_expenses", get(Self::page))
+            .route("/get_expense/:id", get(Self::one))
             .route("/create_expense", post(Self::create))
             .with_state(this.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -250,7 +255,7 @@ impl Splitwise {
 async fn test_a_busy_week_on_splitwise_is_searched_to_the_end() {
     let (fx, splitwise, id) = Splitwise::busy_week(usize::MAX).await;
 
-    let result = fx.service.sync_transaction(id).await.unwrap();
+    let result = fx.service.send_split(id).await.unwrap();
 
     assert_eq!(result["status"], "linked", "{result}");
     assert_eq!(fx.linked_expense_id(id), Some(OTHERS.to_string()));
@@ -263,7 +268,7 @@ async fn test_a_busy_week_on_splitwise_is_searched_to_the_end() {
 async fn test_a_search_that_fails_halfway_creates_nothing() {
     let (fx, splitwise, id) = Splitwise::busy_week(200).await;
 
-    fx.service.sync_transaction(id).await.unwrap_err();
+    fx.service.send_split(id).await.unwrap_err();
 
     assert_eq!(*splitwise.asked.lock().unwrap(), [0, 100, 200]);
     assert_eq!(*splitwise.creates.lock().unwrap(), 0);

@@ -1,4 +1,5 @@
 // Bank provider types matching backend DTOs
+import type { SplitLinkInput } from './splitLinks';
 import type { ConvertToTransferRequest } from './models';
 import type { BankMatchCandidate } from './statementImport';
 
@@ -125,6 +126,8 @@ export interface BankImportRequest {
     /** Shares are magnitudes; the server signs them. Same rules as on POST /transactions. */
     splits?: Array<{ person_id: string; amount: number }>;
     split_group_id?: string;
+    /** What to do with the split on each provider (#365). */
+    split_links?: SplitLinkInput[];
   }>;
   /** Bank rows to attach to transactions that already exist; nothing is created for these. */
   links: Array<{ external_transaction_id: string; transaction_id: string }>;

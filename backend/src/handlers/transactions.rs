@@ -381,6 +381,7 @@ async fn queue_split_sync(
     let queued = async {
         let ids =
             repositories::transaction::split_with_linked_people(&state.db, transaction_ids).await?;
+        let ids = repositories::split_link_review::without_unanswered(&state.db, ids).await?;
         if ids.is_empty() {
             return Ok(None);
         }
@@ -424,10 +425,8 @@ async fn queue_split_sync(
 
 /// Trigger split sync for a transaction (create, update, or re-sync).
 ///
-/// Uses `sync_transaction()` which:
-/// 1. If already linked → fetches the linked expense and compares
-/// 2. If not linked → searches for matching expenses
-/// 3. Links, creates, or reports mismatch as needed
+/// Carries out what was chosen for each provider. A split nobody chose for is not sent: it
+/// waits in Links to review (#365).
 async fn trigger_split_sync(sync_service: Option<SplitSyncService>, transaction_id: Uuid) {
     if let Some(service) = sync_service {
         match service.sync_after_save(transaction_id).await {

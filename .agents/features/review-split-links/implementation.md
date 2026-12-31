@@ -30,8 +30,8 @@ The list comes with the form, because the form sends people there when a provide
 
 ## Phase 4: Import, and no more automatic links
 
-- [ ] Import review
-- [ ] The sync's own two searches go: nothing links by itself any more
-- [ ] API key page: which permissions the preview needs
-- [ ] Without a stated choice: Links to review (the change for API clients)
-- [ ] `PRINCIPLES.md`, release notes
+- [x] Import review
+- [x] The sync's own two searches go: nothing links by itself any more
+- [x] API key page: which permissions the preview needs
+- [x] Without a stated choice: Links to review (the change for API clients)
+- [x] `PRINCIPLES.md`, release notes (in the pull request)

@@ -184,7 +184,7 @@ async fn test_a_sync_records_a_failed_splitpro_reply_with_accents() {
     let (_log, _guard) = CapturedLog::start(Level::WARN);
 
     // Whether the caller sees an error is the sync's own rule; the record is what counts.
-    let result = service.sync_transaction(transaction).await;
+    let result = service.send_split(transaction).await;
 
     let record = record_for(&fx, transaction, nikil, splitpro_id)
         .unwrap_or_else(|| panic!("the failure must be recorded, got {result:?}"));

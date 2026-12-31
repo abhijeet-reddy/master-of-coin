@@ -874,7 +874,7 @@ async fn test_group_split_pushes_the_mapped_group_id_with_every_member() {
     let transaction = fx.add_group_transaction("Thai massage", "-100.00", "2026-12-01T12:00:00Z");
     let result = fx
         .service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect("Sync should succeed");
 
@@ -933,7 +933,7 @@ async fn test_group_split_reconciles_odd_cents_in_the_pushed_expense() {
     // the retired smaller-half rule and contradicts the assertion below it.)
     let transaction = fx.add_group_transaction("Odd cents", "-100.03", "2026-12-01T12:00:00Z");
     fx.service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect("Sync should succeed");
 
@@ -986,7 +986,7 @@ async fn test_group_member_without_provider_mapping_refuses_the_push() {
         fx.add_group_transaction("Unmapped member", "-100.00", "2026-12-01T12:00:00Z");
     let error = fx
         .service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect_err("A group with an unmapped member must not sync");
 
@@ -1014,7 +1014,7 @@ async fn test_member_absent_from_the_provider_group_is_blocked() {
     let transaction = fx.add_group_transaction("Absent member", "-100.00", "2026-12-01T12:00:00Z");
     let error = fx
         .service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect_err("A member missing from the provider group must block the push");
 
@@ -1047,7 +1047,7 @@ async fn test_owner_absent_from_the_provider_group_is_blocked() {
     let transaction = fx.add_group_transaction("Absent owner", "-100.00", "2026-12-01T12:00:00Z");
     let error = fx
         .service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect_err("The owner missing from the provider group must block the push");
 
@@ -1075,7 +1075,7 @@ async fn test_provider_without_group_listing_blocks_a_mapped_group() {
         fx.add_group_transaction("No group listing", "-100.00", "2026-12-01T12:00:00Z");
     let error = fx
         .service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect_err("An unverifiable group mapping must block the push");
 
@@ -1106,7 +1106,7 @@ async fn test_provider_group_may_contain_people_the_moc_group_does_not() {
     let transaction = fx.add_group_transaction("Extra member", "-100.00", "2026-12-01T12:00:00Z");
     let result = fx
         .service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect("An extra person in the provider group must not block the push");
 
@@ -1217,7 +1217,7 @@ async fn test_group_without_a_provider_mapping_pushes_ungrouped() {
     let transaction = fx.add_group_transaction("Unmapped group", "-60.00", "2026-12-01T12:00:00Z");
     let result = fx
         .service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect("An unmapped group must still sync");
 
@@ -1250,7 +1250,7 @@ async fn test_unmapped_group_with_an_unmapped_member_refuses_like_free_form() {
         fx.add_group_transaction("Convenience group", "-100.00", "2026-12-01T12:00:00Z");
     let error = fx
         .service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect_err("An unmapped member's share must not be dropped from the push");
 
@@ -1276,7 +1276,7 @@ async fn test_clearing_the_group_moves_the_expense_out_of_the_provider_group() {
 
     let transaction = fx.add_group_transaction("Thai massage", "-100.00", "2026-12-01T12:00:00Z");
     fx.service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect("Initial sync should succeed");
     assert_eq!(fx.stub.created_group_ids(), vec![Some(103_140_176_i64)]);
@@ -1337,7 +1337,7 @@ async fn test_an_expense_moc_never_grouped_is_left_in_its_provider_group() {
         None,
         &fx.person_ids[..1],
     );
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     assert_eq!(fx.stub.created_group_ids(), vec![None]);
 
     fx.service.sync_on_update(transaction).await.unwrap();
@@ -1356,7 +1356,7 @@ async fn test_a_record_from_before_the_group_was_remembered_learns_it_on_the_nex
     let fx = setup_group_fixture(GroupFixtureOptions::default());
 
     let transaction = fx.add_group_transaction("Legacy", "-80.00", "2026-12-01T12:00:00Z");
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     {
         // What every row in production looks like before this change.
         use master_of_coin_backend::schema::split_sync_records;
@@ -1413,7 +1413,7 @@ async fn test_validation_follows_the_pushed_rows_not_group_membership() {
 
     let result = fx
         .service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect("A group member with no row on this transaction must not block the push");
     assert_eq!(result["status"], "created");
@@ -1451,7 +1451,7 @@ async fn test_validation_follows_the_pushed_rows_not_group_membership() {
 
     let error = fx
         .service
-        .sync_transaction(second)
+        .send_split(second)
         .await
         .expect_err("A row that would be silently dropped must refuse the push");
     let message = error.to_string();
@@ -1495,7 +1495,7 @@ async fn test_group_split_on_a_gbp_account_pushes_gbp() {
 
     let transaction = fx.add_group_transaction("London dinner", "-80.00", "2026-12-01T12:00:00Z");
     fx.service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect("Sync should succeed");
 
@@ -1528,7 +1528,7 @@ async fn test_collision_fix_still_holds_for_group_transactions() {
     let first = fx.add_group_transaction("KLIA Ekspres", "-39.20", "2026-10-03T12:00:00Z");
     let first_result = fx
         .service
-        .sync_transaction(first)
+        .send_split(first)
         .await
         .expect("First sync should succeed");
     assert_eq!(first_result["status"], "created");
@@ -1536,7 +1536,7 @@ async fn test_collision_fix_still_holds_for_group_transactions() {
     let second = fx.add_group_transaction("KLIA Ekspres", "-39.20", "2026-10-04T12:00:00Z");
     let second_result = fx
         .service
-        .sync_transaction(second)
+        .send_split(second)
         .await
         .expect("Second sync should succeed");
 
@@ -1573,7 +1573,7 @@ async fn test_group_transaction_still_matches_its_own_expense() {
 
     let transaction = fx.add_group_transaction("Uno Pizza", "-68.00", "2026-10-03T12:00:00Z");
     fx.service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect("Sync should succeed");
     let own_expense_id = fx
@@ -1611,7 +1611,7 @@ async fn test_editing_a_synced_group_transaction_keeps_the_group_on_the_same_exp
 
     let transaction = fx.add_group_transaction("Thai massage", "-100.00", "2026-12-01T12:00:00Z");
     fx.service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect("Initial sync should succeed");
     let expense_id = fx
@@ -1665,7 +1665,7 @@ async fn test_switching_to_a_disjoint_group_keeps_the_same_expense() {
 
     let transaction = fx.add_group_transaction("Thai massage", "-100.00", "2026-12-01T12:00:00Z");
     fx.service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect("Initial sync should succeed");
     let expense_id = fx
@@ -1892,7 +1892,7 @@ async fn test_emptying_splits_on_a_synced_transaction_is_allowed() {
     // A GROUP transaction, synced.
     let grouped = fx.add_group_transaction("Grouped", "-100.00", "2026-12-01T12:00:00Z");
     fx.service
-        .sync_transaction(grouped)
+        .send_split(grouped)
         .await
         .expect("Initial sync should succeed");
     assert!(fx.linked_expense_id(grouped).is_some());
@@ -1919,7 +1919,7 @@ async fn test_emptying_splits_on_a_synced_transaction_is_allowed() {
         &fx.person_ids[..1],
     );
     fx.service
-        .sync_transaction(free_form)
+        .send_split(free_form)
         .await
         .expect("Free-form sync should succeed");
     assert!(fx.linked_expense_id(free_form).is_some());
@@ -1955,7 +1955,7 @@ async fn test_a_refused_group_push_records_a_failed_sync_record() {
         fx.add_group_transaction("Unmapped member", "-100.00", "2026-12-01T12:00:00Z");
     let error = fx
         .service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect_err("The push must be refused");
 
@@ -1999,7 +1999,7 @@ async fn test_re_push_does_not_shift_the_expense_date() {
 
     let transaction = fx.add_group_transaction("Date check", "-45.00", "2026-12-01T23:30:00Z");
     fx.service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect("Initial sync should succeed");
 
@@ -2034,7 +2034,7 @@ async fn test_removing_a_group_member_leaves_synced_transactions_alone() {
 
     let transaction = fx.add_group_transaction("Thai massage", "-100.00", "2026-12-01T12:00:00Z");
     fx.service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect("Sync should succeed");
 
@@ -3862,7 +3862,7 @@ async fn test_what_a_soft_delete_actually_does_to_the_provider() {
         &fx.person_ids,
     );
     fx.service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect("Initial push must succeed");
     let expense_id = fx.linked_expense_id(transaction).expect("must be linked");
@@ -3917,7 +3917,7 @@ async fn test_what_a_soft_delete_actually_does_to_the_provider() {
 async fn test_restore_undeletes_the_original_splitwise_expense() {
     let fx = setup_group_fixture(GroupFixtureOptions::default());
     let transaction = fx.add_group_transaction("Dinner", "-42.00", "2026-12-01T12:00:00Z");
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     let expense_id = fx.linked_expense_id(transaction).unwrap();
 
     soft_delete(&fx, transaction)
@@ -3966,7 +3966,7 @@ fn splitpro_fixture() -> GroupFixture {
 /// SplitPro has no undelete: restore creates a NEW expense and re-points every record
 /// at it, so no record is left on the deleted one.
 #[tokio::test]
-async fn test_restore_on_splitpro_creates_a_new_expense_and_repoints_the_records() {
+async fn test_restore_on_splitpro_asks_before_adding_a_new_expense() {
     let fx = splitpro_fixture();
     let transaction = fx.add_transaction_with_group(
         "Groceries",
@@ -3975,7 +3975,7 @@ async fn test_restore_on_splitpro_creates_a_new_expense_and_repoints_the_records
         None,
         &fx.person_ids[..2],
     );
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     let old_id = fx.linked_expense_id(transaction).unwrap();
 
     soft_delete(&fx, transaction)
@@ -3997,9 +3997,16 @@ async fn test_restore_on_splitpro_creates_a_new_expense_and_repoints_the_records
     );
     assert_eq!(
         fx.stub.created_count(),
-        2,
-        "restore creates exactly one new expense"
+        1,
+        "a restore adds nothing by itself"
     );
+    for record in sync_records(&fx, transaction) {
+        assert_eq!(record.sync_status, "pending");
+        assert_eq!(record.external_expense_id, None, "that expense is gone");
+    }
+
+    fx.service.send_split(transaction).await.unwrap();
+    assert_eq!(fx.stub.created_count(), 2, "exactly one new expense");
     let records = sync_records(&fx, transaction);
     assert_eq!(records.len(), 2);
     let new_id = records[0].external_expense_id.clone().expect("re-pointed");
@@ -4017,7 +4024,7 @@ async fn test_restore_on_splitpro_creates_a_new_expense_and_repoints_the_records
 async fn test_failed_remote_delete_is_recorded_and_retry_deletes() {
     let fx = setup_group_fixture(GroupFixtureOptions::default());
     let transaction = fx.add_group_transaction("Taxi", "-18.40", "2026-12-01T12:00:00Z");
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     let expense_id = fx.linked_expense_id(transaction).unwrap();
 
     fx.stub.fail_deletes(Some("provider is down"));
@@ -4108,7 +4115,7 @@ fn transaction_exists(fx: &GroupFixture, transaction_id: Uuid) -> bool {
 async fn test_permanent_delete_finishes_an_owed_remote_delete_first() {
     let fx = setup_group_fixture(GroupFixtureOptions::default());
     let transaction = fx.add_group_transaction("Ferry", "-27.60", "2026-12-01T12:00:00Z");
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     let expense_id = fx.linked_expense_id(transaction).unwrap();
 
     fx.stub.fail_deletes(Some("provider is down"));
@@ -4159,7 +4166,7 @@ async fn test_permanent_delete_finishes_an_owed_remote_delete_first() {
 async fn test_permanent_delete_after_a_clean_soft_delete_does_not_delete_again() {
     let fx = setup_group_fixture(GroupFixtureOptions::default());
     let transaction = fx.add_group_transaction("Museum", "-31.20", "2026-12-01T12:00:00Z");
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     let expense_id = fx.linked_expense_id(transaction).unwrap();
     soft_delete(&fx, transaction).await.unwrap();
     assert_eq!(fx.stub.deleted_expense_ids(), vec![expense_id.clone()]);
@@ -4179,7 +4186,7 @@ async fn test_permanent_delete_after_a_clean_soft_delete_does_not_delete_again()
 async fn test_permanent_delete_of_a_live_split_transaction_is_refused() {
     let fx = setup_group_fixture(GroupFixtureOptions::default());
     let transaction = fx.add_group_transaction("Kayak", "-48.30", "2026-12-01T12:00:00Z");
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     let expense_id = fx.linked_expense_id(transaction).unwrap();
 
     let (status, body) = permanent_delete_via_api(&fx, transaction).await;
@@ -4257,7 +4264,7 @@ async fn test_trash_purge_keeps_a_transaction_whose_remote_delete_is_still_owed(
     let _lock = PURGE_LOCK.lock().await;
     let fx = setup_group_fixture(GroupFixtureOptions::default());
     let transaction = fx.add_group_transaction("Gondola", "-39.70", "2026-12-01T12:00:00Z");
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     let expense_id = fx.linked_expense_id(transaction).unwrap();
 
     fx.stub.fail_deletes(Some("provider is down"));
@@ -4311,7 +4318,7 @@ async fn test_trash_purge_after_a_clean_soft_delete_does_not_delete_again() {
     let _lock = PURGE_LOCK.lock().await;
     let fx = setup_group_fixture(GroupFixtureOptions::default());
     let transaction = fx.add_group_transaction("Funicular", "-12.90", "2026-12-01T12:00:00Z");
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     let expense_id = fx.linked_expense_id(transaction).unwrap();
     soft_delete(&fx, transaction).await.unwrap();
     age_in_trash(&fx, transaction);
@@ -4332,7 +4339,7 @@ async fn test_trash_purge_is_all_or_nothing() {
     let _lock = PURGE_LOCK.lock().await;
     let fx = setup_group_fixture(GroupFixtureOptions::default());
     let transaction = fx.add_group_transaction("Cable car", "-22.10", "2026-12-01T12:00:00Z");
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     soft_delete(&fx, transaction).await.unwrap();
     age_in_trash(&fx, transaction);
     let splits_before = split_count(&fx, transaction);
@@ -4369,7 +4376,7 @@ async fn test_trash_purge_is_all_or_nothing() {
 async fn test_failed_undelete_is_recorded_and_retry_restores_the_original() {
     let fx = setup_group_fixture(GroupFixtureOptions::default());
     let transaction = fx.add_group_transaction("Cinema", "-27.50", "2026-12-01T12:00:00Z");
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     let expense_id = fx.linked_expense_id(transaction).unwrap();
     soft_delete(&fx, transaction).await.unwrap();
 
@@ -4420,7 +4427,7 @@ async fn test_failed_undelete_is_recorded_and_retry_restores_the_original() {
 /// A failed SplitPro re-create leaves no record pointing at the deleted expense, and a
 /// retry creates the new one.
 #[tokio::test]
-async fn test_failed_splitpro_recreate_clears_the_dead_id_and_retry_creates() {
+async fn test_a_new_expense_that_fails_after_a_restore_can_be_tried_again() {
     let fx = splitpro_fixture();
     let transaction = fx.add_transaction_with_group(
         "Lunch",
@@ -4429,14 +4436,18 @@ async fn test_failed_splitpro_recreate_clears_the_dead_id_and_retry_creates() {
         None,
         &fx.person_ids[..1],
     );
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     let old_id = fx.linked_expense_id(transaction).unwrap();
     soft_delete(&fx, transaction).await.unwrap();
 
     fx.stub.fail_creates(Some("splitpro unavailable"));
-    let error = restore(&fx, transaction)
+    restore(&fx, transaction).await.unwrap();
+    let error = fx
+        .service
+        .send_split(transaction)
         .await
-        .expect_err("must report the failure");
+        .expect_err("must report the failure")
+        .to_string();
     assert!(error.contains("splitpro unavailable"), "{}", error);
     let records = sync_records(&fx, transaction);
     assert_eq!(records.len(), 1);
@@ -4470,7 +4481,7 @@ async fn test_failed_splitpro_recreate_clears_the_dead_id_and_retry_creates() {
 async fn test_repeat_delete_and_restore_are_no_ops_on_the_provider() {
     let fx = setup_group_fixture(GroupFixtureOptions::default());
     let transaction = fx.add_group_transaction("Bowling", "-55.00", "2026-12-01T12:00:00Z");
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
 
     soft_delete(&fx, transaction).await.unwrap();
     fx.service
@@ -4515,7 +4526,7 @@ async fn test_clearing_the_group_after_a_lost_create_moves_the_expense_out() {
     let transaction = fx.add_group_transaction("Thai massage", "-100.00", "2026-12-01T12:00:00Z");
     fx.stub.lose_create_responses(true);
     fx.service
-        .sync_transaction(transaction)
+        .send_split(transaction)
         .await
         .expect_err("The lost response is reported as a failure");
     fx.stub.lose_create_responses(false);
@@ -4553,7 +4564,7 @@ async fn put_splits(
 async fn test_emptying_splits_deletes_the_remote_expense_once_after_the_commit() {
     let fx = setup_group_fixture(GroupFixtureOptions::default());
     let transaction = fx.add_group_transaction("Shared dinner", "-100.00", "2026-12-01T12:00:00Z");
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     let expense_id = fx.linked_expense_id(transaction).expect("linked");
     assert_eq!(sync_records(&fx, transaction).len(), 4);
 
@@ -4614,7 +4625,7 @@ async fn test_dropping_some_people_updates_the_expense_and_deletes_nothing() {
         None,
         &fx.person_ids[..3],
     );
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     let expense_id = fx.linked_expense_id(transaction).expect("linked");
 
     put_splits(
@@ -4638,7 +4649,7 @@ async fn test_dropping_some_people_updates_the_expense_and_deletes_nothing() {
 async fn test_failed_unsplit_delete_is_recorded_and_retry_deletes() {
     let fx = setup_group_fixture(GroupFixtureOptions::default());
     let transaction = fx.add_group_transaction("Groceries", "-64.20", "2026-12-01T12:00:00Z");
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     let expense_id = fx.linked_expense_id(transaction).expect("linked");
 
     fx.stub.fail_deletes(Some("provider is down"));
@@ -4730,7 +4741,7 @@ async fn test_a_released_expense_that_is_linked_again_is_never_deleted() {
         None,
         &fx.person_ids[..1],
     );
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     let expense_id = fx.linked_expense_id(transaction).expect("linked");
 
     fx.stub.fail_deletes(Some("provider is down"));
@@ -4793,7 +4804,7 @@ async fn test_changing_the_person_updates_the_one_expense_instead_of_orphaning_i
         None,
         &[arpit],
     );
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     let expense_id = fx.linked_expense_id(transaction).expect("linked");
     assert!(expense_user_ids(&fx.stub, &expense_id).contains(&fx.member_external_ids[0]));
 
@@ -4876,7 +4887,7 @@ async fn test_changing_the_person_across_providers_deletes_the_old_expense() {
         None,
         &[arpit],
     );
-    service.sync_transaction(transaction).await.unwrap();
+    service.send_split(transaction).await.unwrap();
     let expense_id = fx.linked_expense_id(transaction).expect("linked");
 
     put_splits(
@@ -4898,6 +4909,8 @@ async fn test_changing_the_person_across_providers_deletes_the_old_expense() {
         "Arpit's expense must be deleted, exactly once"
     );
     assert_eq!(fx.stub.created_count(), 1);
+    assert_eq!(splitpro.created_count(), 0, "Nikil is new there: ask first");
+    service.send_split(transaction).await.unwrap();
     assert_eq!(splitpro.created_count(), 1, "Nikil gets his own expense");
     let records = sync_records(&fx, transaction);
     assert!(
@@ -5024,7 +5037,7 @@ async fn test_a_skip_sync_transaction_synced_by_hand_is_updated_on_edit() {
     let created = transaction_service::create_transaction(&fx.pool, fx.user_id, request)
         .await
         .unwrap();
-    fx.service.sync_transaction(created.id).await.unwrap();
+    fx.service.send_split(created.id).await.unwrap();
     let expense_id = fx.linked_expense_id(created.id).expect("linked by hand");
 
     put_splits(
@@ -5105,7 +5118,7 @@ async fn test_carry_forward_anchors_the_expense_on_a_row_of_its_own_provider() {
         None,
         &[arpit],
     );
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     let expense_id = fx.linked_expense_id(transaction).expect("linked");
 
     put_splits(
@@ -5175,7 +5188,7 @@ async fn test_carry_forward_takes_over_a_record_with_no_expense_id() {
         None,
         &[arpit, bhavna],
     );
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     let expense_id = fx.linked_expense_id(transaction).expect("linked");
 
     // Bhavna's record loses its expense id, as a failed push would leave it.
@@ -5299,7 +5312,7 @@ async fn test_sync_creates_an_expense_on_every_provider() {
         &[arpit, nikil],
     );
 
-    service.sync_transaction(transaction).await.unwrap();
+    service.send_split(transaction).await.unwrap();
 
     assert_eq!(fx.stub.created_count(), 1, "Arpit's Splitwise expense");
     assert_eq!(splitpro.created_count(), 1, "Nikil's SplitPro expense");
@@ -5319,7 +5332,7 @@ async fn test_sync_creates_an_expense_on_every_provider() {
     );
 
     // A second sync finds both expenses in sync and creates nothing.
-    let again = service.sync_transaction(transaction).await.unwrap();
+    let again = service.send_split(transaction).await.unwrap();
     assert_eq!(again["status"], "synced", "{}", again);
     assert_eq!(
         again["providers"].as_array().map(Vec::len),
@@ -5347,7 +5360,7 @@ async fn test_an_edit_across_providers_updates_one_expense_and_creates_the_other
         None,
         &[arpit],
     );
-    service.sync_transaction(transaction).await.unwrap();
+    service.send_split(transaction).await.unwrap();
     let expense_x = fx.linked_expense_id(transaction).expect("linked");
 
     put_splits(
@@ -5361,6 +5374,8 @@ async fn test_an_edit_across_providers_updates_one_expense_and_creates_the_other
     .await
     .expect("A multi-provider edit with no group must be allowed");
     service.sync_on_update(transaction).await.unwrap();
+    assert_eq!(splitpro.created_count(), 0, "Nikil is new there: ask first");
+    service.send_split(transaction).await.unwrap();
 
     assert_eq!(
         fx.stub.updated_expense_ids(),
@@ -5438,7 +5453,7 @@ async fn test_resolving_a_mismatch_pushes_to_the_named_expense_provider() {
         None,
         &[fx.person_ids[2]],
     );
-    service.sync_transaction(warm_up).await.unwrap();
+    service.send_split(warm_up).await.unwrap();
     let transaction = fx.add_transaction_with_group(
         "Two-provider taxi",
         "-306.00",
@@ -5446,7 +5461,7 @@ async fn test_resolving_a_mismatch_pushes_to_the_named_expense_provider() {
         None,
         &[arpit, nikil],
     );
-    service.sync_transaction(transaction).await.unwrap();
+    service.send_split(transaction).await.unwrap();
     let splitwise_expense = record_for(&fx, transaction, arpit, fx.provider_id)
         .and_then(|r| r.external_expense_id)
         .expect("Splitwise expense");
@@ -5508,7 +5523,7 @@ async fn test_an_expense_id_on_both_providers_pushes_both_and_refuses_a_pull() {
         None,
         &[arpit, nikil],
     );
-    service.sync_transaction(transaction).await.unwrap();
+    service.send_split(transaction).await.unwrap();
     let splitwise_expense = record_for(&fx, transaction, arpit, fx.provider_id)
         .and_then(|r| r.external_expense_id)
         .expect("Splitwise expense");
@@ -5560,7 +5575,7 @@ async fn test_bulk_push_resolves_a_mismatch_on_every_provider() {
         None,
         &[fx.person_ids[2]],
     );
-    service.sync_transaction(warm_up).await.unwrap();
+    service.send_split(warm_up).await.unwrap();
     let transaction = fx.add_transaction_with_group(
         "Two-provider bulk",
         "-120.00",
@@ -5568,7 +5583,7 @@ async fn test_bulk_push_resolves_a_mismatch_on_every_provider() {
         None,
         &[arpit, nikil],
     );
-    service.sync_transaction(transaction).await.unwrap();
+    service.send_split(transaction).await.unwrap();
     let splitwise_expense = record_for(&fx, transaction, arpit, fx.provider_id)
         .and_then(|r| r.external_expense_id)
         .expect("Splitwise expense");
@@ -5633,7 +5648,7 @@ async fn test_retrying_a_linked_record_updates_its_expense_instead_of_creating_a
         None,
         &[arpit],
     );
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     let expense_id = fx.linked_expense_id(transaction).expect("linked");
 
     // The record fails the way a failed edit push leaves it: still linked.
@@ -5714,7 +5729,7 @@ async fn test_sync_status_names_each_records_provider_and_link() {
         None,
         &[arpit, nikil],
     );
-    service.sync_transaction(transaction).await.unwrap();
+    service.send_split(transaction).await.unwrap();
 
     let status = sync_status_via_api(&fx, &service, split_id_for(&fx, transaction, arpit)).await;
     let expense = status["external_expense_id"].as_str().expect("linked");
@@ -5748,7 +5763,7 @@ async fn test_retry_sync_answers_with_the_records_provider_and_link() {
         None,
         &[nikil],
     );
-    service.sync_transaction(transaction).await.unwrap();
+    service.send_split(transaction).await.unwrap();
     let record = record_for(&fx, transaction, nikil, splitpro_id).expect("record");
     {
         let mut conn = fx.pool.get().unwrap();
@@ -5793,7 +5808,7 @@ async fn test_sync_status_has_no_link_when_the_splitpro_address_is_unknown() {
         None,
         &[nikil],
     );
-    service.sync_transaction(transaction).await.unwrap();
+    service.send_split(transaction).await.unwrap();
     let split_id = split_id_for(&fx, transaction, nikil);
 
     let no_address = encryption::encrypt_credentials(&json!({"splitpro_user_id": 900001})).unwrap();
@@ -5832,7 +5847,7 @@ async fn test_splitpro_links_use_the_public_address() {
         None,
         &[arpit, nikil],
     );
-    service.sync_transaction(transaction).await.unwrap();
+    service.send_split(transaction).await.unwrap();
     let server = server_with_splitpro_public_url(&service, "https://split.example.com").await;
     let token = fixture_token(&fx);
     let record = record_for(&fx, transaction, nikil, splitpro_id).expect("record");
@@ -5928,7 +5943,7 @@ async fn test_sync_endpoints_treat_another_users_split_as_unknown() {
         None,
         &[arpit],
     );
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     let split = split_id_for(&fx, transaction, arpit);
     let record = record_for(&fx, transaction, arpit, fx.provider_id).expect("record");
     let expense = record.external_expense_id.clone().expect("linked");
@@ -6012,7 +6027,7 @@ async fn test_sync_endpoints_treat_another_users_split_as_unknown() {
 async fn test_retry_sync_of_a_released_record_only_serves_its_owner() {
     let fx = setup_group_fixture(GroupFixtureOptions::default());
     let transaction = fx.add_group_transaction("Released", "-211.50", "2026-12-01T12:00:00Z");
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     let expense = fx.linked_expense_id(transaction).expect("linked");
     put_splits(&fx, transaction, json!([])).await.unwrap();
     let released = released_records(&fx, transaction).remove(0);
@@ -6085,7 +6100,7 @@ async fn test_bulk_push_treats_another_users_transaction_as_unknown() {
         fx.add_transaction_with_group(title, amount, "2026-12-01T12:00:00Z", None, &[arpit])
     };
     let mismatched = add("Mismatched", "-231.00");
-    fx.service.sync_transaction(mismatched).await.unwrap();
+    fx.service.send_split(mismatched).await.unwrap();
     {
         let mut conn = fx.pool.get().unwrap();
         diesel::update(transaction_splits::table.find(split_id_for(&fx, mismatched, arpit)))
@@ -6115,6 +6130,8 @@ async fn test_bulk_push_treats_another_users_transaction_as_unknown() {
     assert!(record_for(&fx, unsynced, arpit, fx.provider_id).is_none());
 
     // The same pushes still work for the owner.
+    fx.service.sync_transaction(unsynced).await.unwrap();
+    choose_new_entry(unsynced);
     let items = [mismatched, unsynced].map(bulk_push).to_vec();
     let report = execute_bulk_sync(&fx.service, &fx.pool, fx.user_id, items).await;
     assert_eq!(report.summary.succeeded, 2, "{:?}", report.items);
@@ -6825,6 +6842,11 @@ async fn test_bulk_sync_reads_provider_groups_once_per_run() {
             provider_type: None,
         })
         .collect();
+    for item in &items {
+        let id = item.transaction_id.unwrap();
+        fx.service.sync_transaction(id).await.unwrap();
+        choose_new_entry(id);
+    }
 
     let report = execute_bulk_sync(&fx.service, &fx.pool, fx.user_id, items).await;
 
@@ -6852,7 +6874,7 @@ async fn test_single_pushes_read_provider_groups_fresh() {
         let transaction =
             fx.add_group_transaction("Grouped single push", amount, "2026-12-02T12:00:00Z");
         fx.service
-            .sync_transaction(transaction)
+            .send_split(transaction)
             .await
             .expect("Sync should succeed");
     }
@@ -6877,7 +6899,7 @@ async fn test_a_failed_group_listing_is_not_cached_for_the_run() {
     for amount in ["-121.00", "-122.00"] {
         let transaction =
             fx.add_group_transaction("Unlistable group", amount, "2026-12-03T12:00:00Z");
-        assert!(run.sync_transaction(transaction).await.is_err());
+        assert!(run.send_split(transaction).await.is_err());
     }
 
     assert_eq!(fx.stub.created_count(), 0);
@@ -7049,7 +7071,7 @@ async fn push_paid_by_others(fx: &GroupFixture, shares: &[(&str, &str)]) -> Uuid
     )
     .await
     .expect("the expense must save");
-    fx.service.sync_transaction(created.id).await.unwrap();
+    fx.service.send_split(created.id).await.unwrap();
     created.id
 }
 
@@ -7248,8 +7270,8 @@ async fn test_trash_names_an_expense_whose_delete_failed_until_it_is_gone() {
     let fx = setup_group_fixture(GroupFixtureOptions::default());
     let transaction = fx.add_group_transaction("Boat", "-262.10", "2026-12-01T12:00:00Z");
     let clean = fx.add_group_transaction("Train", "-262.20", "2026-12-01T12:00:00Z");
-    fx.service.sync_transaction(transaction).await.unwrap();
-    fx.service.sync_transaction(clean).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
+    fx.service.send_split(clean).await.unwrap();
     let expense_id = fx.linked_expense_id(transaction).expect("linked");
     assert!(sync_records(&fx, transaction).len() > 1, "several people");
 
@@ -7298,7 +7320,7 @@ async fn test_trash_names_an_expense_whose_delete_failed_until_it_is_gone() {
 async fn test_trash_names_an_expense_released_before_the_delete() {
     let fx = setup_group_fixture(GroupFixtureOptions::default());
     let transaction = fx.add_group_transaction("Unsplit", "-262.30", "2026-12-01T12:00:00Z");
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
     let expense_id = fx.linked_expense_id(transaction).expect("linked");
     fx.stub.fail_deletes(Some("provider is down"));
     put_splits(&fx, transaction, json!([])).await.unwrap();
@@ -7324,7 +7346,7 @@ async fn test_trash_names_an_expense_released_before_the_delete() {
 async fn test_live_transactions_list_no_remaining_expenses() {
     let fx = setup_group_fixture(GroupFixtureOptions::default());
     let transaction = fx.add_group_transaction("Live", "-262.40", "2026-12-01T12:00:00Z");
-    fx.service.sync_transaction(transaction).await.unwrap();
+    fx.service.send_split(transaction).await.unwrap();
 
     let server = create_test_server_with_split_sync(fx.service.clone()).await;
     let path = "/api/v1/transactions";

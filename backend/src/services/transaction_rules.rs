@@ -435,7 +435,7 @@ impl SplitPlan {
                     .collect()
             })
             .transpose()?;
-        if links.is_empty() {
+        if splits.as_ref().is_none_or(Vec::is_empty) {
             return Ok(splits);
         }
         repositories::split_link_review::store_conn(conn, user_id, transaction.id, Some(&links))?;

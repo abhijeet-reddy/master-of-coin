@@ -48,8 +48,8 @@ async fn test_a_sync_links_a_splitpro_expense_on_the_last_page() {
         let before = scene.splitpro.saved();
         let id = add_split(&scene.fx, "-40.00", "20.00");
 
-        let first = scene.fx.service.sync_transaction(id).await.unwrap();
-        let second = scene.fx.service.sync_transaction(id).await.unwrap();
+        let first = scene.fx.service.send_split(id).await.unwrap();
+        let second = scene.fx.service.send_split(id).await.unwrap();
 
         assert_eq!(first["status"], "linked", "{listing:?}: {first}");
         assert_eq!(second["status"], "synced", "{listing:?}: {second}");
@@ -64,7 +64,7 @@ async fn test_a_drift_check_reads_every_page_of_splitpro_expenses() {
     for listing in [Listing::Whole, Listing::Pages] {
         let scene = scene(listing).await;
         let id = add_split(&scene.fx, "-40.00", "20.00");
-        scene.fx.service.sync_transaction(id).await.unwrap();
+        scene.fx.service.send_split(id).await.unwrap();
 
         let report = check_with(&scene.fx, vec![scene.provider.clone()]).await;
 
@@ -116,7 +116,7 @@ async fn test_a_splitpro_answer_that_cannot_be_read_is_not_an_empty_list() {
 
         let person = scene.fx.person_ids[0];
         let id = add_split(&scene.fx, "-40.00", "20.00");
-        let result = scene.fx.service.sync_transaction(id).await;
+        let result = scene.fx.service.send_split(id).await;
 
         assert_eq!(scene.splitpro.saved(), before, "{listing:?}: {result:?}");
         let record = record_for(&scene.fx, id, person, scene.fx.provider_id)

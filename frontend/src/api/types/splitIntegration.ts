@@ -80,7 +80,7 @@ export interface SplitSyncStatus {
 }
 
 /** Result status from the sync-split endpoint */
-export type SplitSyncResultStatus = 'synced' | 'linked' | 'created' | 'mismatch';
+export type SplitSyncResultStatus = 'synced' | 'linked' | 'created' | 'mismatch' | 'needs_review';
 
 /** User in an external expense */
 export interface ExternalExpenseUser {
@@ -125,9 +125,9 @@ interface SplitSyncMismatchResult extends SplitSyncResultBase {
   external_expense: ExternalExpenseDetail;
 }
 
-/** Non-mismatch response (synced, linked, created) */
+/** Non-mismatch response. `needs_review` did nothing: the user has to pick what to do first. */
 interface SplitSyncOkResult extends SplitSyncResultBase {
-  status: 'synced' | 'linked' | 'created';
+  status: 'synced' | 'linked' | 'created' | 'needs_review';
 }
 
 /** Discriminated union for all sync results */

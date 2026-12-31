@@ -689,6 +689,27 @@ fn test_classify_only_the_provider_without_the_expense_as_missing() {
     assert_eq!(missing_on, [Splitwise, SplitPro]);
 }
 
+/// The people of an expense include the user, who has another id on each provider (#354).
+#[test]
+fn test_classify_names_the_user_on_an_expense_missing_locally() {
+    let mut local = split_across(None, None);
+    local.splits.truncate(1);
+    for (provider, me) in [(Splitwise, "999"), (SplitPro, "888")] {
+        let report = check_across(local.clone(), &[part_on(provider, "1", "15.00")]);
+        let item = &report.missing_on_local[0];
+        assert_eq!(item.own_external_user_id.as_deref(), Some(me));
+        assert_eq!(item.users.len(), 2);
+    }
+
+    // A report from before the user was named can still be read.
+    let report = check_across(local, &[part_on(Splitwise, "1", "15.00")]);
+    let mut stored = serde_json::to_value(&report).unwrap();
+    let item = stored["missing_on_local"][0].as_object_mut().unwrap();
+    item.remove("own_external_user_id").unwrap();
+    let older: DriftReport = serde_json::from_value(stored).unwrap();
+    assert_eq!(older.missing_on_local[0].own_external_user_id, None);
+}
+
 /// Another provider's expense with the id of a deleted one is not the linked expense.
 #[test]
 fn test_classify_does_not_match_an_id_of_the_other_provider() {

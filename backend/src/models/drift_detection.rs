@@ -166,6 +166,9 @@ pub struct MissingOnLocal {
     pub currency_code: String,
     pub date: String,
     pub users: Vec<ExternalSplitInfo>,
+    /// Which of `users` is the user. `None` in reports from before it was named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_external_user_id: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[serde(default)]
     pub unmapped_users: Vec<UnmappedUser>,

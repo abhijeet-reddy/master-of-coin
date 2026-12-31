@@ -153,11 +153,29 @@ describe('a foreign expense someone else paid (#350)', () => {
   });
 
   it('large spend alert', async () => {
+    rates = { INR: '0.03' };
     render(<StatusStrip />, { wrapper: wrap() });
     const alert = await screen.findByRole('link', { name: /Large spend/ });
     await waitFor(() =>
-      expect(seen(alert)).toBe('Large spend Trip to Goa -₹20,000.00 approx. -€200.00')
+      expect(seen(alert)).toBe('Large spend Trip to Goa -₹20,000.00 approx. -€600.00')
     );
+  });
+
+  it('no large spend alert for a small converted amount, nor without a rate (#382)', async () => {
+    const strip = async () => {
+      const { container } = render(<StatusStrip />, { wrapper: wrap() });
+      const asked = () => vi.mocked(apiClient.get).mock.calls.map(([url]) => url);
+      await waitFor(() => expect(asked()).toContain('/exchange-rates/into'));
+      // Let the rates land and the strip draw them.
+      await new Promise((r) => setTimeout(r, 50));
+      return container.textContent;
+    };
+    // 20,000 INR at 0.01 is 200 EUR, under the limit of 500.
+    expect(await strip()).not.toContain('Large spend');
+    cleanup();
+    vi.mocked(apiClient.get).mockClear();
+    rates = {};
+    expect(await strip()).not.toContain('Large spend');
   });
 
   it('trash row', async () => {

@@ -39,12 +39,14 @@ export interface AlertInputs {
   recent?: Transaction[];
   /** Account id to currency, for large-spend amounts. */
   currencyOf?: (accountId: string) => string | undefined;
-  /** Rates into the default currency, for the converted figure of a foreign large spend. */
+  /** The default currency, which `largeSpend` is in. */
+  base: string;
+  /** Rates into `base`, to judge a foreign spend and show its converted figure. */
   rates?: RateTable | null;
   owedToMe?: string | number;
   lastSync?: BackgroundJobSummary | null;
   fmt: Formatters;
-  /** Absolute spend (in the transaction's currency) that counts as large. */
+  /** Absolute spend, converted into `base`, that counts as large. */
   largeSpend?: number;
   /** Budget use (percent) that raises a warning. */
   warnAt?: number;
@@ -70,19 +72,8 @@ export function budgetHealth(b: Budget, warnAt = 80): BudgetHealth | null {
   return BudgetHealth.Ok;
 }
 
-/** `approx. -€200.00` for a foreign amount; nothing without a rate. */
-function equivalent(
-  amount: number,
-  currency: string | undefined,
-  { rates, fmt }: Pick<AlertInputs, 'rates' | 'fmt'>
-): string | undefined {
-  if (!rates || !currency || currency === rates.base) return undefined;
-  const value = convert(amount, currency, rates.base, rates);
-  return value === null ? undefined : `approx. ${fmt.money(value, rates.base)}`;
-}
-
 export function buildAlerts(input: AlertInputs): StripAlert[] {
-  const { fmt, largeSpend = 500, warnAt = 80 } = input;
+  const { fmt, base, largeSpend = 500, warnAt = 80 } = input;
   const out: StripAlert[] = [];
 
   if (input.lastSync?.status === JobStatus.FAILED) {
@@ -122,15 +113,17 @@ export function buildAlerts(input: AlertInputs): StripAlert[] {
   }
 
   for (const t of input.recent ?? []) {
-    const amount = toNumber(t.amount);
-    if (t.transfer_info || !Number.isFinite(amount) || amount > -largeSpend) continue;
+    if (t.transfer_info) continue;
     const currency = txCurrency(t, (id) => input.currencyOf?.(id));
+    // No known currency or no rate: its size can't be judged, so no alert (#382).
+    const inBase = currency ? convert(t.amount, currency, base, input.rates) : null;
+    if (inBase === null || inBase > -largeSpend) continue;
     out.push({
       id: `tx-${t.id}`,
       tone: AlertTone.Info,
       lead: 'Large spend',
-      value: `${t.title} ${fmt.money(amount, currency)}`,
-      tail: equivalent(amount, currency, input),
+      value: `${t.title} ${fmt.money(t.amount, currency)}`,
+      tail: currency === base ? undefined : `approx. ${fmt.money(inBase, base)}`,
       href: `/transactions/${t.id}`,
     });
   }

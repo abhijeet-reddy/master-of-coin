@@ -45,6 +45,7 @@ pub struct TrueLayerProvider {
     client_secret: String,
     environment: TrueLayerEnvironment,
     token_url: String,
+    reauth_url: String,
     data_base_url: String,
 }
 
@@ -155,6 +156,7 @@ impl TrueLayerProvider {
         environment: TrueLayerEnvironment,
     ) -> Self {
         let token_url = format!("{}/connect/token", environment.auth_url());
+        let reauth_url = format!("{}/v1/reauthuri", environment.auth_url());
         let data_base_url = format!("{}/data/v1", environment.api_url());
         Self {
             http_client,
@@ -162,6 +164,7 @@ impl TrueLayerProvider {
             client_secret,
             environment,
             token_url,
+            reauth_url,
             data_base_url,
         }
     }
@@ -169,6 +172,12 @@ impl TrueLayerProvider {
     /// Ask for tokens at `token_url` instead of TrueLayer (for tests)
     pub fn with_token_url(mut self, token_url: impl Into<String>) -> Self {
         self.token_url = token_url.into();
+        self
+    }
+
+    /// Ask for reconnect links at `reauth_url` instead of TrueLayer (for tests)
+    pub fn with_reauth_url(mut self, reauth_url: impl Into<String>) -> Self {
+        self.reauth_url = reauth_url.into();
         self
     }
 
@@ -253,8 +262,9 @@ impl TrueLayerProvider {
 
 /// Read a successful answer from TrueLayer; `what` names it in the error.
 ///
-/// The body holds the user's tokens (#399) or bank data (#406), so no part of it goes into
-/// an error: errors are logged and sent to the browser.
+/// The body holds the user's tokens (#399), bank data (#406) or a link that renews their
+/// consent (#411), so no part of it goes into an error: errors are logged and sent to the
+/// browser.
 async fn read_answer<T: serde::de::DeserializeOwned>(
     response: reqwest::Response,
     what: &str,
@@ -511,7 +521,6 @@ impl BankProvider for TrueLayerProvider {
         // keeps the connection's accounts. It works before expiry and for
         // about 90 days after; outside that TrueLayer refuses and the caller
         // falls back to the first-time flow.
-        let url = format!("{}/v1/reauthuri", self.environment.auth_url());
         let body = serde_json::json!({
             "response_type": "code",
             "refresh_token": refresh_token,
@@ -521,19 +530,18 @@ impl BankProvider for TrueLayerProvider {
 
         let response = self
             .http_client
-            .post(&url)
+            .post(&self.reauth_url)
             .json(&body)
             .send()
             .await
             .map_err(|e| BankProviderError::NetworkError(e.to_string()))?;
 
         let status = response.status();
-        let text = response
-            .text()
-            .await
-            .unwrap_or_else(|_| "Failed to read response body".to_string());
-
         if !status.is_success() {
+            let text = response
+                .text()
+                .await
+                .unwrap_or_else(|_| "Failed to read response body".to_string());
             return Err(BankProviderError::ApiError(format!(
                 "Reauth link refused: HTTP {}: {}",
                 status, text
@@ -544,13 +552,10 @@ impl BankProvider for TrueLayerProvider {
         struct ReauthUriResponse {
             result: Option<String>,
         }
-        serde_json::from_str::<ReauthUriResponse>(&text)
-            .ok()
-            .and_then(|r| r.result)
-            .filter(|u| !u.is_empty())
-            .ok_or_else(|| {
-                BankProviderError::InvalidResponse(format!("No reauth link (body: {})", text))
-            })
+        let answer: ReauthUriResponse = read_answer(response, "reconnect").await?;
+        answer.result.filter(|u| !u.is_empty()).ok_or_else(|| {
+            BankProviderError::InvalidResponse("TrueLayer's reconnect answer held no link".into())
+        })
     }
 
     async fn fetch_consent_expiry(

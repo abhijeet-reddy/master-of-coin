@@ -528,6 +528,46 @@ impl SplitProProvider {
         }
     }
 
+    /// Every expense between the user and this friend, newest first.
+    ///
+    /// SplitPro 2.2 answers with pages, `{ items, nextCursor }`, and older ones with the whole
+    /// list. Any other answer is an error: read as "no expenses", it made a sync create an
+    /// expense that was already there (#392).
+    async fn expenses_with_friend(
+        &self,
+        credentials: &Value,
+        friend_id: i64,
+    ) -> Result<Vec<Value>, SplitProviderError> {
+        const PROCEDURE: &str = "expense.getExpensesWithFriend";
+        let invalid =
+            |what: &str| SplitProviderError::InvalidResponse(format!("{PROCEDURE} {what}"));
+
+        let mut expenses = Vec::new();
+        let mut input = json!({ "friendId": friend_id });
+        loop {
+            let mut page = match self.query(credentials, PROCEDURE, input.clone()).await? {
+                Value::Array(all) => return Ok(all),
+                Value::Object(page) => page,
+                _ => Default::default(),
+            };
+            let Some(Value::Array(items)) = page.remove("items") else {
+                return Err(invalid(
+                    "answered with neither a list nor a page of expenses",
+                ));
+            };
+            expenses.extend(items);
+
+            let next = match page.remove("nextCursor") {
+                None | Some(Value::Null) => return Ok(expenses),
+                Some(next) => next,
+            };
+            if input["cursor"] == next {
+                return Err(invalid("sent the same page twice"));
+            }
+            input["cursor"] = next;
+        }
+    }
+
     fn parse_friend_id(friend_id: &str) -> Result<i64, SplitProviderError> {
         friend_id.parse().map_err(|_| {
             SplitProviderError::ConfigurationError("Invalid friend_id format".to_string())
@@ -876,31 +916,13 @@ impl SplitProvider for SplitProProvider {
         let mut positions: HashMap<String, usize> = HashMap::new();
 
         for fid in &friend_ids {
-            let input = json!({ "friendId": *fid });
-
-            let response = self
-                .make_query_request(
-                    &base_url,
-                    &session_token,
-                    "expense.getExpensesWithFriend",
-                    &input,
-                    &[],
-                )
-                .await?;
-
-            let data = superjson::decode_response(&response).ok_or_else(|| {
-                SplitProviderError::InvalidResponse("Failed to decode tRPC response".to_string())
-            })?;
-
-            if let Some(expenses_array) = data.as_array() {
-                for expense in expenses_array.iter().filter_map(Self::parse_expense) {
-                    match positions.get(&expense.external_expense_id) {
-                        Some(&position) => Self::add_people(&mut all_expenses[position], expense),
-                        None => {
-                            positions
-                                .insert(expense.external_expense_id.clone(), all_expenses.len());
-                            all_expenses.push(expense);
-                        }
+            let listing = self.expenses_with_friend(credentials, *fid).await?;
+            for expense in listing.iter().filter_map(Self::parse_expense) {
+                match positions.get(&expense.external_expense_id) {
+                    Some(&position) => Self::add_people(&mut all_expenses[position], expense),
+                    None => {
+                        positions.insert(expense.external_expense_id.clone(), all_expenses.len());
+                        all_expenses.push(expense);
                     }
                 }
             }
@@ -914,7 +936,7 @@ impl SplitProvider for SplitProProvider {
             all_expenses.retain(|e| e.date.as_str() <= before);
         }
 
-        // SplitPro always sends everything, so the page is cut here
+        // Everything was read above, so the page is cut here
         let mut page = ExpensePage::cut_from(all_expenses, limit, offset);
 
         // Someone who isn't in any listing read above is only named by the expense itself
@@ -1048,15 +1070,11 @@ impl SplitProvider for SplitProProvider {
     ) -> Result<Vec<SharedExpense>, SplitProviderError> {
         let user_id = Self::get_splitpro_user_id(credentials)?;
         let friend_id = Self::parse_friend_id(friend_id)?;
-        self.query_list(
-            credentials,
-            "expense.getExpensesWithFriend",
-            json!({ "friendId": friend_id }),
-        )
-        .await?
-        .iter()
-        .filter_map(|expense| Self::shared_expense(expense, user_id, friend_id).transpose())
-        .collect()
+        self.expenses_with_friend(credentials, friend_id)
+            .await?
+            .iter()
+            .filter_map(|expense| Self::shared_expense(expense, user_id, friend_id).transpose())
+            .collect()
     }
 
     async fn get_shared_expense(

@@ -6,10 +6,11 @@
 
 use super::*;
 use master_of_coin_backend::services::split_provider::{SplitProProvider, SplitProviderError};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tracing::Level;
+use tracing::subscriber::NoSubscriber;
+use tracing::{Dispatch, Level};
 
 /// Log output kept in memory.
 #[derive(Clone, Default)]
@@ -28,7 +29,13 @@ impl std::io::Write for CapturedLog {
 
 impl CapturedLog {
     /// Capture this thread's log, which is where a `#[tokio::test]` runs its future.
+    ///
+    /// While only one subscriber exists, `tracing` lets the first thread that reaches a log
+    /// line decide for all of them whether it is logged. A test without a subscriber then
+    /// switches it off here too. A second subscriber that is never dropped prevents that.
     pub(super) fn start(level: Level) -> (Self, tracing::subscriber::DefaultGuard) {
+        static SECOND: LazyLock<Dispatch> = LazyLock::new(|| Dispatch::new(NoSubscriber::new()));
+        LazyLock::force(&SECOND);
         let log = Self::default();
         let writer = log.clone();
         let subscriber = tracing_subscriber::fmt()

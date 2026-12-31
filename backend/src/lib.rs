@@ -66,6 +66,7 @@ use services::bank_provider::{BankProviders, all_bank_providers};
 use services::exchange_rate_service::{ExchangeRateProvider, LiveExchangeRateProvider};
 use services::external_writes::ExternalWriteMode;
 use services::http_clients::{ProviderClients, build_client};
+use services::investment_provider::{InvestmentProviders, all_investment_providers};
 use services::split_provider::all_providers;
 use services::split_sync_service::SplitSyncService;
 
@@ -87,6 +88,8 @@ pub struct AppState {
     pub provider_clients: ProviderClients,
     /// Configured bank providers
     pub bank_providers: Arc<BankProviders>,
+    /// Brokerage providers
+    pub investment_providers: Arc<InvestmentProviders>,
     /// How this request may write outside Master of Coin (#114)
     pub external_writes: ExternalWriteMode,
 }
@@ -115,6 +118,7 @@ impl AppState {
             all_providers(&provider_clients),
         ));
         let bank_providers = Arc::new(all_bank_providers(&provider_clients));
+        let investment_providers = Arc::new(all_investment_providers(&provider_clients));
 
         Self {
             db,
@@ -123,6 +127,7 @@ impl AppState {
             exchange_rate_provider,
             provider_clients,
             bank_providers,
+            investment_providers,
             external_writes: ExternalWriteMode::default(),
         }
     }

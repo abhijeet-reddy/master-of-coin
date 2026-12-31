@@ -14,8 +14,6 @@ use crate::{
         ConnectInvestmentProviderRequest, InvestmentProviderResponse, NewInvestmentProvider,
     },
     repositories,
-    services::investment_provider::InvestmentProvider,
-    services::investment_provider::Trading212Provider,
     types::AccountType,
     utils::encryption,
 };
@@ -23,7 +21,8 @@ use crate::{
 /// Connect a brokerage provider to an investment account.
 ///
 /// Validates the account is type INVESTMENT, tests the credentials by making
-/// a real API call, encrypts them, and stores the provider record.
+/// a real API call, encrypts them, and stores the provider record. A brokerage account
+/// that already feeds another of the user's accounts is refused (#390).
 ///
 /// POST /api/v1/investment-providers
 pub async fn connect_provider(
@@ -81,9 +80,13 @@ pub async fn connect_provider(
 
     // Test credentials by making a real API call. A rehearsal (#114) leaves it to the real
     // run: it only reads, and the broker allows few calls.
+    let mut external_account_ref = None;
     if state.external_writes.rehearsal().is_none() {
-        let provider = Trading212Provider::new(state.provider_clients.trading212.clone());
-        provider
+        let provider = state
+            .investment_providers
+            .get(&request.provider_type)
+            .ok_or(ApiError::Internal)?;
+        let snapshot = provider
             .get_portfolio_value(&credentials_plain)
             .await
             .map_err(|e| {
@@ -97,6 +100,7 @@ pub async fn connect_provider(
                     e
                 ))
             })?;
+        external_account_ref = snapshot.external_account_ref;
     }
 
     tracing::info!(
@@ -121,6 +125,7 @@ pub async fn connect_provider(
         provider_type: request.provider_type,
         credentials: credentials_stored,
         is_active: true,
+        external_account_ref,
     };
 
     let provider_record =

@@ -21,6 +21,7 @@ use master_of_coin_backend::{
         bank_sync_service,
         exchange_rate_service::LiveExchangeRateProvider,
         http_clients::{ProviderClients, build_client, clients_built_on_this_thread},
+        investment_provider::all_investment_providers,
         split_provider::all_providers,
         split_sync_service::SplitSyncService,
     },
@@ -164,6 +165,7 @@ async fn proxied_server(proxy: &FakeProxy) -> TestServer {
             BankProviderType::TrueLayer,
             Arc::new(truelayer) as _,
         )]));
+        state.investment_providers = Arc::new(all_investment_providers(&clients));
         state.provider_clients = clients;
     })
     .await

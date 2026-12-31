@@ -38,6 +38,7 @@ import {
   type AccountFormValues,
   type BrokerFormValues,
 } from '../forms/accountForm';
+import { portfolioDrift } from '../lib/accountsModel';
 import { rememberBankConnect } from '../lib/bankConnect';
 
 /** People too: a debt is in the currency of the account it was made on, which can be edited. */
@@ -178,21 +179,23 @@ export function useSyncPortfolio(account: Account) {
     refetchInterval: (q) => (isRunning(q.state.data?.status) || !q.state.data ? POLL_MS : false),
   });
   const status = job.data?.status;
+  // The job completes even when the account in it was refused or could not be read.
+  const error = job.data?.error ?? portfolioDrift(job.data?.result, account.id)?.error;
   const handled = useRef<string | null>(null);
   useEffect(() => {
     if (!jobId || !status || isRunning(status) || handled.current === jobId) return;
     handled.current = jobId;
     refreshAccounts(qc, [keys.jobs.all]);
-    if (status === String(JobStatus.COMPLETED)) {
+    if (status === String(JobStatus.COMPLETED) && !error) {
       toast.success('Portfolio synced', { description: `${account.name} is up to date.` });
     } else {
       const id = jobId;
       toast.error('Portfolio sync failed', {
-        description: job.data?.error ?? undefined,
+        description: error ?? undefined,
         action: { label: 'View job', onClick: () => void navigate(`/jobs/portfolio-sync/${id}`) },
       });
     }
-  }, [jobId, status, qc, account.name, job.data?.error, navigate]);
+  }, [jobId, status, qc, account.name, error, navigate]);
   return {
     start: () => start.mutate(),
     syncing: start.isPending || (!!jobId && (isRunning(status) || !status)),

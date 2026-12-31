@@ -21,6 +21,9 @@ pub struct InvestmentProviderRecord {
     pub is_active: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// The brokerage account the key belongs to (see `PortfolioSnapshot`), `None` until a
+    /// sync has read it. Never log it or return it from the API.
+    pub external_account_ref: Option<String>,
 }
 
 #[derive(Debug, Insertable)]
@@ -31,6 +34,7 @@ pub struct NewInvestmentProvider {
     pub provider_type: InvestmentProviderType,
     pub credentials: serde_json::Value,
     pub is_active: bool,
+    pub external_account_ref: Option<String>,
 }
 
 // --- Request DTOs ---
@@ -60,7 +64,7 @@ pub struct InvestmentProviderResponse {
     pub is_active: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
-    // Note: credentials are never exposed in responses for security
+    // Note: credentials and external_account_ref are never exposed in responses for security
 }
 
 impl From<InvestmentProviderRecord> for InvestmentProviderResponse {

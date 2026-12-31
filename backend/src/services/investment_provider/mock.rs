@@ -21,6 +21,8 @@ pub struct MockInvestmentProvider {
     pub invested_amount: f64,
     /// Whether to simulate an error
     pub should_error: bool,
+    /// The brokerage account to report
+    pub external_account_ref: Option<String>,
 }
 
 impl MockInvestmentProvider {
@@ -29,6 +31,7 @@ impl MockInvestmentProvider {
             stock_value,
             invested_amount,
             should_error: false,
+            external_account_ref: None,
         }
     }
 
@@ -37,6 +40,7 @@ impl MockInvestmentProvider {
             stock_value: 0.0,
             invested_amount: 0.0,
             should_error: true,
+            external_account_ref: None,
         }
     }
 }
@@ -62,6 +66,7 @@ impl InvestmentProvider for MockInvestmentProvider {
             invested_amount: BigDecimal::from_str(&format!("{:.2}", self.invested_amount)).unwrap(),
             currency: "EUR".to_string(),
             timestamp: Utc::now(),
+            external_account_ref: self.external_account_ref.clone(),
         })
     }
 }

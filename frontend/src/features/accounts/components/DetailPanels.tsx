@@ -62,7 +62,6 @@ import {
   RECONNECT_STATUS,
   ReconnectReason,
   type Converted,
-  type Drift,
   type ProviderState,
 } from '../lib/accountsModel';
 import { BankDrift } from './BankDrift';
@@ -481,21 +480,31 @@ export function DriftPanel({ account, provider }: { account: Account; provider: 
           {(job) => {
             const d = job ? portfolioDrift(job.result, account.id) : null;
             if (!d) return null;
+            const link = <Link to={`/jobs/portfolio-sync/${job?.job_id ?? ''}`}>View sync</Link>;
+            // A failed sync compared nothing, so there are no figures to show.
+            if (d.error)
+              return (
+                <>
+                  <Notice>{d.error}</Notice>
+                  <p className={styles.note}>{link}</p>
+                </>
+              );
             return (
               <>
-                <DriftBody
-                  drift={d}
-                  currency={cur}
-                  externalLabel="Broker value"
-                  ledgerLabel="Ledger before"
-                  booked={!d.error}
-                />
-                {d.error ? <Notice>{d.error}</Notice> : null}
+                <div className={styles.stack}>
+                  <DriftFigures
+                    drift={d}
+                    currency={cur}
+                    externalLabel="Broker value"
+                    ledgerLabel="Ledger before"
+                  />
+                  <Badge tone={Tone.Pos}>In sync</Badge>
+                </div>
                 <p className={styles.note}>
                   {d.inSync
                     ? 'No adjustment was needed.'
                     : 'The difference was booked as an adjustment.'}{' '}
-                  <Link to={`/jobs/portfolio-sync/${job?.job_id ?? ''}`}>View sync</Link>
+                  {link}
                 </p>
               </>
             );
@@ -512,39 +521,6 @@ export function DriftPanel({ account, provider }: { account: Account; provider: 
         description="Drift compares the ledger with a connected bank or brokerage. This account has neither linked."
       />
     </Panel>
-  );
-}
-
-function DriftBody({
-  drift,
-  currency,
-  externalLabel,
-  ledgerLabel,
-  booked,
-}: {
-  drift: Drift;
-  currency: string;
-  externalLabel: string;
-  ledgerLabel: string;
-  /** The sync already booked the difference, so it is history, not a live mismatch. */
-  booked: boolean;
-}) {
-  return (
-    <div className={styles.stack}>
-      <DriftFigures
-        drift={drift}
-        currency={currency}
-        externalLabel={externalLabel}
-        ledgerLabel={ledgerLabel}
-      />
-      {drift.inSync || booked ? (
-        <Badge tone={Tone.Pos}>In sync</Badge>
-      ) : (
-        <Notice kind={NoticeKind.Warn}>
-          The ledger and the provider disagree. Sync, or look for a missing transaction.
-        </Notice>
-      )}
-    </div>
   );
 }
 

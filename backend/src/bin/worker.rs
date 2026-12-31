@@ -39,7 +39,7 @@ use master_of_coin_backend::services::external_writes::ConfirmedWrites;
 use master_of_coin_backend::services::external_writes::guard::GuardedProvider;
 use master_of_coin_backend::services::http_clients::ProviderClients;
 use master_of_coin_backend::services::investment_provider::{
-    InvestmentProvider, Trading212Provider,
+    InvestmentProvider, all_investment_providers,
 };
 use master_of_coin_backend::services::split_provider::{SplitProvider, all_providers};
 use master_of_coin_backend::services::split_sync_service::SplitSyncService;
@@ -111,7 +111,7 @@ async fn main() {
     tracing::info!("Initialized {} split provider(s)", split_providers.len());
 
     // 6. Initialize investment providers
-    let investment_providers = init_investment_providers(&provider_clients);
+    let investment_providers = all_investment_providers(&provider_clients);
     tracing::info!(
         "Initialized {} investment provider(s)",
         investment_providers.len()
@@ -211,22 +211,6 @@ fn init_split_providers(
     clients: &ProviderClients,
 ) -> HashMap<SplitProviderType, Arc<dyn SplitProvider>> {
     all_providers(clients)
-}
-
-/// Initialize investment providers for portfolio sync jobs
-fn init_investment_providers(
-    clients: &ProviderClients,
-) -> HashMap<InvestmentProviderType, Arc<dyn InvestmentProvider>> {
-    let mut providers: HashMap<InvestmentProviderType, Arc<dyn InvestmentProvider>> =
-        HashMap::new();
-
-    // Register Trading 212 provider
-    let trading212 = Arc::new(Trading212Provider::new(clients.trading212.clone()));
-    providers.insert(InvestmentProviderType::Trading212, trading212);
-
-    // Future investment providers can be added here
-
-    providers
 }
 
 /// Startup recovery: find all RUNNING jobs and mark them as FAILED.

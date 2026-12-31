@@ -27,6 +27,8 @@ use super::types::{InvestmentProviderError, PortfolioSnapshot};
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SummaryResponse {
+    /// Account number, the same for every key of the account
+    id: Option<i64>,
     /// Account primary currency, e.g. "EUR"
     currency: String,
     cash: SummaryCash,
@@ -70,6 +72,56 @@ impl Trading212Provider {
             "demo" => "https://demo.trading212.com",
             _ => "https://live.trading212.com",
         }
+    }
+
+    /// Read the body of an account summary fetched from `environment`.
+    pub fn snapshot_from_summary(
+        body: &str,
+        environment: &str,
+    ) -> Result<PortfolioSnapshot, InvestmentProviderError> {
+        let summary: SummaryResponse = serde_json::from_str(body).map_err(|e| {
+            InvestmentProviderError::InvalidResponse(format!(
+                "Failed to parse Trading 212 summary response: {}",
+                e
+            ))
+        })?;
+
+        // Holdings at market value plus cash already committed to pies;
+        // free cash and anything else in totalValue stay out. This sits
+        // cash.inPies (cents) above the app's Investments tile, by design.
+        let stock_value_f64 = summary.investments.current_value + summary.cash.in_pies;
+
+        let stock_value =
+            BigDecimal::from_str(&format!("{:.2}", stock_value_f64)).map_err(|e| {
+                InvestmentProviderError::InvalidResponse(format!(
+                    "Failed to convert stock value to BigDecimal: {}",
+                    e
+                ))
+            })?;
+
+        let invested_amount =
+            BigDecimal::from_str(&format!("{:.2}", summary.investments.total_cost)).map_err(
+                |e| {
+                    InvestmentProviderError::InvalidResponse(format!(
+                        "Failed to convert invested amount to BigDecimal: {}",
+                        e
+                    ))
+                },
+            )?;
+
+        // Numbers are compared within one environment, named the way `base_url` reads it.
+        let environment = if environment == "demo" {
+            "demo"
+        } else {
+            "live"
+        };
+        Ok(PortfolioSnapshot {
+            stock_value,
+            invested_amount,
+            currency: summary.currency,
+            timestamp: Utc::now(),
+            external_account_ref: summary.id.map(|id| format!("{environment}:{id}")),
+        })
     }
 
     /// Build the Basic Auth header value from API key and secret.
@@ -134,9 +186,9 @@ impl InvestmentProvider for Trading212Provider {
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
             return match status.as_u16() {
-                401 => Err(InvestmentProviderError::AuthenticationFailed(format!(
-                    "Trading 212 returned 401: {}",
-                    body
+                code @ (401 | 403) => Err(InvestmentProviderError::AuthenticationFailed(format!(
+                    "Trading 212 returned {}: {}",
+                    code, body
                 ))),
                 429 => {
                     // TODO: Parse x-ratelimit-reset header for retry timing
@@ -149,42 +201,12 @@ impl InvestmentProvider for Trading212Provider {
             };
         }
 
-        // Parse response
-        let summary: SummaryResponse = response.json().await.map_err(|e| {
+        let body = response.text().await.map_err(|e| {
             InvestmentProviderError::InvalidResponse(format!(
-                "Failed to parse Trading 212 summary response: {}",
+                "Failed to read Trading 212 summary response: {}",
                 e
             ))
         })?;
-
-        // Holdings at market value plus cash already committed to pies;
-        // free cash and anything else in totalValue stay out. This sits
-        // cash.inPies (cents) above the app's Investments tile, by design.
-        let stock_value_f64 = summary.investments.current_value + summary.cash.in_pies;
-
-        let stock_value =
-            BigDecimal::from_str(&format!("{:.2}", stock_value_f64)).map_err(|e| {
-                InvestmentProviderError::InvalidResponse(format!(
-                    "Failed to convert stock value to BigDecimal: {}",
-                    e
-                ))
-            })?;
-
-        let invested_amount =
-            BigDecimal::from_str(&format!("{:.2}", summary.investments.total_cost)).map_err(
-                |e| {
-                    InvestmentProviderError::InvalidResponse(format!(
-                        "Failed to convert invested amount to BigDecimal: {}",
-                        e
-                    ))
-                },
-            )?;
-
-        Ok(PortfolioSnapshot {
-            stock_value,
-            invested_amount,
-            currency: summary.currency,
-            timestamp: Utc::now(),
-        })
+        Self::snapshot_from_summary(&body, environment)
     }
 }

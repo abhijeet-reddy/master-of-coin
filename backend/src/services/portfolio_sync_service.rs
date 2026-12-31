@@ -14,10 +14,13 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use crate::DbPool;
+use crate::models::investment_provider::InvestmentProviderRecord;
 use crate::models::portfolio_sync::{AccountSyncResult, PortfolioSyncReport, PortfolioSyncRequest};
 use crate::models::transaction::NewTransaction;
 use crate::repositories;
-use crate::services::investment_provider::{InvestmentProvider, InvestmentProviderError};
+use crate::services::investment_provider::{
+    InvestmentProvider, InvestmentProviderError, PortfolioSnapshot,
+};
 use crate::types::InvestmentProviderType;
 use crate::utils::encryption;
 
@@ -183,13 +186,14 @@ pub async fn execute_portfolio_sync(
 /// 1. Decrypt credentials
 /// 2. Get provider implementation
 /// 3. Fetch portfolio value with retry
-/// 4. Compare with current balance
-/// 5. Create adjustment transaction if needed
+/// 4. Refuse if an older connection already feeds from the same brokerage account (#390)
+/// 5. Compare with current balance
+/// 6. Create adjustment transaction if needed
 async fn sync_single_account(
     pool: &DbPool,
     providers: &HashMap<InvestmentProviderType, Arc<dyn InvestmentProvider>>,
     user_id: Uuid,
-    inv_provider: &crate::models::investment_provider::InvestmentProviderRecord,
+    inv_provider: &InvestmentProviderRecord,
 ) -> Result<AccountSyncResult, String> {
     // Get account info
     let account = repositories::account::find_by_id(pool, inv_provider.account_id)
@@ -198,15 +202,7 @@ async fn sync_single_account(
 
     let account_name = account.name.clone();
 
-    // Decrypt credentials
-    let encrypted = inv_provider
-        .credentials
-        .get("encrypted")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| "Invalid credentials format".to_string())?;
-
-    let credentials = encryption::decrypt_credentials(encrypted)
-        .map_err(|e| format!("Failed to decrypt credentials: {}", e))?;
+    let credentials = read_credentials(inv_provider)?;
 
     // Get provider implementation
     let provider = providers.get(&inv_provider.provider_type).ok_or_else(|| {
@@ -216,13 +212,52 @@ async fn sync_single_account(
         )
     })?;
 
-    // Fetch portfolio value with retry logic
-    let snapshot = fetch_with_retry(provider.as_ref(), &credentials).await?;
-
     // Calculate current account balance
     let current_balance = repositories::account::calculate_balance(pool, inv_provider.account_id)
         .await
         .map_err(|e| format!("Failed to calculate account balance: {}", e))?;
+
+    let refused = |reason: String| {
+        tracing::warn!(
+            "Not syncing account {}: {}",
+            inv_provider.account_id,
+            reason
+        );
+        AccountSyncResult {
+            account_id: inv_provider.account_id,
+            account_name: account_name.clone(),
+            provider_type: inv_provider.provider_type,
+            previous_balance: format!("{:.2}", current_balance),
+            new_value: format!("{:.2}", current_balance),
+            adjustment_amount: "0.00".to_string(),
+            adjustment_transaction_id: None,
+            status: "failed".to_string(),
+            error: Some(reason),
+        }
+    };
+
+    // A connection already identified is checked before it spends a request: the brokerage
+    // limits them per account.
+    let known = inv_provider.external_account_ref.as_ref();
+    if let Some(own) = known
+        && let Some(reason) = shared_account(pool, provider.as_ref(), inv_provider, own).await
+    {
+        return Ok(refused(reason));
+    }
+
+    // Fetch portfolio value with retry logic
+    let snapshot = fetch_with_retry(provider.as_ref(), &credentials)
+        .await
+        .map_err(|e| fetch_failure(&e))?;
+
+    if known.is_none() {
+        store_external_account(pool, inv_provider.id, &snapshot).await?;
+        if let Some(own) = &snapshot.external_account_ref
+            && let Some(reason) = shared_account(pool, provider.as_ref(), inv_provider, own).await
+        {
+            return Ok(refused(reason));
+        }
+    }
 
     // Compute delta
     let delta = &snapshot.stock_value - &current_balance;
@@ -293,6 +328,111 @@ async fn sync_single_account(
     })
 }
 
+fn read_credentials(inv_provider: &InvestmentProviderRecord) -> Result<serde_json::Value, String> {
+    let encrypted = inv_provider
+        .credentials
+        .get("encrypted")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Invalid credentials format".to_string())?;
+
+    encryption::decrypt_credentials(encrypted)
+        .map_err(|e| format!("Failed to decrypt credentials: {}", e))
+}
+
+/// Keep the brokerage account a key turned out to belong to, for connections made before it
+/// was stored on connect (#390).
+async fn store_external_account(
+    pool: &DbPool,
+    connection_id: Uuid,
+    snapshot: &PortfolioSnapshot,
+) -> Result<(), String> {
+    let Some(external_ref) = &snapshot.external_account_ref else {
+        tracing::warn!("The brokerage gave no account number for connection {connection_id}");
+        return Ok(());
+    };
+    repositories::investment_provider::set_external_account_ref(
+        pool,
+        connection_id,
+        external_ref.clone(),
+    )
+    .await
+    .map_err(|e| format!("Failed to store the brokerage account: {}", e))
+}
+
+/// Why this connection must not sync: an older one of the user's already feeds from
+/// brokerage account `own`, or that could not be ruled out. `None` when it may sync.
+///
+/// An older connection that has never been identified is asked now: a sync of only the
+/// newer account would otherwise write the shared value before the older one next syncs.
+async fn shared_account(
+    pool: &DbPool,
+    provider: &dyn InvestmentProvider,
+    inv_provider: &InvestmentProviderRecord,
+    own: &str,
+) -> Option<String> {
+    let older =
+        match repositories::investment_provider::list_older_feeding(pool, inv_provider).await {
+            Ok(older) => older,
+            Err(e) => return Some(format!("Failed to query investment providers: {}", e)),
+        };
+
+    for (other, name) in older {
+        let external_ref = match &other.external_account_ref {
+            Some(external_ref) => Some(external_ref.clone()),
+            None => match identify(pool, provider, &other).await {
+                Ok(external_ref) => external_ref,
+                Err(e) => {
+                    return Some(format!(
+                        "Couldn't check whether \"{name}\" uses the same Trading 212 account, so \
+                         the balance here was not changed. {e}"
+                    ));
+                }
+            },
+        };
+        if external_ref.as_deref() == Some(own) {
+            return Some(format!(
+                "\"{name}\" already syncs from this Trading 212 account, so the balance here was \
+                 not changed. Disconnect this account and update its value by hand."
+            ));
+        }
+    }
+    None
+}
+
+/// Ask the brokerage which account an older connection belongs to, and store the answer.
+///
+/// `None` when its key no longer works: that connection cannot sync, and must not hold up
+/// the others.
+async fn identify(
+    pool: &DbPool,
+    provider: &dyn InvestmentProvider,
+    other: &InvestmentProviderRecord,
+) -> Result<Option<String>, String> {
+    let credentials = match read_credentials(other) {
+        Ok(credentials) => credentials,
+        Err(e) => {
+            tracing::warn!("Skipping connection {} in the check: {}", other.id, e);
+            return Ok(None);
+        }
+    };
+    match fetch_with_retry(provider, &credentials).await {
+        Ok(snapshot) => {
+            store_external_account(pool, other.id, &snapshot).await?;
+            Ok(snapshot.external_account_ref)
+        }
+        Err(InvestmentProviderError::AuthenticationFailed(_)) => Ok(None),
+        Err(e) => Err(fetch_failure(&e)),
+    }
+}
+
+fn fetch_failure(e: &InvestmentProviderError) -> String {
+    if e.is_retryable() {
+        format!("All retry attempts exhausted: {}", e)
+    } else {
+        format!("Provider error: {}", e)
+    }
+}
+
 /// Wraps a single `get_portfolio_value()` call with exponential backoff retry.
 ///
 /// - Max retries: 3
@@ -302,10 +442,9 @@ async fn sync_single_account(
 async fn fetch_with_retry(
     provider: &dyn InvestmentProvider,
     credentials: &serde_json::Value,
-) -> Result<crate::services::investment_provider::PortfolioSnapshot, String> {
-    let mut last_error: Option<InvestmentProviderError> = None;
-
-    for attempt in 0..=MAX_RETRIES {
+) -> Result<PortfolioSnapshot, InvestmentProviderError> {
+    let mut attempt = 0;
+    loop {
         if attempt > 0 {
             let backoff_secs = 1u64 << (attempt - 1);
             tracing::info!(
@@ -322,7 +461,7 @@ async fn fetch_with_retry(
             Err(e) => {
                 if !e.is_retryable() {
                     tracing::error!("Non-retryable provider error on attempt {}: {}", attempt, e);
-                    return Err(format!("Provider error: {}", e));
+                    return Err(e);
                 }
                 tracing::warn!(
                     "Retryable provider error on attempt {}/{}: {}",
@@ -330,15 +469,11 @@ async fn fetch_with_retry(
                     MAX_RETRIES,
                     e
                 );
-                last_error = Some(e);
+                if attempt == MAX_RETRIES {
+                    return Err(e);
+                }
             }
         }
+        attempt += 1;
     }
-
-    Err(format!(
-        "All retry attempts exhausted: {}",
-        last_error
-            .map(|e| e.to_string())
-            .unwrap_or_else(|| "Unknown error".to_string())
-    ))
 }

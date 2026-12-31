@@ -6,6 +6,7 @@ import { SELECTABLE_TYPES, typeMeta } from '@/lib/accountTypes';
 import { Button, ButtonVariant, Dialog, Field, Input, Select, Switch, Textarea } from '@/ui';
 import { ENV_OPTIONS } from '../forms/accountForm';
 import { useAccountForm } from '../hooks/useAccountForm';
+import { BrokerScopeNotice } from './BrokerScopeNotice';
 import { Notice } from './Notice';
 import styles from './Accounts.module.css';
 
@@ -105,6 +106,7 @@ export function AccountFormDialog({ open, onOpenChange, account, type }: Props) 
         ) : null}
         {f.connecting ? (
           <div className={styles.section}>
+            <BrokerScopeNotice />
             <div className={styles.two}>
               <Field label="API key" required error={errors.api_key?.message}>
                 <Input type="password" autoComplete="off" {...register('api_key')} />

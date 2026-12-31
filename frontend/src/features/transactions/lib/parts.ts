@@ -2,12 +2,16 @@
 import type { Category, Transaction } from '@/api/types';
 import { toNumber } from '@/lib/format';
 
+/** What a transaction, or a part of one, without a category is called. */
+export const UNCATEGORISED_NAME = 'Uncategorised';
+
 type Categories = ReadonlyMap<string, Pick<Category, 'name' | 'color'>>;
 
 export interface PartView {
   id: string;
   name: string;
   color: string | null;
+  uncategorised: boolean;
   /** Without its sign. */
   amount: number;
   note: string | null;
@@ -18,20 +22,38 @@ export const partViews = (tx: Pick<Transaction, 'parts'>, categories: Categories
     const category = p.category_id ? categories.get(p.category_id) : undefined;
     return {
       id: p.id,
-      name: category?.name ?? 'Uncategorised',
+      name: category?.name ?? UNCATEGORISED_NAME,
       color: category?.color || null,
+      uncategorised: !p.category_id,
       amount: Math.abs(toNumber(p.amount)),
       note: p.note?.trim() || null,
     };
   });
 
-/** "Groceries", "Groceries + Grooming", "Groceries + 2 more"; null when uncategorised. */
+/**
+ * Whether a transaction, or a part of it, still needs a category (#369). The same rows as the
+ * "Uncategorised" filter finds, less transfers, which have no category on purpose.
+ */
+export const needsCategory = (
+  tx: Pick<Transaction, 'category_id' | 'parts' | 'transfer_info'>
+): boolean => {
+  if (tx.transfer_info) return false;
+  return tx.parts?.length ? tx.parts.some((p) => !p.category_id) : !tx.category_id;
+};
+
+/**
+ * "Groceries", "Groceries + Grooming", "Groceries + 2 more"; null when uncategorised. A part
+ * without a category is always named, never counted in the "more".
+ */
 export function categoryText(
   tx: Pick<Transaction, 'category_id' | 'parts'>,
   categories: Categories
 ): string | null {
   const names = [...new Set(partViews(tx, categories).map((p) => p.name))];
-  if (names.length > 2) return `${names[0]} + ${names.length - 1} more`;
+  if (names.length > 2) {
+    const first = names.includes(UNCATEGORISED_NAME) ? UNCATEGORISED_NAME : names[0];
+    return `${first} + ${names.length - 1} more`;
+  }
   if (names.length) return names.join(' + ');
   return (tx.category_id && categories.get(tx.category_id)?.name) || null;
 }

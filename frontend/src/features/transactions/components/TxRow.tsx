@@ -3,6 +3,7 @@ import { memo } from 'react';
 import { Checkbox, cx, IconButton, Menu, MenuItem, MenuSeparator, Money, SignDisplay } from '@/ui';
 import { useTxDialogs } from '../hooks/txDialogs';
 import type { LedgerRow } from '../lib/ledger';
+import { UNCATEGORISED_NAME } from '../lib/parts';
 import { TxBadges } from './TxBadges';
 import { TxTile } from './TxTile';
 import styles from './Transactions.module.css';
@@ -36,7 +37,9 @@ export const TxRow = memo(function TxRow({ row, base, selected, onToggle, onOpen
             {title}
           </button>
           <div className={styles.lrMeta}>
-            {row.transfer ? 'Transfer' : (row.categoryText ?? 'Uncategorised')}
+            <span className={row.uncategorised ? styles.metaWarn : undefined}>
+              {row.transfer ? 'Transfer' : (row.categoryText ?? UNCATEGORISED_NAME)}
+            </span>
             <span className={styles.sl} aria-hidden>
               /
             </span>

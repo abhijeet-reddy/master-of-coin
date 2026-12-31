@@ -42,8 +42,10 @@ import {
   rowProblem,
 } from '../../lib/importModel';
 import { accountOptions, categoryOptions, spendingAccounts } from '../../lib/options';
+import { UNCATEGORISED_NAME } from '../../lib/parts';
 import { AlertKind } from '../alertKind';
 import { FormAlert } from '../FormAlert';
+import { Uncategorised } from '../Uncategorised';
 import { BulkSplit } from './BulkSplit';
 import { MatchIcon, MatchPicker } from './MatchPicker';
 import { SplitPicker, SplitToggle } from './SplitPicker';
@@ -416,7 +418,8 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
                         value={r.category_id ?? null}
                         onChange={(v) => imp.edit(r.temp_id, { category_id: v ?? undefined })}
                         options={categoryChoices}
-                        placeholder="Uncategorised"
+                        // Only a row that will become a transaction of its own needs one.
+                        placeholder={on && !moving ? <Uncategorised /> : UNCATEGORISED_NAME}
                         searchPlaceholder="Search categories"
                         clearable
                         disabled={linked}

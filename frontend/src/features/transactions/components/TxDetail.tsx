@@ -26,10 +26,11 @@ import {
   userShare,
   type LedgerContext,
 } from '../lib/ledger';
-import { partViews, type PartView } from '../lib/parts';
+import { partViews, UNCATEGORISED_NAME, type PartView } from '../lib/parts';
 import { SplitSyncBadge } from './SplitSyncBadge';
 import { TxBadges } from './TxBadges';
 import { TxTile } from './TxTile';
+import { Uncategorised } from './Uncategorised';
 import styles from './Transactions.module.css';
 
 const TAPE = [
@@ -125,7 +126,15 @@ export function TxDetail({ tx, ctx }: { tx: Transaction; ctx: LedgerContext }) {
 
       <dl className={styles.kv}>
         <dt>Category</dt>
-        <dd>{row.transfer ? 'Transfer' : (row.categoryText ?? 'Uncategorised')}</dd>
+        <dd>
+          {row.uncategorised ? (
+            <Uncategorised text={row.categoryText} />
+          ) : row.transfer ? (
+            'Transfer'
+          ) : (
+            (row.categoryText ?? UNCATEGORISED_NAME)
+          )}
+        </dd>
         <dt>Account</dt>
         <dd>
           {tx.debt_metadata ? (
@@ -183,7 +192,7 @@ export function TxDetail({ tx, ctx }: { tx: Transaction; ctx: LedgerContext }) {
                 key={p.id}
                 label={
                   <span>
-                    {p.name}
+                    {p.uncategorised ? <Uncategorised /> : p.name}
                     {p.note ? <small className={styles.partNote}>{p.note}</small> : null}
                   </span>
                 }

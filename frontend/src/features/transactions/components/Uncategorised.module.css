@@ -1,0 +1,20 @@
+/* The icon stays beside the words; a label too long for a one-line cell ends in an ellipsis. */
+.label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  color: var(--warn);
+  line-height: 1.3;
+  vertical-align: bottom;
+}
+.label svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+.text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

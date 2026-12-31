@@ -346,6 +346,15 @@
   width: 22px;
   height: 22px;
 }
+/* Still needs a category. The icon and the label say so too, not only the colour. */
+.tileWarn {
+  border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 12%, var(--bg));
+  color: var(--warn);
+}
+.metaWarn {
+  color: var(--warn);
+}
 .lrMain {
   min-width: 0;
 }

@@ -16,7 +16,7 @@ import {
   type Transaction,
 } from '@/api/types';
 import { splitPersonName } from '@/features/transactions/lib/ledger';
-import { categoryText } from '@/features/transactions/lib/parts';
+import { categoryText, needsCategory, UNCATEGORISED_NAME } from '@/features/transactions/lib/parts';
 import { txCurrency } from '@/lib/txCurrency';
 import type { CategoryBreakdownItem, MonthlyTotals, NetWorthPoint } from '@/api/types/analytics';
 import type { PersonWithBalance } from '@/lib/debtCurrency';
@@ -227,7 +227,7 @@ export function budgetRows(budgets: readonly Budget[], today: Date): BudgetRow[]
 
 /* ---------------------------------------------------------------- categories */
 
-export const UNCATEGORISED = 'Uncategorised';
+export const UNCATEGORISED = UNCATEGORISED_NAME;
 
 export interface CategoryShare {
   slices: Slice[];
@@ -372,6 +372,8 @@ export interface ActivityRow {
   accountName: string;
   categoryName: string | null;
   categoryColor: string | null;
+  /** It, or a part of it, still needs a category (#369). */
+  uncategorised: boolean;
   /** First split person's name and how many splits there are. */
   split: { name: string; count: number } | null;
   transferTo: string | null;
@@ -400,6 +402,7 @@ export function activityRows(
       accountName: a?.name ?? 'Unknown account',
       categoryName: t.transfer_info ? 'Transfer' : categoryText(t, cat),
       categoryColor: c?.color || null,
+      uncategorised: needsCategory(t),
       split: splits.length
         ? { name: splitPersonName(splits[0], people), count: splits.length }
         : null,

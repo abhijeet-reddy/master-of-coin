@@ -31,6 +31,7 @@ use crate::services::external_writes::provider_name;
 use crate::services::http_clients::ProviderClients;
 use crate::services::preferences_service;
 use crate::services::split_comparison::{DebtDetails, LocalExpense, is_repayment};
+use crate::services::split_matching::RecentSearches;
 use crate::services::split_provider::{
     CreateExternalExpense, CreateExternalGroup, ExpenseUser, ExternalExpenseDetail, ExternalGroup,
     ExternalGroupMember, SplitProvider, SplitProviderError, UpdateExternalExpense, all_providers,
@@ -66,6 +67,8 @@ pub struct SplitSyncService {
     groups_cache: Option<GroupsCache>,
     /// Keeps syncs of one transaction from overlapping (#198).
     locks: SplitSyncLocks,
+    /// What the match preview read from the providers a moment ago (#365).
+    recent_searches: RecentSearches,
 }
 
 impl SplitSyncService {
@@ -89,6 +92,7 @@ impl SplitSyncService {
             providers: self.providers.clone(),
             groups_cache: Some(Arc::new(Mutex::new(HashMap::new()))),
             locks: self.locks.clone(),
+            recent_searches: self.recent_searches.clone(),
         }
     }
 
@@ -108,6 +112,7 @@ impl SplitSyncService {
             providers: Arc::new(providers),
             groups_cache: None,
             locks: self.locks.clone(),
+            recent_searches: self.recent_searches.clone(),
         }
     }
 
@@ -201,7 +206,12 @@ impl SplitSyncService {
             pool,
             providers: Arc::new(providers),
             groups_cache: None,
+            recent_searches: RecentSearches::default(),
         }
+    }
+
+    pub(crate) fn recent_searches(&self) -> &RecentSearches {
+        &self.recent_searches
     }
 
     /// Sync when ONE split is removed from a transaction that stays alive.
@@ -4910,20 +4920,29 @@ fn combine_provider_results(
 }
 
 /// Every expense with a friend dated within 3 days of `date`, each once.
-///
-/// It reads on to the last page: an expense left unread is one the sync creates again (#403).
 async fn expenses_around(
     provider: &dyn SplitProvider,
     credentials: &serde_json::Value,
     friend_id: Option<&str>,
     date: chrono::DateTime<Utc>,
 ) -> Result<Vec<ExternalExpenseDetail>, SplitProviderError> {
-    let dated_after = (date - chrono::Duration::days(3))
-        .format("%Y-%m-%dT00:00:00Z")
-        .to_string();
-    let dated_before = (date + chrono::Duration::days(3))
-        .format("%Y-%m-%dT23:59:59Z")
-        .to_string();
+    let day = date.date_naive();
+    let window = chrono::Duration::days(3);
+    expenses_between(provider, credentials, friend_id, day - window, day + window).await
+}
+
+/// Every expense with a friend dated from `first` to `last`, both included, each once.
+///
+/// It reads on to the last page: an expense left unread is one the sync creates again (#403).
+pub(crate) async fn expenses_between(
+    provider: &dyn SplitProvider,
+    credentials: &serde_json::Value,
+    friend_id: Option<&str>,
+    first: chrono::NaiveDate,
+    last: chrono::NaiveDate,
+) -> Result<Vec<ExternalExpenseDetail>, SplitProviderError> {
+    let dated_after = first.format("%Y-%m-%dT00:00:00Z").to_string();
+    let dated_before = last.format("%Y-%m-%dT23:59:59Z").to_string();
 
     let mut expenses: Vec<ExternalExpenseDetail> = Vec::new();
     let mut found_ids: HashSet<String> = HashSet::new();

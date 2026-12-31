@@ -21,6 +21,7 @@ pub mod portfolio_sync;
 pub mod preferences;
 pub mod schedules;
 pub mod split_groups;
+pub mod split_matches;
 pub mod split_providers;
 pub mod split_sync;
 pub mod splitpro_integration;

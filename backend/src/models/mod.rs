@@ -23,6 +23,7 @@ pub mod portfolio_sync;
 pub mod schedule;
 pub mod split_group;
 pub mod split_group_config;
+pub mod split_match;
 pub mod split_provider;
 pub mod split_sync_record;
 pub mod transaction;

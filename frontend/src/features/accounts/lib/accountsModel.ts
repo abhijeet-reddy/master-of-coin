@@ -9,7 +9,7 @@ import type {
   InvestmentProvider,
   Transaction,
 } from '@/api/types';
-import type { BankBalanceResponse, BankProvider } from '@/api/types/bankProvider';
+import type { BankBalanceResponse, BankProvider, PendingStatus } from '@/api/types/bankProvider';
 import type { PortfolioSyncReport } from '@/api/types/portfolioSync';
 import { isBankType, isInvestmentType, TYPE_ORDER, typeMeta } from '@/lib/accountTypes';
 import { toNumber } from '@/lib/format';
@@ -424,16 +424,50 @@ export interface Drift {
   inSync: boolean;
 }
 
-/** Ledger against what the bank says. The bank reports in the account's currency. */
-export function bankDrift(
-  ledger: number | string,
-  bank: Pick<BankBalanceResponse, 'current'>
-): Drift {
-  const l = num(ledger);
-  const e = num(bank.current);
-  const difference = e - l;
-  return { ledger: l, external: e, difference, inSync: isZero(difference) };
+/** Ledger against what the bank says. The server compares, leaving pending payments out (#368). */
+export function bankDrift(bank: Pick<BankBalanceResponse, 'current' | 'comparison'>): Drift {
+  return {
+    ledger: num(bank.comparison.ledger),
+    external: num(bank.current),
+    difference: num(bank.comparison.difference),
+    inSync: bank.comparison.status === 'IN_SYNC',
+  };
 }
+
+export const paymentCount = (n: number) => `${n} ${n === 1 ? 'payment' : 'payments'}`;
+
+/** The outcome in words. Never "in sync" unless the server is certain. */
+export function bankVerdict({
+  comparison,
+  pending,
+}: Pick<BankBalanceResponse, 'comparison' | 'pending'>): string {
+  const count = pending.count ?? 0;
+  switch (comparison.status) {
+    case 'IN_SYNC':
+      return count ? `In sync, ${paymentCount(count)} pending` : 'In sync';
+    case 'DIFFERENT':
+      if (count)
+        return 'The ledger and the bank disagree, even without the pending payments. Sync, or look for a missing transaction.';
+      return `The ledger and the bank disagree. Sync, or look for a missing transaction.${
+        pending.status === 'AVAILABLE'
+          ? ''
+          : ' A payment the bank still has pending can cause this too.'
+      }`;
+    case 'UNCERTAIN':
+      if (isZero(num(comparison.difference)))
+        return "The ledger matches the bank's balance, but the bank doesn't say whether that balance counts the pending payments.";
+      return comparison.explained_by_pending
+        ? "The pending payments would explain the whole difference, but the bank doesn't say whether its balance counts them."
+        : "The bank doesn't say whether its balance counts the pending payments, so they may be part of this difference.";
+  }
+}
+
+/** Why there is no pending list, or null when there is one. */
+export const PENDING_MISSING: Record<PendingStatus, string | null> = {
+  AVAILABLE: null,
+  UNSUPPORTED: 'This bank does not share pending payments.',
+  FAILED: 'Pending payments could not be loaded.',
+};
 
 export interface PortfolioDrift extends Drift {
   status: string;

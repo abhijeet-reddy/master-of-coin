@@ -3,9 +3,25 @@ import { lazy, Suspense, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { BankSyncReport } from '@/api/types/bankProvider';
 import { usePreferences } from '@/lib/preferences';
-import { Badge, Button, ButtonVariant, ControlSize, cx, Money, Panel, Stat, StatGroup } from '@/ui';
+import {
+  Badge,
+  Button,
+  ButtonVariant,
+  ControlSize,
+  cx,
+  Money,
+  Panel,
+  Stat,
+  StatGroup,
+  Tone,
+} from '@/ui';
 import { useBankMatches } from '../hooks/useJobQueries';
-import { bankImportPreload, bankTitle, type BankImportPreload } from '../lib/bankImport';
+import {
+  bankImportPreload,
+  bankTitle,
+  newAndPending,
+  type BankImportPreload,
+} from '../lib/bankImport';
 import styles from './Jobs.module.css';
 
 const ImportDialog = lazy(() =>
@@ -67,6 +83,7 @@ export function BankReportPanel({ jobId, report }: { jobId: string; report: Bank
         />
         <Stat label="Fetched" value={s.total_fetched} />
         <Stat label="New" value={s.new_transactions} />
+        {s.pending ? <Stat label="Pending" value={s.pending} /> : null}
         <Stat label="Already imported" value={s.already_imported} />
         {report.balance ? (
           <Stat
@@ -76,6 +93,13 @@ export function BankReportPanel({ jobId, report }: { jobId: string; report: Bank
           />
         ) : null}
       </StatGroup>
+      {report.pending_status === 'UNSUPPORTED' || report.pending_status === 'FAILED' ? (
+        <p className={styles.empty}>
+          {report.pending_status === 'FAILED'
+            ? 'Pending payments could not be loaded.'
+            : 'This bank does not share pending payments.'}
+        </p>
+      ) : null}
       {report.transactions.length === 0 ? (
         <p className={styles.empty}>The bank returned no transactions for this period.</p>
       ) : (
@@ -94,7 +118,13 @@ export function BankReportPanel({ jobId, report }: { jobId: string; report: Bank
               </div>
               <span className={styles.itemEnd}>
                 <Money amount={t.amount} currency={t.currency} />
-                <Badge>{t.already_imported ? 'Imported' : 'New'}</Badge>
+                {t.already_imported ? (
+                  <Badge>Imported</Badge>
+                ) : t.pending ? (
+                  <Badge tone={Tone.Warn}>Pending</Badge>
+                ) : (
+                  <Badge>New</Badge>
+                )}
               </span>
             </li>
           ))}
@@ -108,7 +138,7 @@ export function BankReportPanel({ jobId, report }: { jobId: string; report: Bank
             onOpenChange={setOpen}
             preload={snapshot}
             title="Import bank transactions"
-            description={`${snapshot.rows.length} new from ${report.account_name}. Edit any row before importing; the bank link is kept.`}
+            description={`${newAndPending(snapshot.rows)} from ${report.account_name}. Edit any row before importing; the bank link is kept.`}
           />
         </Suspense>
       ) : null}

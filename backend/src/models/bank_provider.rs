@@ -143,7 +143,70 @@ pub struct BankBalanceResponse {
     pub current: String,
     pub available: Option<String>,
     pub currency: String,
+    /// When the bank data was read. TrueLayer may answer from a cache for up to an hour.
     pub updated_at: DateTime<Utc>,
+    pub pending: BankPending,
+    pub comparison: BankComparison,
+}
+
+/// Whether the bank told us about its pending payments
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PendingStatus {
+    Available,
+    /// This bank never shares them.
+    Unsupported,
+    /// They could not be read this time.
+    Failed,
+}
+
+/// The payments the bank has not settled yet
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BankPending {
+    pub status: PendingStatus,
+    /// NULL unless `status` is AVAILABLE, so "not known" never reads as "none".
+    pub count: Option<usize>,
+    /// NULL when not known, or when a payment is in another currency than the balance.
+    pub total: Option<String>,
+    /// Newest first. NULL when not known, or when the API key may not read transactions.
+    pub payments: Option<Vec<PendingPayment>>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PendingPayment {
+    pub title: String,
+    pub amount: String,
+    pub currency: String,
+    pub date: DateTime<Utc>,
+    /// The transaction in the ledger that already is this payment
+    pub ledger_transaction: Option<LedgerMatch>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LedgerMatch {
+    pub id: Uuid,
+    pub title: String,
+}
+
+/// How the ledger and the bank compare without the pending payments
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ComparisonStatus {
+    InSync,
+    Different,
+    /// The bank's figures don't tell whether its balance counts the pending payments.
+    Uncertain,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BankComparison {
+    pub ledger: String,
+    /// Bank minus ledger, without the pending payments. For UNCERTAIN it is the plain
+    /// difference between the two balances.
+    pub difference: String,
+    pub status: ComparisonStatus,
+    /// UNCERTAIN only: the pending payments would account for the whole difference.
+    pub explained_by_pending: bool,
 }
 
 /// Response for GET /api/v1/bank-providers/:id/accounts (external bank accounts)

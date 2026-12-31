@@ -87,6 +87,36 @@ fn linked_transaction_ids(
         .collect())
 }
 
+/// The live transactions these bank rows of a connection are linked to:
+/// external id -> (transaction, title).
+pub async fn find_links(
+    pool: &DbPool,
+    bank_provider_id: Uuid,
+    external_ids: Vec<String>,
+) -> Result<HashMap<String, (Uuid, String)>, ApiError> {
+    super::in_transaction(pool, "find bank links", move |conn| {
+        Ok(bank_sync_records::table
+            .inner_join(
+                transactions::table.on(transactions::id
+                    .nullable()
+                    .eq(bank_sync_records::transaction_id)),
+            )
+            .filter(bank_sync_records::bank_provider_id.eq(bank_provider_id))
+            .filter(bank_sync_records::external_transaction_id.eq_any(&external_ids))
+            .filter(transactions::deleted_at.is_null())
+            .select((
+                bank_sync_records::external_transaction_id,
+                transactions::id,
+                transactions::title,
+            ))
+            .load::<(String, Uuid, String)>(conn)?
+            .into_iter()
+            .map(|(external_id, id, title)| (external_id, (id, title)))
+            .collect())
+    })
+    .await
+}
+
 /// Title, amount and date of the user's transactions, by id.
 pub async fn describe_transactions(
     pool: &DbPool,

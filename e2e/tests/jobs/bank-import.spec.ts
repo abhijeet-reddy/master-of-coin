@@ -16,7 +16,7 @@ const IMPORT = "22222222-2222-4222-8222-222222222222";
 const TITLES = ["Bakery", "Cinema", "Netflix"];
 const NOW = new Date().toISOString();
 
-async function stub(page: Page) {
+async function stub(page: Page, pending: string[] = []) {
   const [account] = await spendingAccounts(page);
   const report = {
     provider_type: "TRUELAYER",
@@ -34,8 +34,15 @@ async function stub(page: Page) {
       merchant_name: null,
       category: null,
       already_imported: false,
+      pending: pending.includes(title),
     })),
-    summary: { total_fetched: 3, already_imported: 0, new_transactions: 3 },
+    summary: {
+      total_fetched: 3,
+      already_imported: 0,
+      new_transactions: 3 - pending.length,
+      pending: pending.length,
+    },
+    pending_status: "AVAILABLE",
   };
   const base = { created_at: NOW, started_at: NOW, previous_job_id: null };
   const server = {
@@ -178,6 +185,44 @@ test.describe("Bank import job", () => {
     await expect(rows.first()).toContainText("Netflix");
     await expect(rows.first()).toContainText("Its category is gone.");
     await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
+  });
+
+  test("a pending payment is only imported when it is ticked (#368)", async ({
+    authenticatedPage: page,
+  }) => {
+    const errors = collectConsoleErrors(page);
+    await stub(page, ["Cinema"]);
+    await page.goto(`/jobs/bank-sync/${SYNC}`);
+    const listed = page
+      .getByRole("list", { name: "Bank transactions" })
+      .getByRole("listitem")
+      .filter({ hasText: "Cinema" });
+    await expect(listed.getByText("Pending", { exact: true })).toBeVisible();
+
+    await page.getByRole("button", { name: "Review and import 3" }).click();
+    const dialog = page.getByRole("dialog", {
+      name: "Import bank transactions",
+    });
+    await expect(dialog.getByText("2 new, 1 pending from")).toBeVisible();
+    const cinema = dialog.getByRole("checkbox", { name: "Import row 2" });
+    await expect(cinema).not.toBeChecked();
+    await expect(
+      dialog.getByRole("checkbox", { name: "Import row 1" }),
+    ).toBeChecked();
+    await expect(
+      dialog.getByRole("button", { name: "Import 2 rows" }),
+    ).toBeVisible();
+
+    await cinema.click();
+    const sent = page.waitForRequest((r) => r.url().endsWith("/imports"));
+    await dialog.getByRole("button", { name: "Import 3 rows" }).click();
+    const { transactions } = (await sent).postDataJSON() as {
+      transactions: Record<string, unknown>[];
+    };
+    // Sent like any other row.
+    expect(Object.keys(transactions[1])).toEqual(Object.keys(transactions[0]));
+    expect(transactions[1].external_transaction_id).toBe("tx-1");
+    expectNoConsoleErrors(errors);
   });
 
   test("keeps the three steps inside the dialog on a small phone", async ({

@@ -119,7 +119,7 @@ export async function retryBankImport(jobId: string): Promise<StartBankImportRes
 /**
  * Fetch current balance from the bank provider
  * @param id - Bank provider ID
- * @returns Current and available balance
+ * @returns The balance, the payments still pending, and how the ledger compares without them
  */
 export async function getBalance(id: string): Promise<BankBalanceResponse> {
   const response = await apiClient.get<BankBalanceResponse>(`/bank-providers/${id}/balance`);

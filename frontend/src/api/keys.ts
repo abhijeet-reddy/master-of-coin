@@ -72,6 +72,9 @@ export const keys = {
   apiKeys: ['api-keys'] as const,
   integrations: ['integrations'] as const,
   bankProviders: ['bank-providers'] as const,
+  /** Bank balances compared with the ledger; a transaction write can change any of them. */
+  bankBalances: ['bank-providers', 'balance'] as const,
+  bankBalance: (providerId: string) => ['bank-providers', 'balance', providerId] as const,
   investmentProviders: ['investment-providers'] as const,
   /** Every split's sync status; a transaction write can change any of them. */
   splitSync: ['splits'] as const,

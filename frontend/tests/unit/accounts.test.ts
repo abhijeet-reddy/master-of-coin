@@ -20,7 +20,6 @@ import {
   accountsOverview,
   archiveNeedsWarning,
   balanceHistory,
-  bankDrift,
   convertedOf,
   exposure,
   portfolioDrift,
@@ -324,16 +323,6 @@ describe('balanceHistory', () => {
 });
 
 describe('drift', () => {
-  it('bank drift is bank minus ledger', () => {
-    expect(bankDrift(100, { current: '97.5' })).toEqual({
-      ledger: 100,
-      external: 97.5,
-      difference: -2.5,
-      inSync: false,
-    });
-    expect(bankDrift('10', { current: '10.001' }).inSync).toBe(true);
-  });
-
   it('portfolio drift reads this account line', () => {
     const report = {
       total_synced: 1,

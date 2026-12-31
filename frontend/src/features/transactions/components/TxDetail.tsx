@@ -18,14 +18,7 @@ import {
   Tone,
 } from '@/ui';
 import { useRestore } from '../hooks/useTxMutations';
-import {
-  ledgerRow,
-  otherLeg,
-  round2,
-  splitPersonName,
-  userShare,
-  type LedgerContext,
-} from '../lib/ledger';
+import { ledgerRow, otherLeg, splitLines, type LedgerContext } from '../lib/ledger';
 import { partViews, UNCATEGORISED_NAME, type PartView } from '../lib/parts';
 import { SplitSyncBadge } from './SplitSyncBadge';
 import { TxBadges } from './TxBadges';
@@ -51,13 +44,7 @@ export function TxDetail({ tx, ctx }: { tx: Transaction; ctx: LedgerContext }) {
   const account = ctx.accounts.get(tx.account_id);
   const out = row.amount < 0;
   const rate = row.currency !== ctx.base ? rateBetween(row.currency, ctx.base, ctx.rates) : null;
-  const splits = tx.splits ?? [];
-  const mine = splits.length
-    ? userShare(
-        row.amount,
-        splits.map((s) => s.amount)
-      )
-    : 0;
+  const split = splitLines(tx, ctx.people);
   const participants = tx.debt_metadata?.expense_participants ?? [];
   const parts = partViews(tx, ctx.categories);
   const partColor = (p: PartView, i: number) => p.color ?? TAPE[i % TAPE.length];
@@ -205,53 +192,55 @@ export function TxDetail({ tx, ctx }: { tx: Transaction; ctx: LedgerContext }) {
         </section>
       ) : null}
 
-      {splits.length ? (
+      {split ? (
         <section className={styles.sec} aria-labelledby={`split-${tx.id}`}>
           <div className={styles.secHead}>
             <h4 id={`split-${tx.id}`} className={styles.phTitle}>
               Split
             </h4>
-            <span className={styles.micro}>{splits.length + 1} people</span>
+            {split.total !== null ? (
+              <span className={styles.micro}>
+                {split.people} {split.people === 1 ? 'person' : 'people'}
+              </span>
+            ) : null}
           </div>
-          <div className={styles.tape} aria-hidden>
-            <span style={{ ...sw('var(--accent)'), flex: mine }} />
-            {splits.map((s, i) => (
-              <span
-                key={s.id}
-                style={{ ...sw(TAPE[i % TAPE.length]), flex: Math.abs(Number(s.amount)) }}
-              />
-            ))}
-          </div>
+          {split.total !== null ? (
+            <div className={styles.tape} aria-hidden>
+              {split.own ? (
+                <span style={{ ...sw('var(--accent)'), flex: split.own.amount }} />
+              ) : null}
+              {split.others.map((o, i) => (
+                <span key={o.id} style={{ ...sw(TAPE[i % TAPE.length]), flex: o.amount }} />
+              ))}
+            </div>
+          ) : null}
           <dl className={styles.kv}>
-            <dt>
-              <span className={styles.sw} style={sw('var(--accent)')} aria-hidden />
-              You
-            </dt>
-            <dd>
-              <Money amount={mine} currency={row.currency} sign={SignDisplay.Never} />
-            </dd>
-            {splits.map((s, i) => (
+            {split.own ? (
               <SplitLine
-                key={s.id}
-                label={`${splitPersonName(s, ctx.people)} owes you`}
-                color={TAPE[i % TAPE.length]}
+                label={split.own.label}
+                color={split.total !== null ? 'var(--accent)' : undefined}
               >
-                <Money
-                  amount={Math.abs(Number(s.amount))}
-                  currency={row.currency}
-                  sign={SignDisplay.Never}
-                />
-                <SplitSyncBadge splitId={s.id} />
+                <Money amount={split.own.amount} currency={row.currency} sign={SignDisplay.Never} />
+              </SplitLine>
+            ) : null}
+            {split.others.map((o, i) => (
+              <SplitLine
+                key={o.id}
+                label={o.label}
+                color={split.total !== null ? TAPE[i % TAPE.length] : undefined}
+              >
+                <Money amount={o.amount} currency={row.currency} sign={SignDisplay.Never} />
+                <SplitSyncBadge splitId={o.id} />
               </SplitLine>
             ))}
-            <dt className={styles.tot}>Total</dt>
-            <dd className={styles.tot}>
-              <Money
-                amount={round2(Math.abs(row.amount))}
-                currency={row.currency}
-                sign={SignDisplay.Never}
-              />
-            </dd>
+            {split.total !== null ? (
+              <>
+                <dt className={styles.tot}>Total</dt>
+                <dd className={styles.tot}>
+                  <Money amount={split.total} currency={row.currency} sign={SignDisplay.Never} />
+                </dd>
+              </>
+            ) : null}
           </dl>
         </section>
       ) : null}
@@ -326,13 +315,14 @@ function SplitLine({
   children,
 }: {
   label: ReactNode;
-  color: string;
+  /** Its colour in the bar above, when there is one. */
+  color?: string;
   children: ReactNode;
 }) {
   return (
     <>
       <dt>
-        <span className={styles.sw} style={sw(color)} aria-hidden />
+        {color ? <span className={styles.sw} style={sw(color)} aria-hidden /> : null}
         {label}
       </dt>
       <dd>{children}</dd>

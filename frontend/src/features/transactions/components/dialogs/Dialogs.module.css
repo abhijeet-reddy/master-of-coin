@@ -588,6 +588,14 @@
   border-left: 3px solid var(--ink);
   background: var(--panel-2);
 }
+.connect {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.connect > button {
+  max-width: 100%;
+}
 .splitLine {
   display: flex;
   justify-content: space-between;

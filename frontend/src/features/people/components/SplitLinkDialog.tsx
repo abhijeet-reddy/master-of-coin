@@ -47,6 +47,8 @@ export function SplitLinkDialog({ open, onOpenChange, person }: Props) {
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    // React passes it on to the form this can be opened from, which would save that too (#433).
+    e.stopPropagation();
     if (!providerId || !friendId) {
       setError('Choose a provider and a friend');
       return;

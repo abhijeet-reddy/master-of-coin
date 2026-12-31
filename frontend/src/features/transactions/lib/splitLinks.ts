@@ -27,5 +27,5 @@ export function unlinkedWarning(
   if (othersSync) {
     return `${who} ${people.length === 1 ? 'is' : 'are'} not linked to a split provider, so their part will save but not sync. The rest of this split still syncs.`;
   }
-  return `${who} ${people.length === 1 ? 'is' : 'are'} not linked to a split provider, so this transaction will save but not sync. Link them on the People page, or remove them from this split.`;
+  return `${who} ${people.length === 1 ? 'is' : 'are'} not linked to a split provider, so this transaction will save but not sync. Connect them, or remove them from this split.`;
 }

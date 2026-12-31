@@ -371,3 +371,60 @@ test("an import asks again when Splitwise changed since the review", async ({ pa
   await expect(dialog.getByRole("radio", { name: /Link to Settle up/ })).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Import 2 rows" })).toBeDisabled();
 });
+
+for (const width of [320, 1280]) {
+  test(`somebody can be connected from the split at ${width}px (#433)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    const person = await createPerson(page, tag("E2E connect "));
+    const provider = { id: config.split_provider_id, provider_type: "splitwise", is_active: true };
+    await page.route("**/api/v1/integrations/providers", (r) => r.fulfill({ json: [provider] }));
+    await page.route("**/api/v1/integrations/providers/*/friends", (r) =>
+      r.fulfill({
+        json: [{ id: 900002, first_name: person.name, last_name: "", email: null }],
+      }),
+    );
+    let connected = false;
+    const people = await api<{ id: string }[]>(page, "GET", "/people");
+    const mine = () => (connected ? { split_config: config } : {});
+    await page.route("**/api/v1/people", (r) =>
+      r.fulfill({ json: people.map((p) => (p.id === person.id ? { ...p, ...mine() } : p)) }),
+    );
+    await page.route("**/api/v1/people/*/split-config", (r) => {
+      if (r.request().method() === "GET") return r.fulfill({ status: 404, json: { error: "None" } });
+      connected = true;
+      return r.fulfill({ json: { id: "c", person_id: person.id, ...config } });
+    });
+    await page.route("**/api/v1/split-matches", (r) =>
+      r.fulfill({ json: { rows: [{ key: "form", providers: [answer()], not_connected: [] }] } }),
+    );
+    const sent = await watchSaves(page);
+
+    await page.goto("/transactions");
+    await page.getByRole("button", { name: "Add transaction" }).first().click();
+    const form = page.getByRole("dialog", { name: "Add transaction" });
+    await form.getByRole("combobox", { name: "Account" }).click();
+    await page.getByRole("option").first().click();
+    await form.getByLabel("Title").fill("Typed before");
+    await form.getByLabel("Amount").fill("50");
+    await form.getByRole("switch", { name: "Split with others" }).click();
+    await form.getByRole("button", { name: "Add person" }).click();
+    await form.getByRole("combobox", { name: /Person 1/ }).click();
+    await page.getByRole("option", { name: person.name }).click();
+    await form.getByLabel("Owes").fill("20");
+    const connect = form.getByRole("button", { name: `Connect ${person.name}` });
+    await fits(form);
+    await connect.click();
+
+    const link = page.getByRole("dialog", { name: "Link split provider" });
+    await expect(link.getByRole("combobox", { name: "Friend" })).toContainText(person.name);
+    await link.getByRole("button", { name: "Link", exact: true }).click();
+    await expect(link).toBeHidden();
+
+    // The question is there now, what was typed still is, and nothing was saved on the way.
+    await expect(form.getByText("Possible match on Splitwise")).toBeVisible();
+    await expect(connect).toHaveCount(0);
+    await expect(form.getByLabel("Title")).toHaveValue("Typed before");
+    await expect(form.getByLabel("Owes")).toHaveValue("20");
+    expect(sent).toEqual([]);
+  });
+}

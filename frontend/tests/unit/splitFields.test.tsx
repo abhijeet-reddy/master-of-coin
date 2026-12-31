@@ -72,6 +72,13 @@ const GROUPS = [
   },
 ];
 
+// Its own requests are not what is tested here.
+vi.mock('@/features/people/components/SplitLinkDialog', () => ({
+  SplitLinkDialog: ({ person }: { person: { name: string } }) => (
+    <div role="dialog">Link {person.name}</div>
+  ),
+}));
+
 vi.mock('@/features/transactions/hooks/useTxQueries', () => ({
   usePeople: () => ({ data: PEOPLE }),
 }));
@@ -403,7 +410,7 @@ describe('SplitFields, unlinked people (#147)', () => {
     mountWith(free('p1', 'p2'));
     expect(warning()).toBe(
       'Bob is not linked to a split provider, so this transaction will save but not sync. ' +
-        'Link them on the People page, or remove them from this split.'
+        'Connect them, or remove them from this split.'
     );
   });
 
@@ -415,6 +422,13 @@ describe('SplitFields, unlinked people (#147)', () => {
     await waitFor(() => expect(warning()).toContain('Bob is not linked'));
     fireEvent.click(getByLabelText('Remove person 2'));
     await waitFor(() => expect(warning()).toBeNull());
+  });
+
+  it('offers to connect each of them without leaving the form (#433)', () => {
+    const { getByRole, queryByRole } = mountWith(free('p1', 'p2', 'p3'));
+    expect(queryByRole('button', { name: 'Connect Ann' })).toBeNull();
+    fireEvent.click(getByRole('button', { name: 'Connect Cal' }));
+    expect(getByRole('dialog').textContent).toBe('Link Cal');
   });
 
   it('warns when an unlinked group brings in unlinked members', async () => {

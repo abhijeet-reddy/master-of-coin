@@ -20,6 +20,7 @@ mod test_accounts_summary;
 mod test_api_keys;
 mod test_atomic_writes;
 mod test_auth;
+mod test_bank_data_log;
 mod test_bank_import_job;
 mod test_bank_links;
 mod test_bank_providers;

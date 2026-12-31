@@ -79,7 +79,7 @@ async fn assert_no_token(error: ApiError, log: &CapturedLog, logged: &str) {
 }
 
 /// A user with an account. The user is deleted when the guard is dropped.
-async fn user_with_account(name: &str) -> (UserCleanup, Uuid) {
+pub(crate) async fn user_with_account(name: &str) -> (UserCleanup, Uuid) {
     let server = create_test_server().await;
     let auth = register_unique_test_user(&server, name).await;
     let cleanup = UserCleanup {
@@ -90,13 +90,18 @@ async fn user_with_account(name: &str) -> (UserCleanup, Uuid) {
     (cleanup, account.id)
 }
 
-/// A connection whose access token has expired, so its next use refreshes it.
-async fn expired_connection(user_id: Uuid, account_id: Uuid) -> BankProviderRecord {
+/// A connection linked to the bank account `ext-1`. Its access token expires after
+/// `expires_in`; once that has passed, its next use refreshes the token.
+pub(crate) async fn connection(
+    user_id: Uuid,
+    account_id: Uuid,
+    expires_in: Duration,
+) -> BankProviderRecord {
     let pool = get_test_db_pool();
     let creds = json!({
         "access_token": "old-access",
         "refresh_token": "old-refresh",
-        "token_expires_at": (Utc::now() - Duration::hours(1)).to_rfc3339(),
+        "token_expires_at": (Utc::now() + expires_in).to_rfc3339(),
     });
     let encrypted = encryption::encrypt_credentials(&creds).unwrap();
     let record = bank_sync_service::store_connection(&pool, user_id, account_id, json!(encrypted))
@@ -139,7 +144,7 @@ async fn test_an_unreadable_token_answer_on_connect_leaves_no_token() {
 async fn test_an_unreadable_token_answer_on_refresh_leaves_no_token() {
     let (user, account_id) = user_with_account("bank399refresh").await;
     let pool = get_test_db_pool();
-    let record = expired_connection(user.user_id, account_id).await;
+    let record = connection(user.user_id, account_id, Duration::hours(-1)).await;
 
     for body in unreadable_answers() {
         let provider = truelayer_answering(body).await;

@@ -6,6 +6,7 @@ use diesel::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::models::vest::VestResponse;
 use crate::schema::{
     account_value_periods, holding_changes, holdings, market_prices, price_checks,
     price_source_keys,
@@ -92,6 +93,7 @@ pub struct HoldingChange {
     pub cash_amount: BigDecimal,
     pub note: Option<String>,
     pub created_at: DateTime<Utc>,
+    pub vest_id: Option<Uuid>,
 }
 
 #[derive(Debug, Insertable)]
@@ -104,6 +106,7 @@ pub struct NewHoldingChange {
     pub units: BigDecimal,
     pub cash_amount: BigDecimal,
     pub note: Option<String>,
+    pub vest_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Queryable, Selectable, Insertable)]
@@ -321,6 +324,8 @@ pub struct AccountHoldings {
     pub holdings: Vec<HoldingResponse>,
     /// Newest first, those before an earlier switch of the method included.
     pub changes: Vec<HoldingChangeResponse>,
+    /// Units still to arrive, soonest first. In neither `total` nor any balance.
+    pub vests: Vec<VestResponse>,
     /// Whether prices can be fetched at all.
     pub has_price_key: bool,
 }

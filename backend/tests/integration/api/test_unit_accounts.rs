@@ -104,18 +104,18 @@ impl PriceSource for FakeSource {
     }
 }
 
-struct Fixture {
-    server: TestServer,
+pub(super) struct Fixture {
+    pub(super) server: TestServer,
     user: TestUser,
     eodhd: Arc<FakeSource>,
     alpha: Arc<FakeSource>,
 }
 
-fn today() -> NaiveDate {
+pub(super) fn today() -> NaiveDate {
     Utc::now().date_naive()
 }
 
-fn days_ago(days: u64) -> NaiveDate {
+pub(super) fn days_ago(days: u64) -> NaiveDate {
     today() - Days::new(days)
 }
 
@@ -124,7 +124,7 @@ fn last_close() -> NaiveDate {
     last_close_day(HoldingKind::Stock, today())
 }
 
-fn stock(symbol: &str, units: &str, currency: &str) -> Value {
+pub(super) fn stock(symbol: &str, units: &str, currency: &str) -> Value {
     json!({"symbol": symbol, "exchange": "US", "name": format!("{symbol} Inc"), "kind": "STOCK",
            "price_currency": currency, "units": units})
 }
@@ -147,7 +147,7 @@ impl Fixture {
         }
     }
 
-    async fn new(label: &str) -> Self {
+    pub(super) async fn new(label: &str) -> Self {
         let f = Self::without_key(label).await;
         f.add_key("EODHD").await;
         // 50.00 on the last trading day, 40.00 for months before.
@@ -168,7 +168,7 @@ impl Fixture {
         assert_status(&response, 200);
     }
 
-    async fn get(&self, path: &str) -> Value {
+    pub(super) async fn get(&self, path: &str) -> Value {
         let response = self.try_get(path).await;
         assert_status(&response, 200);
         extract_json(response)
@@ -178,7 +178,7 @@ impl Fixture {
         get_authenticated(&self.server, &format!("/api/v1{path}"), self.user.token()).await
     }
 
-    async fn post(&self, path: &str, body: Value) -> TestResponse {
+    pub(super) async fn post(&self, path: &str, body: Value) -> TestResponse {
         post_authenticated(
             &self.server,
             &format!("/api/v1{path}"),
@@ -188,7 +188,7 @@ impl Fixture {
         .await
     }
 
-    async fn put(&self, path: &str, body: Value) -> TestResponse {
+    pub(super) async fn put(&self, path: &str, body: Value) -> TestResponse {
         put_authenticated(
             &self.server,
             &format!("/api/v1{path}"),
@@ -208,7 +208,7 @@ impl Fixture {
     }
 
     /// An account with these holdings; returns its id.
-    async fn account(&self, holdings: Value, cash: &str) -> String {
+    pub(super) async fn account(&self, holdings: Value, cash: &str) -> String {
         let response = self
             .post("/accounts", self.account_body(holdings, cash))
             .await;
@@ -217,26 +217,26 @@ impl Fixture {
     }
 
     /// The account of the issue: 10 units at 50.00 and 25.00 cash.
-    async fn ten_units(&self) -> String {
+    pub(super) async fn ten_units(&self) -> String {
         self.account(json!([stock("NWND", "10", "EUR")]), "25.00")
             .await
     }
 
-    async fn balance(&self, id: &str) -> f64 {
+    pub(super) async fn balance(&self, id: &str) -> f64 {
         self.get(&format!("/accounts/{id}")).await["balance"]
             .as_f64()
             .unwrap()
     }
 
-    async fn holdings(&self, id: &str) -> Value {
+    pub(super) async fn holdings(&self, id: &str) -> Value {
         self.get(&format!("/accounts/{id}/holdings")).await
     }
 
-    async fn holding_id(&self, id: &str) -> String {
+    pub(super) async fn holding_id(&self, id: &str) -> String {
         str_of(&self.holdings(id).await["holdings"][0], "id").to_string()
     }
 
-    async fn change(&self, id: &str, body: Value) -> TestResponse {
+    pub(super) async fn change(&self, id: &str, body: Value) -> TestResponse {
         self.post(&format!("/accounts/{id}/holding-changes"), body)
             .await
     }
@@ -276,14 +276,14 @@ impl Fixture {
         }
     }
 
-    async fn transactions(&self) -> usize {
+    pub(super) async fn transactions(&self) -> usize {
         let list = self.get("/transactions?limit=100").await;
         list.as_array()
             .unwrap_or_else(|| panic!("a list of transactions, got {list}"))
             .len()
     }
 
-    async fn analytics(&self) -> Value {
+    pub(super) async fn analytics(&self) -> Value {
         let year = today().format("%Y");
         json!([
             self.get("/analytics/monthly").await,
@@ -299,7 +299,7 @@ impl Fixture {
     }
 }
 
-fn error_of(response: TestResponse) -> String {
+pub(super) fn error_of(response: TestResponse) -> String {
     str_of(&extract_json::<Value>(response), "error").to_string()
 }
 

@@ -27,6 +27,7 @@ pub mod transfer;
 pub mod unit_value;
 pub mod user;
 pub mod user_preferences;
+pub mod vest;
 
 use diesel::Connection;
 use diesel::PgConnection;

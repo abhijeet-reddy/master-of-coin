@@ -33,7 +33,12 @@ export interface HoldingDraft {
 export function HoldingFields({ draft, cash }: { draft: HoldingDraft; cash?: boolean }) {
   const { value: v, errors, patch } = draft;
   const units = (
-    <Field label="Units you hold" required error={errors.units}>
+    <Field
+      label="Units you hold"
+      required
+      error={errors.units}
+      hint="Enter 0 if nothing has vested yet."
+    >
       <Input
         numeric
         autoComplete="off"

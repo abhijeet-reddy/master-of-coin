@@ -200,6 +200,9 @@ fn api_routes() -> RouteTable {
         .post("/accounts/:id/prices/refresh", ACCOUNTS_WRITE, handlers::prices::refresh)
         .delete("/holdings/:id", ACCOUNTS_WRITE, handlers::holdings::remove)
         .put("/holdings/:id/price", ACCOUNTS_WRITE, handlers::holdings::set_price)
+        .put("/holdings/:id/vests", ACCOUNTS_WRITE, handlers::vests::set_schedule)
+        .get("/vests/due", ACCOUNTS_READ, handlers::vests::due)
+        .post("/vests/:id/answer", ACCOUNTS_WRITE, handlers::vests::answer)
         // These two use up the user's lookups at the price source, so they need write
         .get("/instruments/search", ACCOUNTS_WRITE, handlers::prices::search)
         .get("/instruments/price", ACCOUNTS_WRITE, handlers::prices::price)

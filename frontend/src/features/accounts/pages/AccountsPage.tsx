@@ -25,6 +25,7 @@ import {
 } from '../hooks/useAccountQueries';
 import { accountsOverview } from '../lib/accountsModel';
 import { listSchema } from '../lib/listParams';
+import { VestBanner } from '../components/VestBanner';
 import styles from '../components/Accounts.module.css';
 
 /** `/accounts`: totals, exposure, one group per type, and a collapsed Archived group. */
@@ -56,6 +57,7 @@ function AccountsView() {
         </Button>
       </PageActions>
       <ReconnectBanner />
+      <VestBanner />
       <PanelState
         query={query}
         skeleton={<ListSkeleton />}

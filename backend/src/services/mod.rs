@@ -42,3 +42,4 @@ pub mod transaction_rules;
 pub mod transaction_service;
 pub mod transfer_service;
 pub mod trash_purge_service;
+pub mod vest_service;

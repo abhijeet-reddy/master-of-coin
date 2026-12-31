@@ -23,7 +23,8 @@ use uuid::Uuid;
 
 use crate::errors::ApiError;
 use crate::models::holding::{Holding, HoldingChange, MarketPrice, ValuePeriod};
-use crate::repositories::analytics::AccountDailyTotal;
+use crate::models::vest::Vest;
+use crate::repositories::{analytics::AccountDailyTotal, vest};
 use crate::schema::{
     account_value_periods, accounts, holding_changes, holdings, market_prices, transactions,
 };
@@ -119,6 +120,8 @@ pub struct ValuedAccount {
     later_periods: Vec<ValuePeriod>,
     holdings: Vec<Holding>,
     changes: Vec<HoldingChange>,
+    /// Those of the current period still to be answered, soonest first.
+    vests: Vec<Vest>,
     /// By symbol and exchange, oldest first.
     prices: HashMap<(String, String), Vec<MarketPrice>>,
     flows: Vec<Flow>,
@@ -146,6 +149,11 @@ impl ValuedAccount {
     /// Every change of units or cash, in every period.
     pub fn changes(&self) -> &[HoldingChange] {
         &self.changes
+    }
+
+    /// Units that arrive later. They are in no value here.
+    pub fn vests(&self) -> &[Vest] {
+        &self.vests
     }
 
     /// The holding of the current period with this symbol, whether or not units are left.
@@ -196,9 +204,18 @@ impl ValuedAccount {
         self.cash_in(self.current_period(), day)
     }
 
-    /// What the account holds now, largest value first.
+    /// What the account holds now, largest value first. Includes what it has no units of
+    /// yet, until those vest; not what was sold.
     pub fn held(&self) -> Vec<PricedHolding<'_>> {
-        let mut held = self.held_in(self.current_period(), None);
+        let period = self.current_period();
+        let mut held = self.held_in(period, None);
+        let awaited = self.holdings.iter().filter(|h| {
+            h.period_id == period.id
+                && self.units(h.id, None).is_zero()
+                && (self.vests.iter().any(|v| v.holding_id == h.id)
+                    || !self.changes.iter().any(|c| c.holding_id == Some(h.id)))
+        });
+        held.extend(awaited.filter_map(|h| self.priced(h, BigDecimal::zero(), None)));
         held.sort_by(|a, b| {
             b.value
                 .cmp(&a.value)
@@ -298,22 +315,31 @@ impl ValuedAccount {
                 if units.is_zero() {
                     return None;
                 }
-                let Some(price) = self.price(holding, day) else {
-                    // A holding is only ever added together with a price.
-                    tracing::error!("Holding {} has no price", holding.id);
-                    return None;
-                };
-                let unit_price = holding.instrument().unit_price(&price.price);
-                let value = units_value(&units, &unit_price, &holding.rate);
-                Some(PricedHolding {
-                    holding,
-                    units,
-                    price,
-                    unit_price,
-                    value,
-                })
+                self.priced(holding, units, day)
             })
             .collect()
+    }
+
+    fn priced<'a>(
+        &'a self,
+        holding: &'a Holding,
+        units: BigDecimal,
+        day: Option<NaiveDate>,
+    ) -> Option<PricedHolding<'a>> {
+        let Some(price) = self.price(holding, day) else {
+            // A holding is only ever added together with a price.
+            tracing::error!("Holding {} has no price", holding.id);
+            return None;
+        };
+        let unit_price = holding.instrument().unit_price(&price.price);
+        let value = units_value(&units, &unit_price, &holding.rate);
+        Some(PricedHolding {
+            holding,
+            units,
+            price,
+            unit_price,
+            value,
+        })
     }
 
     /// The latest price on or before `day`. Units held before the first price we have are
@@ -371,6 +397,7 @@ pub fn load_conn(
                     later_periods: Vec::new(),
                     holdings: Vec::new(),
                     changes: Vec::new(),
+                    vests: Vec::new(),
                     prices: HashMap::new(),
                     flows: Vec::new(),
                 });
@@ -435,6 +462,12 @@ pub fn load_conn(
     .bind::<Array<DieselUuid>, _>(account_ids)
     .load(conn)?;
 
+    let holding_ids: Vec<Uuid> = all_holdings.iter().map(|h| h.id).collect();
+    let mut vests_of: HashMap<Uuid, Vec<Vest>> = HashMap::new();
+    for vest in vest::scheduled_conn(conn, &holding_ids)? {
+        vests_of.entry(vest.holding_id).or_default().push(vest);
+    }
+
     for holding in all_holdings {
         let account = valued
             .get_mut(&account_of[&holding.period_id])
@@ -442,6 +475,14 @@ pub fn load_conn(
         let key = (holding.symbol.clone(), holding.exchange.clone());
         if let Some(prices) = by_symbol.get(&key) {
             account.prices.insert(key, prices.clone());
+        }
+        if holding.period_id == account.current_period().id {
+            account
+                .vests
+                .extend(vests_of.remove(&holding.id).unwrap_or_default());
+            account
+                .vests
+                .sort_by_key(|vest| (vest.day, vest.created_at));
         }
         account.holdings.push(holding);
     }

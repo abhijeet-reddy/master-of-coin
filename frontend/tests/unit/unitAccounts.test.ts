@@ -56,7 +56,8 @@ describe('what an account holds, as typed (#418)', () => {
   it('asks for a price only when the market has none', () => {
     expect(holdingErrors(picked)).toEqual({});
     expect(holdingErrors(emptyHolding)).toHaveProperty('instrument');
-    expect(holdingErrors({ ...picked, units: '0' })).toHaveProperty('units');
+    expect(holdingErrors({ ...picked, units: '' })).toHaveProperty('units');
+    expect(holdingErrors({ ...picked, units: '0' })).toEqual({});
     const none = { ...picked, quote: { ...quote, price: null, problem: 'No prices.' } };
     expect(holdingErrors(none)).toHaveProperty('price');
     expect(holdingErrors({ ...none, price: '50' })).toEqual({});

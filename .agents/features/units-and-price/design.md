@@ -3,7 +3,7 @@
 **Requirements**: [requirements.md](./requirements.md)
 **GitHub Issue**: [#379](https://github.com/abhijeet-reddy/master-of-coin/issues/379)
 **Date**: 2026-12-31
-**Status**: Approved with changes on 31 Dec 2026. PR 1 (units and price, #418) is built; PR 2 is vesting
+**Status**: Approved with changes on 31 Dec 2026. Built in two parts: units and price (#418), then vesting (#379)
 
 ## 0. The owner's decisions
 
@@ -101,10 +101,12 @@ PR 1
 PR 2
 
 - `vests`: id, holding_id, grant_name, day, units, status (`SCHEDULED`, `RECEIVED`,
-  `NOT_VESTED`), units_received, ask_again_on, answered_at.
-- `holding_changes.vest_id` is unique. Confirming locks the vest row, checks it is still
-  scheduled, and writes the status, the unit change and the new cash total in one database transaction. A second
-  confirmation gets a 409 and adds nothing.
+  `NOT_VESTED`), ask_again_on, answered_at. The units received are on its unit change.
+- `holding_changes` gets the kind `VEST` and a unique `vest_id`. Confirming locks the account,
+  checks the vest is still scheduled, and writes the status, the units and the new cash total
+  in one database transaction. A second answer gets a 409 and changes nothing.
+- A holding can start with 0 units, for a grant of which nothing has vested yet.
+- Leaving units x price ends the schedule. The user is told before switching.
 
 ## 4. API
 
@@ -123,13 +125,14 @@ PR 2
 | GET | `/instruments/value` | What typed units, price and cash add up to |
 | GET | `/price-sources` | The sources, and which have a key |
 | PUT, DELETE | `/price-sources/:source` | The user's key |
-| GET, PUT | `/accounts/:id/vests` | The schedule |
+| PUT | `/holdings/:id/vests` | Every vest still to come; one left out is removed |
 | POST | `/vests/:id/answer` | Received (with the number and the cash now), not yet (with a day), didn't vest |
 | GET | `/vests/due` | What the warnings show |
 
 All money is calculated by the server (principle 4). Every route uses the Accounts permission;
-the two `GET`s that use up lookups need Write. `POST /accounts` takes an optional `units`, so the account and its first holding are
-created together or not at all.
+the two `GET`s that use up lookups need Write. `POST /accounts` takes an optional `units`, so
+the account and its first holding are created together or not at all. The vests still to come
+are part of `GET /accounts/:id/holdings`.
 
 `PUT /accounts/:id/balance` and connecting Trading 212 are refused with a reason while the
 account is valued by units.

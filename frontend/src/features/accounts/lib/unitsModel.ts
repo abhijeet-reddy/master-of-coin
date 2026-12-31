@@ -77,6 +77,7 @@ const CHANGE_LABEL: Record<HoldingChangeKind, string> = {
   [HoldingChangeKind.Sell]: 'Sold',
   [HoldingChangeKind.Correction]: 'Corrected',
   [HoldingChangeKind.Cash]: 'Cash corrected',
+  [HoldingChangeKind.Vest]: 'Vested',
 };
 
 export function changeTitle(c: Pick<HoldingChange, 'kind' | 'symbol'>): string {

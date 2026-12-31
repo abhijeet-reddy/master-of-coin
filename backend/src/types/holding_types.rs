@@ -81,6 +81,16 @@ text_enum! {
         Correction = "CORRECTION",
         /// The user set the cash.
         Cash = "CASH",
+        /// Units of a vest arrived, and the user may have set the cash.
+        Vest = "VEST",
+    }
+}
+
+text_enum! {
+    VestStatus {
+        Scheduled = "SCHEDULED",
+        Received = "RECEIVED",
+        NotVested = "NOT_VESTED",
     }
 }
 

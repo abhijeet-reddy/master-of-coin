@@ -1,13 +1,57 @@
-//! Import-related data models for CSV parsing
+//! Data models for importing statements
 
 use bigdecimal::BigDecimal;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::types::ConfidenceLevel;
+use crate::services::statement::{Statement, StatementError, StatementRow};
+use crate::types::{ConfidenceLevel, CurrencyCode};
 
-/// Parsed transaction from CSV file
+const NOON: NaiveTime = match NaiveTime::from_hms_opt(12, 0, 0) {
+    Some(noon) => noon,
+    None => NaiveTime::MIN,
+};
+
+/// What came of reading a PDF. A locked or unknown file is an answer, not a failed request:
+/// the person goes on from there.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatementAnswer {
+    Statement(Statement),
+    Problem(StatementProblem),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct StatementProblem {
+    #[serde(flatten)]
+    pub error: StatementError,
+    /// The same in words.
+    pub message: String,
+}
+
+impl From<Result<Statement, StatementError>> for StatementAnswer {
+    fn from(read: Result<Statement, StatementError>) -> Self {
+        match read {
+            Ok(statement) => Self::Statement(statement),
+            Err(error) => Self::Problem(StatementProblem {
+                message: error.to_string(),
+                error,
+            }),
+        }
+    }
+}
+
+/// Rows read from a statement, to compare with what is in the account.
+#[derive(Debug, Deserialize)]
+pub struct CheckRowsRequest {
+    pub account_id: Uuid,
+    /// The currency the statement is in. It has to be the account's.
+    pub currency: CurrencyCode,
+    pub rows: Vec<StatementRow>,
+}
+
+/// A row of a statement, ready for review
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParsedTransaction {
     /// Temporary ID for frontend tracking (not stored in database)
@@ -32,6 +76,29 @@ pub struct ParsedTransaction {
     pub is_potential_duplicate: bool,
     /// Duplicate match details if found
     pub duplicate_match: Option<DuplicateMatch>,
+}
+
+impl From<StatementRow> for ParsedTransaction {
+    fn from(row: StatementRow) -> Self {
+        // A statement gives no time. Noon is the same day for nearly everyone, and a row from
+        // today must not end up later than now.
+        let noon = row.date.and_time(NOON).and_utc();
+        let now = Utc::now();
+        let today = row.date == now.date_naive();
+        Self {
+            temp_id: Uuid::new_v4().to_string(),
+            title: row.title,
+            amount: row.amount,
+            date: if today { noon.min(now) } else { noon },
+            notes: None,
+            original_currency: None,
+            original_amount: None,
+            is_valid: true,
+            validation_errors: None,
+            is_potential_duplicate: false,
+            duplicate_match: None,
+        }
+    }
 }
 
 /// Information about a potential duplicate transaction
@@ -62,7 +129,7 @@ pub struct ImportSummary {
     pub invalid: usize,
 }
 
-/// Response from parse CSV endpoint
+/// Rows to review, from either kind of file
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ParseResponse {
     pub success: bool,

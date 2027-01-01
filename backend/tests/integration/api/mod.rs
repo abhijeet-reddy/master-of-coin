@@ -62,6 +62,7 @@ mod test_split_sync;
 mod test_split_vector;
 mod test_splitwise_date_format;
 mod test_splitwise_debt_sync;
+mod test_statements;
 mod test_trading212_accounts;
 mod test_transaction_idempotency;
 mod test_transaction_rules;

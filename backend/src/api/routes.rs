@@ -24,7 +24,7 @@
 //!
 //! What each permission covers beyond its own resource:
 //!
-//! - **Transactions**: analytics, transfers, debt transactions, CSV and bank imports,
+//! - **Transactions**: analytics, transfers, debt transactions, file and bank imports,
 //!   drift detection, split sync, background jobs and schedules
 //! - **Accounts**: bank connections, investment providers and portfolio sync
 //! - **People**: debts, split groups, and Splitwise and SplitPro connections
@@ -45,10 +45,12 @@ use crate::{
     },
     errors::ApiError,
     handlers,
+    middleware::external_writes::MAX_BODY,
 };
 use axum::{
     Router,
-    extract::Request,
+    extract::{DefaultBodyLimit, Request},
+    handler::Handler,
     response::{IntoResponse, Response},
 };
 use http::StatusCode;
@@ -149,6 +151,8 @@ fn api_routes() -> RouteTable {
         .post("/transactions/bulk-delete", TRANSACTIONS_WRITE, handlers::transactions::bulk_delete)
         .post("/transactions/bulk-create", TRANSACTIONS_WRITE, handlers::transactions::bulk_create)
         .post("/transactions/import/parse", TRANSACTIONS_WRITE, handlers::import::parse_csv)
+        .post("/transactions/import/statement", TRANSACTIONS_WRITE, handlers::import::read_statement.layer(DefaultBodyLimit::max(MAX_BODY)))
+        .post("/transactions/import/check", TRANSACTIONS_WRITE, handlers::import::check_rows)
 
         // Transfers and debt transactions (paid by others)
         .post("/transfers", TRANSACTIONS_WRITE, handlers::transfers::create)

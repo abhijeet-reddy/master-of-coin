@@ -30,7 +30,7 @@ const CONFIRMED: &str = "confirmed";
 
 /// Largest body that is kept to run a request twice: a full statement upload with room for
 /// its multipart envelope. The handlers' own limits are lower.
-const MAX_BODY: usize = 8 * 1024 * 1024;
+pub const MAX_BODY: usize = 8 * 1024 * 1024;
 
 /// Body of the `428` answer.
 #[derive(Serialize)]

@@ -136,7 +136,10 @@ pub use bulk_transaction::{
     BankLinkError, BankLinkRequest, BankSyncMetadata, BulkCreateData, BulkCreateError,
     BulkCreateRequest, BulkCreateResponse, BulkCreateRow,
 };
-pub use import::{DuplicateMatch, ImportSummary, ParseData, ParseResponse, ParsedTransaction};
+pub use import::{
+    CheckRowsRequest, DuplicateMatch, ImportSummary, ParseData, ParseResponse, ParsedTransaction,
+    StatementAnswer, StatementProblem,
+};
 
 // Re-export types from types module for convenience
 pub use crate::types::{

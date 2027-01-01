@@ -60,7 +60,7 @@ pub use errors::{ApiError, ApiResult};
 // Database connection pool type
 use diesel::PgConnection;
 use diesel::r2d2::{self, ConnectionManager};
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use services::bank_provider::{BankProviders, all_bank_providers};
 use services::exchange_rate_service::{ExchangeRateProvider, LiveExchangeRateProvider};
@@ -96,6 +96,8 @@ pub struct AppState {
     pub price_sources: Arc<PriceSources>,
     /// Zerodha, which the user signs in to every time its units are read
     pub zerodha: Arc<Kite>,
+    /// The program that reads uploaded PDFs: this one, started again for each file (#444)
+    pub statement_reader: PathBuf,
     /// How this request may write outside Master of Coin (#114)
     pub external_writes: ExternalWriteMode,
 }
@@ -138,6 +140,8 @@ impl AppState {
             investment_providers,
             price_sources,
             zerodha,
+            // Without a path of its own the server still runs. It just can't read PDFs.
+            statement_reader: std::env::current_exe().unwrap_or_default(),
             external_writes: ExternalWriteMode::default(),
         }
     }

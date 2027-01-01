@@ -38,6 +38,7 @@ pub mod split_provider;
 pub mod split_sync_lock;
 pub mod split_sync_service;
 pub mod splitwise_oauth;
+pub mod statement;
 pub mod transaction_parts;
 pub mod transaction_rules;
 pub mod transaction_service;

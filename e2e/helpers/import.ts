@@ -25,7 +25,7 @@ export async function openReview(page: Page, titles: string[], notAccountId?: st
   await dialog.getByRole("combobox", { name: "Account" }).click();
   await page.getByRole("option", { name: account.name }).first().click();
   await dialog
-    .getByLabel("CSV file")
+    .getByLabel("PDF or CSV file")
     .setInputFiles({ name: "statement.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
   await dialog.getByRole("button", { name: "Review rows" }).click();
   await expect(dialog.getByLabel(`Title, row ${titles.length}`)).toBeVisible();

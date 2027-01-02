@@ -12,6 +12,7 @@
 
 ## Phase 2: CSV columns (#445)
 
-- [ ] Find the header row and guess the columns
-- [ ] Match columns, date order and sign, with a preview
-- [ ] Remember the choice per set of columns
+- [x] Find the header row and guess the columns
+- [x] Match columns, date order and sign, with a preview
+- [x] Remember the choice per set of columns
+- [x] Server, unit and Playwright tests

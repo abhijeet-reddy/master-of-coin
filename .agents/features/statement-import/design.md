@@ -11,6 +11,8 @@
 - **Locked:** the card asks for the password, as often as needed.
 - **Not recognised:** MOC says so and lists the banks it reads. It never guesses.
 - **Wrong account:** a statement can't go into an account in another currency.
+- **New CSV columns:** the first lines of the file with the columns in use marked, the best guess filled in, and the rows as MOC will save them. A date order is asked only when the file doesn't settle it.
+- **Known CSV columns:** the file card says which ones are used, with a Change button, and the next step is the review.
 - **Review:** the same list and duplicate check as for a CSV. Above it, one line says the rows add up, or a table shows which total is off and by how much. It follows the amounts as they are edited, and it warns without blocking.
 
 ## 2. API
@@ -19,8 +21,10 @@
 | --- | --- |
 | `POST /transactions/import/statement` | Multipart `file`, and optionally `password` and `bank`. Answers `{statement}` or `{problem: {code, message}}`. A locked or unknown file is an answer (200), because the user goes on from there. Saves nothing. |
 | `POST /transactions/import/check` | `{account_id, currency, rows}`. Answers like `import/parse`: rows with problems and likely duplicates marked. Refuses an account in another currency. |
+| `GET /transactions/import/layouts` | The CSV columns the user has matched: `{header, columns}`, newest first. |
+| `PUT /transactions/import/layouts` | Remembers one, in place of the one for the same header. |
 
-Reading and checking are apart, so the file is read before an account is picked, the password is sent once, and #445 can check its rows the same way. `import/parse` and `bulk-create` are unchanged.
+Reading and checking are apart, so the file is read before an account is picked, the password is sent once, and a CSV's rows are checked the same way. `import/parse` and `bulk-create` are unchanged.
 
 ## 3. Reading a PDF
 
@@ -44,8 +48,26 @@ A PDF can be built to use up memory or time. `isolated.rs` starts the server's o
 
 `STATEMENT_PASSWORD=... master-of-coin-backend read-statement file.pdf [--bank sbi_card] [--text | --masked]` prints what MOC reads from a file. `--masked` prints the layout with digits as 9 and unusual words as x, to work on a new layout without the statement itself.
 
-## 6. Testing
+## 6. Reading a CSV
+
+The web app reads the file, so the preview follows each choice at once and shows exactly the rows that are sent to `import/check`. The server only remembers the columns (`csv_layouts`). In `frontend/src/features/transactions/lib/`:
+
+- `csvTable.ts` finds the encoding, the separator, and the line with the column names.
+- `csvValues.ts` reads single dates and amounts. Amounts stay text, so nothing is rounded.
+- `csvColumns.ts` guesses the columns, works out the date order, and turns lines into rows.
+
+Rules worth knowing:
+
+- **Date order.** Each date is read in every order that gives a real day. If one order reads the whole column, that is it. Otherwise the user is asked. With a year of two digits, an order that makes the dates older than ten years or later than this year is not offered while another one fits. Only an order that was proven or picked is remembered, so 05/05/2026 teaches MOC nothing.
+- **Decimal mark.** The one that reads most of the amounts. `12,50` is never read as 1250.
+- **Direction.** Dr or Cr in the amount, or in a column that holds nothing else, goes before the sign.
+- **Currency.** A symbol, a code, or a column named Currency. Without one it is the account's. Lines in another currency are left out and listed; a file that is all in another currency is refused.
+- **Nothing is dropped silently.** Every line below the column names is a row or is listed with the reason, in the matching step and above the review.
+- **Same columns** means the same names in the same order. A file without column names is matched each time.
+- The fixed layout goes to `import/parse`, which now also reads `₹` and thousands separators.
+
+## 7. Testing
 
 - Server: a made-up PDF per layout, locked files (RC4 and AES), damaged files, a memory bomb and an endless page; the two requests from upload to checked rows.
-- Web: the balance rules, and every state of the file card.
-- Playwright: recognise, change, unlock, not recognised and the balance warning, at phone and desktop widths.
+- Web: reading CSV files and matching columns, the balance rules, and every state of the file card.
+- Playwright: recognise, change, unlock, not recognised and the balance warning, and matching the columns of a CSV once, at phone and desktop widths.

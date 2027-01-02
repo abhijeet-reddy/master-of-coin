@@ -8,6 +8,7 @@ import { retryBankImport, startBankImport } from '@/api/bankProviders';
 import { toApiError } from '@/api/client';
 import { bulkCreateTransactions, checkStatementRows, parseCSV } from '@/api/statementImport';
 import type { BulkCreateResponse, ParsedTransaction, Statement } from '@/api/types';
+import type { LeftOut } from '../lib/csvColumns';
 import { isFinished, trackBankImport, useBankImportJob } from '@/lib/bankImportJobs';
 import { toast } from '@/ui';
 import {
@@ -41,6 +42,8 @@ import { invalidateAfterWrite } from './useTxMutations';
 
 export enum ImportStep {
   Upload = 'upload',
+  /** Only for a CSV whose columns are new. The dialog puts it between upload and review. */
+  Columns = 'columns',
   Preview = 'preview',
   Importing = 'importing',
   Done = 'done',
@@ -50,6 +53,12 @@ export const FILE_STEPS = [
   { step: ImportStep.Upload, label: 'Upload' },
   { step: ImportStep.Preview, label: 'Review' },
   { step: ImportStep.Done, label: 'Done' },
+] as const;
+
+export const COLUMN_STEPS = [
+  FILE_STEPS[0],
+  { step: ImportStep.Columns, label: 'Columns' },
+  ...FILE_STEPS.slice(1),
 ] as const;
 
 export const BANK_STEPS = [
@@ -66,6 +75,13 @@ export interface ImportPreload {
   syncJobId?: string;
 }
 
+/** The rows of a CSV whose columns are matched, and the lines that gave none. */
+export interface CsvRows extends Pick<Statement, 'currency' | 'rows'> {
+  leftOut: LeftOut[];
+}
+/** A CSV in the fixed layout, which the server reads, or rows that are read already. */
+export type ImportSource = File | Statement | CsvRows;
+
 interface State {
   /** Where the user is. A running bank import moves on by itself, see `step` below. */
   step: ImportStep;
@@ -81,6 +97,8 @@ interface State {
   syncJobId?: string;
   /** The PDF the rows came from, with the totals it prints. */
   statement?: Statement;
+  /** Lines of the CSV that are not among the rows. */
+  leftOut?: LeftOut[];
   /** The job importing them, once it is queued. */
   importJobId: string | null;
   result: BulkCreateResponse['data'] | null;
@@ -88,7 +106,7 @@ interface State {
 
 type Action =
   | { type: 'account'; accountId: string }
-  | ({ type: 'load'; statement?: Statement } & ImportPreload)
+  | ({ type: 'load'; statement?: Statement; leftOut?: LeftOut[] } & ImportPreload)
   | { type: 'edit'; id: string; patch: RowEdit }
   | { type: 'editSelected'; patch: RowEdit }
   | { type: 'toggle'; id: string; on: boolean }
@@ -195,6 +213,7 @@ function reducer(s: State, a: Action): State {
         selected: defaultSelection(a.rows),
         syncJobId: a.syncJobId,
         statement: a.statement,
+        leftOut: a.leftOut,
       };
     case 'edit':
       return {
@@ -263,7 +282,7 @@ export function useImport(defaultAccountId = '', preload?: ImportPreload) {
   const linkProblems = useMemo(() => sharedPicks(view, links.parts), [view, links.parts]);
 
   const parse = useMutation({
-    mutationFn: async ({ source, accountId }: { source: File | Statement; accountId: string }) => {
+    mutationFn: async ({ source, accountId }: { source: ImportSource; accountId: string }) => {
       const res = await (source instanceof File
         ? parseCSV(source, accountId)
         : checkStatementRows(source, accountId));
@@ -276,7 +295,8 @@ export function useImport(defaultAccountId = '', preload?: ImportPreload) {
         type: 'load',
         rows: data.transactions,
         accountId,
-        statement: source instanceof File ? undefined : source,
+        statement: 'totals' in source ? source : undefined,
+        leftOut: 'leftOut' in source ? source.leftOut : undefined,
       }),
   });
 

@@ -1,8 +1,8 @@
 import { CheckCircle2 } from 'lucide-react';
-import { Fragment, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { toApiError } from '@/api/client';
-import { JobStatus } from '@/api/types';
+import { JobStatus, type CurrencyCode } from '@/api/types';
 import { bankImportReport, importProgress, isFinished } from '@/lib/bankImportJobs';
 import { usePreferences } from '@/lib/preferences';
 import {
@@ -24,12 +24,15 @@ import {
 } from '@/ui';
 import {
   BANK_STEPS,
+  COLUMN_STEPS,
   FILE_STEPS,
   ImportStep,
   useImport,
   type ImportApi,
   type ImportPreload,
+  type ImportSource,
 } from '../../hooks/useImport';
+import { useCsvReview, type CsvReview } from '../../hooks/useCsvReview';
 import { FileAt, useStatementFile, type StatementFile } from '../../hooks/useStatementFile';
 import { useSplitSending } from '../../hooks/useSplitSending';
 import { useAccounts, useCategories } from '../../hooks/useTxQueries';
@@ -50,6 +53,7 @@ import { Uncategorised } from '../Uncategorised';
 import { BalanceCheck } from './BalanceCheck';
 import { BulkSplit } from './BulkSplit';
 import { ImportLinksStatus, RowLinks } from '../links/ImportLinks';
+import { LeftOutLines, MatchColumns } from './MatchColumns';
 import { MatchIcon, MatchPicker } from './MatchPicker';
 import { SplitPicker, SplitToggle } from './SplitPicker';
 import { StatementFilePicker } from './StatementFile';
@@ -80,11 +84,25 @@ export function ImportDialog({
 }: ImportDialogProps) {
   const imp = useImport(accountId ?? '', preload);
   const busy = imp.parse.isPending || imp.commit.isPending || imp.retry.isPending;
-  const step = imp.step;
-  const steps = preload ? BANK_STEPS : FILE_STEPS;
-  const stepIndex = steps.findIndex((s) => s.step === step);
   const file = useStatementFile(imp.parse.reset);
-  const source = useSource(file, imp.state.accountId);
+  const account = useAccounts().data?.find((a) => a.id === imp.state.accountId);
+  const csv = useCsvReview(file.csv, account?.currency ?? null);
+  const step = csv?.matching && imp.step === ImportStep.Upload ? ImportStep.Columns : imp.step;
+  const matches = !!csv && (csv.matching || csv.unmatched);
+  const steps = preload ? BANK_STEPS : matches ? COLUMN_STEPS : FILE_STEPS;
+  const stepIndex = steps.findIndex((s) => s.step === step);
+  const top = useRef<HTMLOListElement>(null);
+  // The next step starts at its top, however far down the last one was scrolled.
+  useEffect(() => {
+    top.current?.scrollIntoView({ block: 'nearest' });
+  }, [step]);
+  const other = otherCurrency(file, csv, account);
+  const source = other ? undefined : sourceOf(file, csv);
+  const review = () => {
+    if (!source) return;
+    const onSuccess = () => csv && void file.remember(csv.table, csv.picks);
+    imp.parse.mutate({ source, accountId: imp.state.accountId }, { onSuccess });
+  };
   const links = linkedRows(imp.state.rows, imp.state.choices).size;
 
   const footer =
@@ -93,14 +111,24 @@ export function ImportDialog({
         <Button onClick={() => onOpenChange(false)} disabled={busy}>
           Cancel
         </Button>
-        <Button
-          variant={ButtonVariant.Primary}
-          disabled={!source || !imp.state.accountId}
-          loading={imp.parse.isPending}
-          onClick={() => source && imp.parse.mutate({ source, accountId: imp.state.accountId })}
-        >
-          Review rows
+        {matches ? (
+          <Button
+            variant={ButtonVariant.Primary}
+            disabled={!account}
+            onClick={() => file.match(true)}
+          >
+            Match columns
+          </Button>
+        ) : (
+          <ReviewButton imp={imp} ready={!!source && !!account} onClick={review} />
+        )}
+      </>
+    ) : step === ImportStep.Columns ? (
+      <>
+        <Button onClick={() => file.match(false)} disabled={busy}>
+          Back
         </Button>
+        <ReviewButton imp={imp} ready={!!source} onClick={review} />
       </>
     ) : step === ImportStep.Preview ? (
       <>
@@ -162,12 +190,12 @@ export function ImportDialog({
       title={title}
       // It explains the review, so it goes once the rows are sent.
       description={
-        step === ImportStep.Upload || step === ImportStep.Preview ? description : undefined
+        step === ImportStep.Importing || step === ImportStep.Done ? undefined : description
       }
-      wide={step === ImportStep.Preview}
+      wide={step === ImportStep.Preview || step === ImportStep.Columns}
       footer={footer}
     >
-      <ol className={styles.steps} aria-label="Import steps">
+      <ol ref={top} className={styles.steps} aria-label="Import steps">
         {steps.map((s, i) => (
           <li
             key={s.step}
@@ -178,11 +206,23 @@ export function ImportDialog({
             )}
             aria-current={i === stepIndex ? 'step' : undefined}
           >
-            <b>{String(i + 1).padStart(2, '0')}</b> {s.label}
+            <b>{String(i + 1).padStart(2, '0')}</b> <span>{s.label}</span>
           </li>
         ))}
       </ol>
-      {step === ImportStep.Upload ? <UploadStep imp={imp} file={file} /> : null}
+      {step === ImportStep.Upload ? (
+        <UploadStep imp={imp} file={file} csv={csv}>
+          {/* New columns can still turn out to hold another amount. */}
+          {other && !matches ? <OtherCurrency {...other} /> : null}
+        </UploadStep>
+      ) : null}
+      {step === ImportStep.Columns && csv ? (
+        <div className={styles.form}>
+          <MatchColumns csv={csv} currency={String(account?.currency)} onPick={file.pick} />
+          {other ? <OtherCurrency {...other} /> : null}
+          <ReadError imp={imp} />
+        </div>
+      ) : null}
       {step === ImportStep.Preview ? <PreviewStep imp={imp} /> : null}
       {step === ImportStep.Importing ? <ImportingStep imp={imp} /> : null}
       {step === ImportStep.Done ? preload ? <BankDone imp={imp} /> : <FileDone imp={imp} /> : null}
@@ -190,24 +230,80 @@ export function ImportDialog({
   );
 }
 
-/** The account when its currency isn't the statement's, so its rows can't go in there. */
-function useOtherCurrency({ statement }: StatementFile, accountId: string) {
-  const { data } = useAccounts();
-  const account = data?.find((a) => a.id === accountId);
-  return statement && account && account.currency !== statement.currency ? account : undefined;
+function ReviewButton({
+  imp,
+  ready,
+  onClick,
+}: {
+  imp: ImportApi;
+  ready: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <Button
+      variant={ButtonVariant.Primary}
+      disabled={!ready}
+      loading={imp.parse.isPending}
+      onClick={onClick}
+    >
+      Review rows
+    </Button>
+  );
 }
 
-/** What to review, once there is something that can go into this account. */
-function useSource(file: StatementFile, accountId: string) {
-  const other = useOtherCurrency(file, accountId);
-  if (file.at !== FileAt.Ready || file.changing || other) return undefined;
+interface CurrencyClash {
+  /** What was read: a PDF statement, or the amounts of a CSV. */
+  what: string;
+  currency: string;
+  account: { name: string; currency: CurrencyCode };
+}
+
+/** Set when the file's currency isn't the account's, so its rows can't go in there. */
+function otherCurrency(
+  { statement }: StatementFile,
+  csv: CsvReview | null,
+  account: CurrencyClash['account'] | undefined
+): CurrencyClash | null {
+  if (!account) return null;
+  if (csv?.reading.foreign)
+    return { what: 'The amounts in this file are', currency: csv.reading.foreign, account };
+  return statement && account.currency !== statement.currency
+    ? { what: 'This statement is', currency: statement.currency, account }
+    : null;
+}
+
+const an = (currency: string) => (/^[AEI]/.test(currency) ? 'an' : 'a');
+
+const OtherCurrency = ({ what, currency, account }: CurrencyClash) => (
+  <FormAlert reveal>
+    {what} in {currency}, but {account.name} is {an(account.currency)} {account.currency} account.
+    Pick {an(currency)} {currency} account.
+  </FormAlert>
+);
+
+/** What to review, once the file is read and nothing is left to ask about it. */
+function sourceOf(file: StatementFile, csv: CsvReview | null): ImportSource | undefined {
+  if (file.at !== FileAt.Ready || file.changing) return undefined;
+  if (csv) return csv.source ?? undefined;
   if (file.statement) return file.statement.rows.length ? file.statement : undefined;
   return file.file;
 }
 
-function UploadStep({ imp, file }: { imp: ImportApi; file: StatementFile }) {
+const ReadError = ({ imp }: { imp: ImportApi }) =>
+  imp.parse.isError ? <FormAlert reveal>{toApiError(imp.parse.error).message}</FormAlert> : null;
+
+function UploadStep({
+  imp,
+  file,
+  csv,
+  children,
+}: {
+  imp: ImportApi;
+  file: StatementFile;
+  csv: CsvReview | null;
+  children: ReactNode;
+}) {
   const accounts = useAccounts();
-  const other = useOtherCurrency(file, imp.state.accountId);
   return (
     <div className={styles.form}>
       <Field label="Account" required hint="Rows are imported into this account.">
@@ -219,17 +315,9 @@ function UploadStep({ imp, file }: { imp: ImportApi; file: StatementFile }) {
           searchPlaceholder="Search accounts"
         />
       </Field>
-      <StatementFilePicker file={file} />
-      {other ? (
-        <FormAlert reveal>
-          This statement is in {file.statement?.currency}, but {other.name} is{' '}
-          {/^[AEI]/.test(other.currency) ? 'an' : 'a'} {other.currency} account. Pick an{' '}
-          {file.statement?.currency} account.
-        </FormAlert>
-      ) : null}
-      {imp.parse.isError ? (
-        <FormAlert reveal>{toApiError(imp.parse.error).message}</FormAlert>
-      ) : null}
+      <StatementFilePicker file={file} csv={csv} />
+      {children}
+      <ReadError imp={imp} />
     </div>
   );
 }
@@ -254,11 +342,21 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
   const open = imp.rows.filter((r) => hasMatches(r) && !choices[r.temp_id]).length;
   const dupes = imp.rows.filter((r) => r.is_potential_duplicate).length;
   const pending = imp.rows.filter((r) => r.is_pending).length;
+  const leftOut = imp.state.leftOut?.length ?? 0;
 
   return (
     <div className={styles.form}>
       {imp.state.statement ? (
         <BalanceCheck rows={imp.rows} statement={imp.state.statement} />
+      ) : null}
+      {leftOut > 0 ? (
+        <section aria-label="Lines left out" className={styles.form}>
+          <FormAlert kind={AlertKind.Info}>
+            {leftOut} {leftOut === 1 ? 'line of the file is' : 'lines of the file are'} not in this
+            list.
+          </FormAlert>
+          <LeftOutLines lines={imp.state.leftOut ?? []} />
+        </section>
       ) : null}
       <dl className={`${styles.summary} moc-stagger`} aria-label="Selected rows">
         <div>

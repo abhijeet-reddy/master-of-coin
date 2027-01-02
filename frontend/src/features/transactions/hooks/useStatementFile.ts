@@ -1,6 +1,6 @@
 /**
- * The file picked in the import dialog, and how MOC reads it. A PDF is read as soon as it is
- * picked; a CSV when its rows are reviewed.
+ * The file picked in the import dialog, and how MOC reads it. The server reads a PDF; a CSV is
+ * read here, except one in the fixed layout, which goes to the server when its rows are reviewed.
  */
 import { useEffect, useRef, useState } from 'react';
 import { toApiError } from '@/api/client';
@@ -11,7 +11,10 @@ import {
   type StatementBank,
   type StatementProblem,
 } from '@/api/types';
+import { findLayout, guessColumns, picksOf, type ColumnPicks } from '../lib/csvColumns';
+import { decode, isFixedLayout, readTable, type CsvTable } from '../lib/csvTable';
 import { FileKind, fileKind, MAX_FILE_BYTES } from '../lib/statement';
+import { useCsvLayouts } from './useCsvLayouts';
 
 export enum FileAt {
   None = 'none',
@@ -24,11 +27,23 @@ export enum FileAt {
   Unread = 'unread',
 }
 
+/** A CSV of any bank, and which column is which. */
+export interface CsvFile {
+  table: CsvTable;
+  picks: ColumnPicks;
+  /** What the user picked the last time a file had these columns. */
+  remembered?: ColumnPicks;
+  /** The user is at the step that matches the columns. */
+  matching: boolean;
+}
+
 interface FileState {
   at: FileAt;
   file?: File;
   kind?: FileKind;
   statement?: Statement;
+  /** Left out for a CSV in the fixed layout. */
+  csv?: CsvFile;
   /** What MOC made of it without being told the bank. */
   recognised?: Statement;
   /** The bank it was last read as. */
@@ -70,6 +85,7 @@ function settle(
 /** `onChange` runs when another file is picked or the file is taken away. */
 export function useStatementFile(onChange: () => void) {
   const [state, set] = useState<FileState>(EMPTY);
+  const layouts = useCsvLayouts();
   const reading = useRef<AbortController>(null);
   /** Only here, and only while its file is: reading it as another bank needs it again. */
   const password = useRef<string>(undefined);
@@ -80,7 +96,10 @@ export function useStatementFile(onChange: () => void) {
   };
   useEffect(() => stop, []);
 
-  const read = async (from: FileState, file: File, bank?: StatementBank) => {
+  const read = async (
+    from: FileState,
+    answer: (next: FileState, signal: AbortSignal) => Promise<FileState>
+  ) => {
     stop();
     const mine = new AbortController();
     reading.current = mine;
@@ -88,18 +107,36 @@ export function useStatementFile(onChange: () => void) {
     set(next);
     let after: FileState;
     try {
-      const { signal } = mine;
-      after = settle(
-        next,
-        await readStatement(file, { password: password.current, bank, signal }),
-        bank
-      );
+      after = await answer(next, mine.signal);
     } catch (e) {
       const problem = { code: OWN_PROBLEM, message: toApiError(e).message };
       after = { ...next, at: FileAt.Unread, problem };
     }
     // Another file, or none, since.
     if (reading.current === mine) set(after);
+  };
+
+  const readPdf = (from: FileState, file: File, bank?: StatementBank) =>
+    read(from, async (next, signal) =>
+      settle(next, await readStatement(file, { password: password.current, bank, signal }), bank)
+    );
+
+  const readCsv = (from: FileState, file: File) =>
+    read(from, async (next) => {
+      const text = decode(await file.arrayBuffer());
+      const ready = { ...next, at: FileAt.Ready };
+      if (isFixedLayout(text)) return ready;
+      const table = readTable(text);
+      if (!table) throw new Error('No line in it has both a date and an amount.');
+      const layout = findLayout(table, await layouts.load());
+      const remembered = layout && picksOf(layout);
+      const picks = remembered ?? guessColumns(table);
+      return { ...ready, csv: { table, picks, remembered, matching: false } };
+    });
+
+  const patchCsv = (patch: Partial<CsvFile>) => {
+    onChange();
+    set((s) => (s.csv ? { ...s, csv: { ...s.csv, ...patch } } : s));
   };
 
   const start = () => {
@@ -118,8 +155,8 @@ export function useStatementFile(onChange: () => void) {
         set({ ...picked, at: FileAt.Unread, problem: { code: OWN_PROBLEM, message } });
       if (!kind) refuse('MOC reads PDF and CSV files.');
       else if (file.size > MAX_FILE_BYTES) refuse('It is larger than 5 MB.');
-      else if (kind === FileKind.Csv) set({ ...picked, at: FileAt.Ready });
-      else void read(picked, file);
+      else if (kind === FileKind.Csv) void readCsv(picked, file);
+      else void readPdf(picked, file);
     },
     clear: () => {
       start();
@@ -127,15 +164,20 @@ export function useStatementFile(onChange: () => void) {
     },
     unlock: (typed: string) => {
       password.current = typed;
-      if (state.file) void read(state, state.file);
+      if (state.file) void readPdf(state, state.file);
     },
     change: () => set({ ...state, changing: true }),
     readAs: (bank: StatementBank) => {
       const { recognised } = state;
       if (recognised?.bank === bank)
         set({ ...state, at: FileAt.Ready, statement: recognised, bank, changing: false });
-      else if (state.file) void read(state, state.file, bank);
+      else if (state.file) void readPdf(state, state.file, bank);
     },
+    /** Go to the step that matches the columns, or leave it. */
+    match: (matching: boolean) => patchCsv({ matching }),
+    pick: (picks: Partial<ColumnPicks>) =>
+      state.csv && patchCsv({ picks: { ...state.csv.picks, ...picks } }),
+    remember: layouts.remember,
   };
 }
 

@@ -4,7 +4,8 @@ import styles from './dialogs/Dialogs.module.css';
 
 export interface SegmentedProps<V extends string> {
   legend: string;
-  value: V;
+  /** Null while nothing is picked. */
+  value: V | null;
   options: ReadonlyArray<SelectOption<V>>;
   onChange: (value: V) => void;
   disabled?: boolean;

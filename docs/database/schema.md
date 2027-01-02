@@ -232,6 +232,24 @@ The parts of a transaction divided between categories. A transaction has none (o
 
 ---
 
+### csv_layouts
+
+Which column is which in a bank's CSV, as the user matched them. One row per set of column names.
+
+| Column     | Type        | Constraints                    | Description                                        |
+| ---------- | ----------- | ------------------------------ | -------------------------------------------------- |
+| user_id    | UUID        | PRIMARY KEY, FK → users        | Who matched them                                   |
+| header     | TEXT        | NOT NULL                       | The column names in lower case, one per line       |
+| header_key | TEXT        | PRIMARY KEY, GENERATED         | MD5 of `header`, which can be too long for an index |
+| picks      | JSONB       | NOT NULL                       | Date, description and amount columns, by number    |
+| updated_at | TIMESTAMPTZ | NOT NULL, DEFAULT NOW()        | Last change                                        |
+
+**Foreign Keys:**
+
+- user_id → users(id) ON DELETE CASCADE
+
+---
+
 ### payments
 
 Marks a transaction as a payment between the user and other people. The transaction's splits, which add up to its whole amount, say whose balances it settles. A payment counts as neither income nor spending, whatever its category.

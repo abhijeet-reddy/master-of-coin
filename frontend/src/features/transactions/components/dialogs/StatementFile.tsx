@@ -1,18 +1,20 @@
 /** Picking the file to import, and one card that says how MOC reads it (#444). */
 import { FileSpreadsheet, FileText, FileUp, LoaderCircle, Lock, X } from 'lucide-react';
 import { useState, type DragEvent, type ReactNode } from 'react';
-import { StatementProblemCode, type Statement } from '@/api/types';
+import { Direction, StatementProblemCode, type Statement } from '@/api/types';
 import { DateStyle } from '@/lib/format';
 import { usePreferences } from '@/lib/preferences';
 import { Button, ButtonVariant, ControlSize, cx, Field, IconButton, Input, Select } from '@/ui';
 import { FileAt, type StatementFile } from '../../hooks/useStatementFile';
+import type { CsvReview } from '../../hooks/useCsvReview';
+import { AmountShape, saysDirection } from '../../lib/csvColumns';
 import { BANK_NAMES, BANKS, FileKind, SUPPORTED_BANKS } from '../../lib/statement';
 import { AlertKind } from '../alertKind';
 import { FormAlert } from '../FormAlert';
 import dialogs from './Dialogs.module.css';
 import styles from './StatementFile.module.css';
 
-export function StatementFilePicker({ file }: { file: StatementFile }) {
+export function StatementFilePicker({ file, csv }: { file: StatementFile; csv: CsvReview | null }) {
   if (!file.file) return <DropZone onFile={file.choose} />;
   const Icon = file.kind === FileKind.Csv ? FileSpreadsheet : FileText;
   return (
@@ -25,7 +27,7 @@ export function StatementFilePicker({ file }: { file: StatementFile }) {
       <div aria-live="polite">
         {/* A new key per state, so each one comes in with the card's own motion. */}
         <div className={styles.body} key={`${file.at} ${file.changing}`}>
-          <FileBody file={file} />
+          <FileBody file={file} csv={csv} />
         </div>
       </div>
     </section>
@@ -71,14 +73,14 @@ function DropZone({ onFile }: { onFile: (file: File) => void }) {
         </div>
         <div>
           <dt>CSV</dt>
-          <dd>Files with the columns id, time, merchant, type, amount and card.</dd>
+          <dd>Any bank. If the columns are new, you match them once.</dd>
         </div>
       </dl>
     </div>
   );
 }
 
-function FileBody({ file }: { file: StatementFile }) {
+function FileBody({ file, csv }: { file: StatementFile; csv: CsvReview | null }) {
   const { at, statement, recognised, bank } = file;
   if (at === FileAt.Reading)
     return (
@@ -88,8 +90,9 @@ function FileBody({ file }: { file: StatementFile }) {
     );
   if (at === FileAt.Locked) return <Password file={file} />;
   if (at === FileAt.Unread) return <Unread file={file} />;
+  if (csv) return <Columns csv={csv} onChange={() => file.match(true)} />;
   if (file.kind === FileKind.Csv)
-    return <Found title="CSV file" detail="MOC checks its columns when you review the rows." />;
+    return <Found title="CSV file" detail="MOC knows these columns." />;
   if (file.changing)
     return (
       <Field label="Read this file as" required>
@@ -151,16 +154,52 @@ function Found({
   );
 }
 
+const count = (n: number, one: string) => `${n || 'No'} ${n === 1 ? one : `${one}s`}`;
+
+/** Whether the columns of a CSV are known, and which ones MOC uses. */
+function Columns({ csv, onChange }: { csv: CsvReview; onChange: () => void }) {
+  const { picks, remembered, table, reading } = csv;
+  if (csv.unmatched)
+    return (
+      <Found
+        title="New columns"
+        detail={`${count(table.lines.length, 'line')}. Next, check which column is which.${table.names ? ' MOC remembers it.' : ''}`}
+      />
+    );
+  const { date, description, amount, direction, moneyOut, moneyIn } = picks;
+  const two = picks.shape === AmountShape.Two;
+  const used = [date, description, ...(two ? [moneyOut, moneyIn] : [amount, direction])];
+  const names = used.flatMap((c) => (c === null ? [] : table.header[c]));
+  const plain = picks.plain === Direction.Out ? 'out' : 'in';
+  const asks = !two && direction === null && !saysDirection(table, amount);
+  const title = picks === remembered ? 'Columns as last time' : 'Columns changed';
+  return (
+    <Found
+      title={title}
+      detail={
+        <>
+          {names.join(', ')}. {asks ? `A plain amount is money ${plain}. ` : null}
+          {count(reading.rows.length, 'row')}
+          {reading.leftOut.length ? `, ${count(reading.leftOut.length, 'line')} left out` : null}
+        </>
+      }
+    >
+      <Button size={ControlSize.Sm} onClick={onChange} aria-label={`Change, now ${title}`}>
+        Change
+      </Button>
+    </Found>
+  );
+}
+
 /** "Credit card, 19 Nov to 14 Dec 2026. 9 rows" */
 function Summary({ statement: { from, to, rows } }: { statement: Statement }) {
   const { fmt } = usePreferences();
   const end = fmt.date(to, DateStyle.Medium);
   const sameYear = from?.slice(0, 4) === to.slice(0, 4);
   const start = from && fmt.date(from, sameYear ? DateStyle.DayMonth : DateStyle.Medium);
-  const count = rows.length === 1 ? '1 row' : `${rows.length || 'No'} rows`;
   return (
     <>
-      Credit card, {start ? `${start} to ${end}` : end}. {count}
+      Credit card, {start ? `${start} to ${end}` : end}. {count(rows.length, 'row')}
     </>
   );
 }
@@ -178,7 +217,7 @@ function Unread({ file }: { file: StatementFile }) {
       <p className={dialogs.hint}>
         {problem?.code === StatementProblemCode.NotRecognised ? null : `${problem?.message} `}
         {unknown
-          ? `It reads credit card statements from ${SUPPORTED_BANKS}. Scanned or photographed pages don’t work.`
+          ? `It reads credit card statements from ${SUPPORTED_BANKS}. Scanned or photographed pages don’t work. If your bank offers a CSV, that works for any bank.`
           : null}
       </p>
       <div>

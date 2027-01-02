@@ -172,6 +172,38 @@ ID1,2026-01-03 03:27:50,Amazon.co.uk,Purchase,\xE2\x82\xACinvalid,\xE2\x80\xA2\x
 }
 
 #[test]
+fn test_parse_thousands_separators_and_rupees() {
+    let read = |amount: &str| {
+        let csv = format!(
+            "id,time,merchant,type,amount,card\n1,2026-01-03 03:27:50,Shop,Purchase,\"{amount}\",1"
+        );
+        CSVStatementParser
+            .parse(csv.as_bytes(), &test_import_config())
+            .map(|rows| {
+                (
+                    rows[0].amount.to_string(),
+                    rows[0].original_currency.clone(),
+                )
+            })
+    };
+    for (written, amount, currency) in [
+        ("1,250.00", "1250.00", None),
+        ("-1,25,000.00", "-125000.00", None),
+        ("€-1,250.00", "-1250.00", None),
+        ("₹500", "500", Some("INR")),
+        ("-₹1,250.50", "-1250.50", Some("INR")),
+        ("₹-500", "-500", Some("INR")),
+    ] {
+        let expected = (amount.to_string(), currency.map(str::to_string));
+        assert_eq!(read(written).unwrap(), expected, "{written}");
+    }
+    // Never 1250, whatever it means.
+    for written in ["12,50", "1,2,500", "1,250,0", ",500", "1.250,00", "-", "€"] {
+        assert!(read(written).is_err(), "{written}");
+    }
+}
+
+#[test]
 fn test_parse_too_many_transactions() {
     let parser = CSVStatementParser;
     let mut config = test_import_config();

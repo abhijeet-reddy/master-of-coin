@@ -8,6 +8,7 @@ pub mod bank_provider;
 pub mod bank_sync;
 pub mod budget;
 pub mod category;
+pub mod csv_layout;
 pub mod debt_transaction_metadata;
 pub mod holding;
 pub mod ignored_drift;

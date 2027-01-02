@@ -153,6 +153,8 @@ fn api_routes() -> RouteTable {
         .post("/transactions/import/parse", TRANSACTIONS_WRITE, handlers::import::parse_csv)
         .post("/transactions/import/statement", TRANSACTIONS_WRITE, handlers::import::read_statement.layer(DefaultBodyLimit::max(MAX_BODY)))
         .post("/transactions/import/check", TRANSACTIONS_WRITE, handlers::import::check_rows)
+        .get("/transactions/import/layouts", TRANSACTIONS_READ, handlers::csv_layouts::list)
+        .put("/transactions/import/layouts", TRANSACTIONS_WRITE, handlers::csv_layouts::save)
 
         // Transfers and debt transactions (paid by others)
         .post("/transfers", TRANSACTIONS_WRITE, handlers::transfers::create)

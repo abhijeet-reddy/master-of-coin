@@ -10,6 +10,8 @@ export const keys = {
   me: ['auth', 'me'] as const,
   version: ['version'] as const,
   preferences: ['preferences'] as const,
+  /** The columns of bank files the user has matched. */
+  csvLayouts: ['csv-layouts'] as const,
   accounts: {
     all: ['accounts'] as const,
     /** Active and archived; the accounts page. */

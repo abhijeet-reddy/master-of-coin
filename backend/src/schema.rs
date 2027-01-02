@@ -198,6 +198,16 @@ diesel::table! {
 }
 
 diesel::table! {
+    csv_layouts (user_id, header_key) {
+        user_id -> Uuid,
+        header -> Text,
+        header_key -> Text,
+        picks -> Jsonb,
+        updated_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
     use diesel::sql_types::*;
     use super::sql_types::SplitProviderType;
 
@@ -625,6 +635,7 @@ diesel::joinable!(budgets -> users (user_id));
 diesel::joinable!(categories -> users (user_id));
 diesel::joinable!(debt_transaction_metadata -> people (payer_person_id));
 diesel::joinable!(debt_transaction_metadata -> transactions (transaction_id));
+diesel::joinable!(csv_layouts -> users (user_id));
 diesel::joinable!(ignored_drift_items -> transactions (transaction_id));
 diesel::joinable!(ignored_drift_items -> users (user_id));
 diesel::joinable!(investment_providers -> accounts (account_id));
@@ -679,6 +690,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     budgets,
     categories,
     debt_transaction_metadata,
+    csv_layouts,
     ignored_drift_items,
     investment_providers,
     payments,

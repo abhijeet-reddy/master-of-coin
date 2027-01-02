@@ -273,6 +273,7 @@
 
 /* import */
 .steps {
+  scroll-margin-block: 20px;
   display: flex;
   gap: 1px;
   margin: 0 0 14px;
@@ -943,4 +944,19 @@
 }
 .through svg {
   flex: none;
+}
+
+/* Four steps don't fit on a phone by name, so only the current one is named there. */
+@media (max-width: 520px) {
+  .steps:has(> :nth-child(4)) .step:not(.stepOn) {
+    flex: 0 0 auto;
+    padding-inline: 14px;
+  }
+  .steps:has(> :nth-child(4)) .step:not(.stepOn) span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
 }

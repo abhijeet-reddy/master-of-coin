@@ -246,7 +246,7 @@ impl CSVStatementParser {
 
     /// Parse amount string and extract currency
     ///
-    /// Supported formats: €-108.12, £89.45, $100.00
+    /// Supported formats: €-108.12, -£89.45, $1,250.00, ₹1,25,000.00
     /// If no currency symbol is found, defaults to EUR
     ///
     /// # Arguments
@@ -266,25 +266,44 @@ impl CSVStatementParser {
 
         // Extract currency symbol and map to CurrencyCode
         // Default to EUR if no symbol found
-        let (currency, number_str) = if amount_str.starts_with('€') {
-            (CurrencyCode::Eur, amount_str.trim_start_matches('€'))
-        } else if amount_str.starts_with('£') {
-            (CurrencyCode::Gbp, amount_str.trim_start_matches('£'))
-        } else if amount_str.starts_with('$') {
-            (CurrencyCode::Usd, amount_str.trim_start_matches('$'))
-        } else {
+        let unsigned = amount_str.strip_prefix('-');
+        let (currency, number_str) = match unsigned.unwrap_or(amount_str).chars().next() {
+            Some('€') => (CurrencyCode::Eur, amount_str.replacen('€', "", 1)),
+            Some('£') => (CurrencyCode::Gbp, amount_str.replacen('£', "", 1)),
+            Some('$') => (CurrencyCode::Usd, amount_str.replacen('$', "", 1)),
+            Some('₹') => (CurrencyCode::Inr, amount_str.replacen('₹', "", 1)),
             // No currency symbol found, default to EUR
-            (CurrencyCode::Eur, amount_str)
+            _ => (CurrencyCode::Eur, amount_str.to_string()),
         };
 
         // Parse number
-        let number_str = number_str.trim();
-        let amount = BigDecimal::from_str(number_str).map_err(|_| ParserError::InvalidAmount {
+        let number_str = without_thousands(number_str.trim());
+        let amount = BigDecimal::from_str(&number_str).map_err(|_| ParserError::InvalidAmount {
             value: amount_str.to_string(),
             line,
         })?;
 
         Ok((amount, currency))
+    }
+}
+
+/// `1,250.00` and `1,25,000.00` without the commas. A comma anywhere else stays, so that
+/// `12,50` is refused and never read as 1250.
+fn without_thousands(number: &str) -> String {
+    let (whole, cents) = number.split_at(number.find('.').unwrap_or(number.len()));
+    let digits = |group: &str, sizes: std::ops::RangeInclusive<usize>| {
+        sizes.contains(&group.len()) && group.bytes().all(|b| b.is_ascii_digit())
+    };
+    let groups: Vec<&str> = whole.trim_start_matches('-').split(',').collect();
+    match groups[..] {
+        [first, ref middle @ .., last]
+            if digits(first, 1..=3)
+                && middle.iter().all(|group| digits(group, 2..=3))
+                && digits(last, 3..=3) =>
+        {
+            whole.replace(',', "") + cents
+        }
+        _ => number.to_string(),
     }
 }
 

@@ -5,11 +5,12 @@
  * neither drops it from the summary nor unlinks it from its bank
  * transaction (both v1 bugs).
  */
-import type {
-  BulkCreateRequest,
-  ImportSummary,
-  ParsedTransaction,
-  SplitLinkInput,
+import {
+  Direction,
+  type BulkCreateRequest,
+  type ImportSummary,
+  type ParsedTransaction,
+  type SplitLinkInput,
 } from '@/api/types';
 import type { BankImportItem, BankImportReport, BankImportRequest } from '@/api/types/bankProvider';
 import { toNumber } from '@/lib/format';
@@ -97,6 +98,10 @@ export function applyEdits(
 ): ParsedTransaction[] {
   return rows.map((r) => (edits[r.temp_id] ? { ...r, ...edits[r.temp_id] } : r));
 }
+
+/** The amount as money in or money out, whichever it was. */
+export const asDirection = (amount: string, to: Direction) =>
+  (to === Direction.Out ? '-' : '') + amount.trim().replace(/^[-+]\s*/, '');
 
 /** The same patch laid over every selected row; the other rows and their edits stay as they are. */
 export function editSelected(

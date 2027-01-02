@@ -32,6 +32,7 @@ mod test_bulk_sync;
 mod test_categories;
 mod test_category_parts;
 mod test_csv_import;
+mod test_csv_layouts;
 mod test_currency_conversion;
 mod test_dashboard;
 mod test_debt_accounts;

@@ -10,6 +10,7 @@ pub mod budget_range;
 pub mod bulk_sync;
 pub mod bulk_transaction;
 pub mod category;
+pub mod csv_layout;
 pub mod debt_transaction_metadata;
 pub mod drift_detection;
 pub mod exchange_rate;

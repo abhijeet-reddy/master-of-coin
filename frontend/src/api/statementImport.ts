@@ -6,6 +6,7 @@ import { CONFIRMED, EXTERNAL_WRITES_HEADER } from './externalWrites';
 import type {
   BulkCreateRequest,
   BulkCreateResponse,
+  CsvLayout,
   ParseResponse,
   Statement,
   StatementAnswer,
@@ -62,9 +63,9 @@ export const readStatement = async (
   return response.data;
 };
 
-/** The rows of a statement as rows to review, with those that look like duplicates marked. */
+/** The rows of a file as rows to review, with those that look like duplicates marked. */
 export const checkStatementRows = async (
-  { currency, rows }: Statement,
+  { currency, rows }: Pick<Statement, 'currency' | 'rows'>,
   accountId: string
 ): Promise<ParseResponse> => {
   const response = await api.post<ParseResponse>(
@@ -73,6 +74,15 @@ export const checkStatementRows = async (
     { headers: NOTHING_WRITTEN }
   );
   return response.data;
+};
+
+/** The columns of bank files the user has matched, newest first. */
+export const getCsvLayouts = async (): Promise<CsvLayout[]> =>
+  (await api.get<CsvLayout[]>('/transactions/import/layouts')).data;
+
+/** Remember the columns of one kind of file, in place of what was chosen for it before. */
+export const saveCsvLayout = async (layout: CsvLayout): Promise<void> => {
+  await api.put('/transactions/import/layouts', layout, { headers: NOTHING_WRITTEN });
 };
 
 /**

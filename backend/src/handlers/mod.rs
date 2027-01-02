@@ -8,6 +8,7 @@ pub mod bank_providers;
 pub mod budgets;
 pub mod bulk_sync;
 pub mod categories;
+pub mod csv_layouts;
 pub mod dashboard;
 pub mod debt_transactions;
 pub mod drift_detection;

@@ -18,7 +18,7 @@ pub enum Lock {
 /// A PDF with these pages. A line's cells are divided by `|` and stand apart on the page.
 ///
 /// Cells are written column by column, so reading them in file order gives nonsense, as with
-/// a real statement.
+/// a real statement. A line that starts with `~` is only half a line below the one before.
 pub fn pages(pages: &[&str]) -> Document {
     let mut doc = Document::with_version("1.5");
     let tree = doc.new_object_id();
@@ -42,25 +42,23 @@ pub fn pages(pages: &[&str]) -> Document {
 }
 
 fn written(text: &str) -> Vec<u8> {
-    let mut cells: Vec<(usize, usize, &str)> = text
-        .trim_matches('\n')
-        .lines()
-        .enumerate()
-        .flat_map(|(row, line)| {
-            line.split('|')
-                .enumerate()
-                .map(move |(column, cell)| (column, row, cell.trim()))
-        })
-        .collect();
+    let mut down = 0;
+    let mut cells: Vec<(usize, usize, &str)> = Vec::new();
+    for line in text.trim_matches('\n').lines() {
+        let half = line.strip_prefix('~');
+        down += if half.is_some() { 6 } else { 12 };
+        let columns = half.unwrap_or(line).split('|').enumerate();
+        cells.extend(columns.map(|(column, cell)| (column, down, cell.trim())));
+    }
     cells.sort_unstable();
     let mut operations = vec![
         Operation::new("BT", vec![]),
         Operation::new("Tf", vec!["F1".into(), 8.into()]),
     ];
-    for (column, row, cell) in cells {
+    for (column, down, cell) in cells {
         // The first column holds whole sentences in the headings, so it is the widest.
         let x = if column == 0 { 30 } else { 250 + 80 * column };
-        let place = [1, 0, 0, 1, x, 810 - 12 * row].map(|n| Object::from(n as i64));
+        let place = [1, 0, 0, 1, x, 822 - down].map(|n| Object::from(n as i64));
         operations.push(Operation::new("Tm", place.to_vec()));
         let bytes = cell.replace('¦', "|").into_bytes();
         operations.push(Operation::new(

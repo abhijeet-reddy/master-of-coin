@@ -16,3 +16,11 @@
 - [x] Match columns, date order and sign, with a preview
 - [x] Remember the choice per set of columns
 - [x] Server, unit and Playwright tests
+
+## Phase 3: Bank accounts (#446)
+
+- [x] Readers for Axis Bank, HDFC Bank and ICICI Bank accounts
+- [x] Direction and check by the running balance
+- [x] Pick one of several accounts in a file
+- [x] Statement period printed below its label (Yes Bank and IndusInd cards)
+- [x] Server, unit and Playwright tests

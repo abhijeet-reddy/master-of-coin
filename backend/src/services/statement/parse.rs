@@ -10,8 +10,8 @@ use std::sync::LazyLock;
 pub const AMOUNT: &str = r"[\d,]*\.\d\d";
 /// The rupee sign, or what a bank's own font leaves of it.
 pub const RUPEE: &str = r"(?:[₹`C\x{FFFD}]|Rs\.?|INR)?\s*";
-/// `December06`, `December 6, 2026`, `24 Dec 26`, `24 Dec, 2026` or `24/12/2026`.
-pub const DAY: &str = r"(?:\d\d/\d\d/\d{4}|[A-Za-z]{3,9}\s*\d{1,2}(?:\s*,?\s*\d{4})?|\d{1,2}\s*[A-Za-z]{3,9}(?:\s*,?\s*(?:\d{4}|\d\d\b))?)";
+/// `December06`, `December 6, 2026`, `24 Dec 26`, `24 Dec, 2026`, `24/12/2026` or `24-12-2026`.
+pub const DAY: &str = r"(?:\d\d[/-]\d\d[/-]\d{4}|[A-Za-z]{3,9}\s*\d{1,2}(?:\s*,?\s*\d{4})?|\d{1,2}\s*[A-Za-z]{3,9}(?:\s*,?\s*(?:\d{4}|\d\d\b))?)";
 /// The longest title the database takes.
 const MAX_TITLE: usize = 255;
 
@@ -69,7 +69,7 @@ pub fn day(s: &str) -> Option<Day> {
         LazyLock::new(|| re(r"^(\d{1,2})\s*([A-Za-z]{3,9})(?:\s*,?\s*(\d{4}|\d\d))?$"));
 
     let s = s.trim();
-    if let Some(date) = slashed(s) {
+    if let Some(date) = slashed(&s.replace('-', "/")) {
         return Some(Day {
             day: date.day(),
             month: date.month(),
@@ -116,14 +116,21 @@ fn month(name: &str) -> Option<u32> {
 }
 
 /// The statement period, from `From <day> to <day>` or `Statement Period: <day> to <day>`.
-/// The first day may leave out its year.
+/// The first day may leave out its year. Where other labels share the line, the days are on
+/// the line below.
 pub fn period(text: &str) -> Option<(NaiveDate, NaiveDate)> {
     static PERIOD: LazyLock<Regex> = LazyLock::new(|| {
         re(&format!(
-            r"(?i)(?:from|period)\s*:?\s*(?:from\s*)?({DAY})\s*(?:to|-)\s*({DAY})"
+            r"(?i)(?:from|period)\s*:?\s*(?:(?:of|from)\s*:?\s*)?({DAY})\s*(?:to|-)\s*:?\s*({DAY})"
         ))
     });
-    PERIOD.captures_iter(text).find_map(|c| {
+    static BELOW: LazyLock<Regex> = LazyLock::new(|| {
+        re(&format!(
+            r"(?i)period\b[^\n]*\n(?:[^\n]*? )??({DAY})\s*(?:to|-)\s*({DAY})"
+        ))
+    });
+    let mut found = PERIOD.captures_iter(text).chain(BELOW.captures_iter(text));
+    found.find_map(|c| {
         let end = day(&c[2])?.date()?;
         let start = day(&c[1])?;
         let start = start.date().or_else(|| start.on_or_before(end))?;

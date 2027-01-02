@@ -12,7 +12,7 @@ use super::Layout;
 use crate::services::statement::{
     Statement, StatementBank, StatementRow, StatementTotals,
     parse::{AMOUNT, DAY, day, period, re, signed, title},
-    text::Text,
+    text::{Line, Text},
 };
 use crate::types::CurrencyCode;
 
@@ -43,7 +43,7 @@ impl Layout for AmexIndia {
         &["americanexpress", "openingbalance", "closingbalance"]
     }
 
-    fn read(&self, text: &Text) -> Option<Statement> {
+    fn read(&self, text: &Text) -> Option<Vec<Statement>> {
         static DATE: LazyLock<Regex> =
             LazyLock::new(|| re(&format!(r"(?i)Statement Date\s*:?\s*({DAY})")));
 
@@ -58,39 +58,41 @@ impl Layout for AmexIndia {
             .iter()
             .enumerate()
             // The first page has the summary, whatever else is printed on it.
-            .filter(|(n, page)| *n == 0 || !page.iter().any(|l| TERMS.is_match(l)))
+            .filter(|(n, page)| *n == 0 || !page.iter().any(|l| TERMS.is_match(&l.text)))
             .flat_map(|(_, page)| rows(page, earliest, to))
             .collect();
 
-        Some(Statement {
+        Some(vec![Statement {
             bank: self.bank(),
+            account: None,
             currency: CurrencyCode::Inr,
             from,
             to,
             rows,
             totals: totals(&all).unwrap_or_default(),
-        })
+        }])
     }
 }
 
-fn rows(page: &[String], earliest: NaiveDate, to: NaiveDate) -> Vec<StatementRow> {
+fn rows(page: &[Line], earliest: NaiveDate, to: NaiveDate) -> Vec<StatementRow> {
     static CREDIT: LazyLock<Regex> = LazyLock::new(|| re(r"(?:^| )CR$"));
 
     page.iter()
         .enumerate()
         .filter_map(|(i, l)| {
-            let c = ROW.captures(l)?;
+            let c = ROW.captures(&l.text)?;
             let date = day(&c[1])?.on_or_before(to).filter(|d| *d >= earliest)?;
             let credit = c.get(4).is_some()
                 || page[i + 1..]
                     .iter()
                     .take(LINES_TO_CR)
-                    .take_while(|l| !ROW.is_match(l))
-                    .any(|l| CREDIT.is_match(l));
+                    .take_while(|l| !ROW.is_match(&l.text))
+                    .any(|l| CREDIT.is_match(&l.text));
             Some(StatementRow {
                 date,
                 title: title(&c[2]),
                 amount: signed(&c[3], credit)?,
+                balance: None,
             })
         })
         .collect()

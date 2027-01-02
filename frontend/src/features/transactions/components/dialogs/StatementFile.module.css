@@ -144,6 +144,11 @@
   margin: 0;
   font: 400 var(--t-small) / 1.5 var(--mono);
 }
+.balance p span {
+  min-width: 0;
+  /* A payment's description can be one long word. */
+  overflow-wrap: anywhere;
+}
 .balance p svg {
   flex: none;
   width: 14px;

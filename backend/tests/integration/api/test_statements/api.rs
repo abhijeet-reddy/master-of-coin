@@ -110,6 +110,27 @@ async fn test_a_pdf_goes_from_upload_to_checked_rows() {
 }
 
 #[tokio::test]
+async fn test_a_file_with_several_accounts_gives_each_of_them() {
+    let s = Scene::new("accs").await;
+    let file = pdf::bytes(samples::of(StatementBank::IciciAccount));
+    let answer = s.read(file, &[]).await;
+    assert_eq!(answer.get("statement"), None);
+    let accounts = answer["accounts"].as_array().unwrap();
+    let numbers: Vec<_> = accounts.iter().map(|a| a["account"].clone()).collect();
+    assert_eq!(numbers, ["1234", "5678"]);
+    assert_eq!(accounts[0]["rows"][0]["balance"], "1850.00");
+
+    // The rows go to the check as they came.
+    let account = s.account("INR").await;
+    let ask = json!({ "account_id": account, "currency": "INR", "rows": accounts[1]["rows"] });
+    let checked = s.post("/api/v1/transactions/import/check", &ask).await;
+    assert_eq!(checked.status_code(), 200, "{}", checked.text());
+    let rows = checked.json::<Value>()["data"]["transactions"].clone();
+    assert_eq!(rows[0]["title"], "INTEREST");
+    assert_eq!(rows[0]["amount"], "4.00");
+}
+
+#[tokio::test]
 async fn test_a_locked_pdf_asks_for_its_password() {
     let s = Scene::new("lock").await;
     let file = || {

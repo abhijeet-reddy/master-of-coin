@@ -47,6 +47,7 @@ import {
 } from '../../lib/importModel';
 import { accountOptions, categoryOptions, spendingAccounts } from '../../lib/options';
 import { UNCATEGORISED_NAME } from '../../lib/parts';
+import { FileKind } from '../../lib/statement';
 import { AlertKind } from '../alertKind';
 import { FormAlert } from '../FormAlert';
 import { Uncategorised } from '../Uncategorised';
@@ -287,7 +288,7 @@ const OtherCurrency = ({ what, currency, account }: CurrencyClash) => (
 function sourceOf(file: StatementFile, csv: CsvReview | null): ImportSource | undefined {
   if (file.at !== FileAt.Ready || file.changing) return undefined;
   if (csv) return csv.source ?? undefined;
-  if (file.statement) return file.statement.rows.length ? file.statement : undefined;
+  if (file.kind === FileKind.Pdf) return file.statement?.rows.length ? file.statement : undefined;
   return file.file;
 }
 

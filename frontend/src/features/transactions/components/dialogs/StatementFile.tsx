@@ -1,4 +1,4 @@
-/** Picking the file to import, and one card that says how MOC reads it (#444). */
+/** Picking the file to import, and one card that says how MOC reads it (#444, #446). */
 import { FileSpreadsheet, FileText, FileUp, LoaderCircle, Lock, X } from 'lucide-react';
 import { useState, type DragEvent, type ReactNode } from 'react';
 import { Direction, StatementProblemCode, type Statement } from '@/api/types';
@@ -8,7 +8,14 @@ import { Button, ButtonVariant, ControlSize, cx, Field, IconButton, Input, Selec
 import { FileAt, type StatementFile } from '../../hooks/useStatementFile';
 import type { CsvReview } from '../../hooks/useCsvReview';
 import { AmountShape, saysDirection } from '../../lib/csvColumns';
-import { BANK_NAMES, BANKS, FileKind, SUPPORTED_BANKS } from '../../lib/statement';
+import {
+  BANK_NAMES,
+  BANKS,
+  FileKind,
+  isAccount,
+  SUPPORTED_ACCOUNTS,
+  SUPPORTED_CARDS,
+} from '../../lib/statement';
 import { AlertKind } from '../alertKind';
 import { FormAlert } from '../FormAlert';
 import dialogs from './Dialogs.module.css';
@@ -69,7 +76,10 @@ function DropZone({ onFile }: { onFile: (file: File) => void }) {
       <dl className={styles.formats}>
         <div>
           <dt>PDF</dt>
-          <dd>Credit card statements from {SUPPORTED_BANKS}.</dd>
+          <dd>
+            Credit card statements from {SUPPORTED_CARDS}. Bank account statements from{' '}
+            {SUPPORTED_ACCOUNTS}.
+          </dd>
         </div>
         <div>
           <dt>CSV</dt>
@@ -81,7 +91,7 @@ function DropZone({ onFile }: { onFile: (file: File) => void }) {
 }
 
 function FileBody({ file, csv }: { file: StatementFile; csv: CsvReview | null }) {
-  const { at, statement, recognised, bank } = file;
+  const { at, statement, accounts, recognised, bank } = file;
   if (at === FileAt.Reading)
     return (
       <p className={styles.reading}>
@@ -123,14 +133,39 @@ function FileBody({ file, csv }: { file: StatementFile; csv: CsvReview | null })
       </>
     );
   }
-  if (!statement) return null;
-  const name = BANK_NAMES[statement.bank];
+  if (!bank) return null;
+  const name = BANK_NAMES[bank];
+  const detail = statement ? (
+    <Summary statement={statement} />
+  ) : (
+    `${accounts?.length} accounts in this file. Pick one to import.`
+  );
   return (
-    <Found title={name} detail={<Summary statement={statement} />}>
-      <Button size={ControlSize.Sm} onClick={file.change} aria-label={`Change, now ${name}`}>
-        Change
-      </Button>
-    </Found>
+    <>
+      <Found title={name} detail={detail}>
+        <Button size={ControlSize.Sm} onClick={file.change} aria-label={`Change, now ${name}`}>
+          Change
+        </Button>
+      </Found>
+      {accounts ? (
+        <Field
+          label="Account in the file"
+          required
+          hint="One at a time. For another one, import the file again."
+        >
+          <Select
+            value={statement ? String(accounts.indexOf(statement)) : ''}
+            onValueChange={(index) => file.pickAccount(Number(index))}
+            placeholder="Pick an account"
+            options={accounts.map(({ account, rows }, i) => ({
+              value: String(i),
+              label: account ? `Ending in ${account}` : `Account ${i + 1}`,
+              hint: count(rows.length, 'row'),
+            }))}
+          />
+        </Field>
+      ) : null}
+    </>
   );
 }
 
@@ -191,15 +226,20 @@ function Columns({ csv, onChange }: { csv: CsvReview; onChange: () => void }) {
   );
 }
 
-/** "Credit card, 19 Nov to 14 Dec 2026. 9 rows" */
-function Summary({ statement: { from, to, rows } }: { statement: Statement }) {
+/** "Credit card, 19 Nov to 14 Dec 2026. 9 rows", or "Ending in 1234, 1 Dec to ..." */
+function Summary({ statement: { bank, account, from, to, rows } }: { statement: Statement }) {
   const { fmt } = usePreferences();
   const end = fmt.date(to, DateStyle.Medium);
   const sameYear = from?.slice(0, 4) === to.slice(0, 4);
   const start = from && fmt.date(from, sameYear ? DateStyle.DayMonth : DateStyle.Medium);
+  const what = isAccount(bank) ? account && `Ending in ${account}` : 'Credit card';
   return (
     <>
-      Credit card, {start ? `${start} to ${end}` : end}. {count(rows.length, 'row')}
+      {what ? `${what}, ` : null}
+      {start ? `${start} to ${end}` : end}.{' '}
+      {isAccount(bank) && !rows.length
+        ? 'No transactions in this statement.'
+        : count(rows.length, 'row')}
     </>
   );
 }
@@ -217,7 +257,7 @@ function Unread({ file }: { file: StatementFile }) {
       <p className={dialogs.hint}>
         {problem?.code === StatementProblemCode.NotRecognised ? null : `${problem?.message} `}
         {unknown
-          ? `It reads credit card statements from ${SUPPORTED_BANKS}. Scanned or photographed pages don’t work. If your bank offers a CSV, that works for any bank.`
+          ? `It reads credit card statements from ${SUPPORTED_CARDS}, and bank account statements from ${SUPPORTED_ACCOUNTS}. Scanned or photographed pages don’t work. If your bank offers a CSV, that works for any bank.`
           : null}
       </p>
       <div>

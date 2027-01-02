@@ -26,15 +26,25 @@ const SPACE_GAP: f64 = 0.25;
 /// Stands for a glyph with no known character, such as a bank's own rupee sign.
 pub const UNKNOWN: char = '\u{FFFD}';
 
-/// The text of a document: pages of lines, single-spaced, without empty lines.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// A line, single-spaced, and where it stands on its page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Line {
+    pub text: String,
+    /// Points from the top of the page.
+    pub baseline: f64,
+    /// Of its largest letters, in points.
+    pub size: f64,
+}
+
+/// The text of a document: pages of lines, without empty ones.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Text {
-    pub pages: Vec<Vec<String>>,
+    pub pages: Vec<Vec<Line>>,
 }
 
 impl Text {
     pub fn lines(&self) -> impl Iterator<Item = &str> {
-        self.pages.iter().flatten().map(String::as_str)
+        self.pages.iter().flatten().map(|l| l.text.as_str())
     }
 
     /// Every line, each ended by a line break.
@@ -149,16 +159,18 @@ impl<'a> Device<'a> for Glyphs {
     fn pop_transparency_group(&mut self) {}
 }
 
-fn lines(mut glyphs: Vec<Placed>) -> Vec<String> {
+fn lines(mut glyphs: Vec<Placed>) -> Vec<Line> {
     glyphs.sort_by(|a, b| a.baseline.total_cmp(&b.baseline));
     glyphs
         .chunk_by_mut(|a, b| b.baseline - a.baseline <= LINE_TOLERANCE)
         .map(line)
-        .filter(|l| !l.is_empty())
+        .filter(|l| !l.text.is_empty())
         .collect()
 }
 
-fn line(glyphs: &mut [Placed]) -> String {
+fn line(glyphs: &mut [Placed]) -> Line {
+    let baseline = glyphs.first().map_or(0.0, |g| g.baseline);
+    let size = glyphs.iter().map(|g| g.size).fold(0.0, f64::max);
     glyphs.sort_by(|a, b| a.x.total_cmp(&b.x));
     let mut out = String::new();
     let mut end = f64::NEG_INFINITY;
@@ -176,5 +188,9 @@ fn line(glyphs: &mut [Placed]) -> String {
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    clean.split_whitespace().collect::<Vec<_>>().join(" ")
+    Line {
+        text: clean.split_whitespace().collect::<Vec<_>>().join(" "),
+        baseline,
+        size,
+    }
 }

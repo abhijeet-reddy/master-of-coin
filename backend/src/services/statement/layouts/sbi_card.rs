@@ -22,7 +22,7 @@ impl Layout for SbiCard {
         &["sbicard", "accountsummary"]
     }
 
-    fn read(&self, text: &Text) -> Option<Statement> {
+    fn read(&self, text: &Text) -> Option<Vec<Statement>> {
         static ROW: LazyLock<Regex> =
             LazyLock::new(|| re(r"^(\d\d \w{3} \d\d) (.+?) ([\d,]+\.\d\d) ([CD])$"));
         static TAX: LazyLock<Regex> =
@@ -47,6 +47,7 @@ impl Layout for SbiCard {
                         date: day(&c[1])?.date()?,
                         title: title(&c[2]),
                         amount: signed(&c[3], &c[4] == "C")?,
+                        balance: None,
                     });
                 }
                 // Tax on fees and interest has no date of its own: it is the statement's.
@@ -55,6 +56,7 @@ impl Layout for SbiCard {
                     date: to,
                     title: "GST on fees and interest".to_string(),
                     amount: signed(&c[1], &c[2] == "C")?,
+                    balance: None,
                 })
             })
             .collect();
@@ -73,13 +75,14 @@ impl Layout for SbiCard {
             })
             .unwrap_or_default();
 
-        Some(Statement {
+        Some(vec![Statement {
             bank: self.bank(),
+            account: None,
             currency: CurrencyCode::Inr,
             from,
             to,
             rows,
             totals,
-        })
+        }])
     }
 }

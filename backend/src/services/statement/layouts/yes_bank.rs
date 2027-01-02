@@ -51,7 +51,7 @@ impl Layout for YesBank {
         &["yesbank", "statementdetails", "previousbalance"]
     }
 
-    fn read(&self, text: &Text) -> Option<Statement> {
+    fn read(&self, text: &Text) -> Option<Vec<Statement>> {
         // A description that wraps can leave only the date and the amount on this line.
         static ROW: LazyLock<Regex> =
             LazyLock::new(|| re(r"^(\d\d/\d\d/\d{4})(?: (.+?))? ([\d,]+\.\d\d) (Dr|Cr)$"));
@@ -95,12 +95,14 @@ impl Layout for YesBank {
                     date: slashed(&c[1])?,
                     title: title(whole.split(" - Ref No").next().unwrap_or_default()),
                     amount: signed(&c[3], &c[4] == "Cr")?,
+                    balance: None,
                 })
             })
             .collect();
 
-        Some(Statement {
+        Some(vec![Statement {
             bank: self.bank(),
+            account: None,
             currency: CurrencyCode::Inr,
             from: printed.map(|(from, _)| from),
             to,
@@ -111,6 +113,6 @@ impl Layout for YesBank {
                 debits: field(DEBITS, &[CREDITS], &all),
                 closing: owed(&CLOSING, &all),
             },
-        })
+        }])
     }
 }

@@ -1,5 +1,6 @@
-//! Reading PDF statements (#444). Every statement here is made up.
+//! Reading PDF statements (#444, #446). Every statement here is made up.
 
+mod accounts;
 mod api;
 mod pdf;
 mod samples;
@@ -15,8 +16,15 @@ use std::time::{Duration, Instant};
 
 const READER: &str = env!("CARGO_BIN_EXE_master-of-coin-backend");
 
-fn read(pages: &[&str]) -> Result<Statement, StatementError> {
+fn read_all(pages: &[&str]) -> Result<Vec<Statement>, StatementError> {
     statement::read(pdf::bytes(pdf::pages(pages)), None, None)
+}
+
+fn read(pages: &[&str]) -> Result<Statement, StatementError> {
+    read_all(pages).map(|mut all| {
+        assert_eq!(all.len(), 1);
+        all.remove(0)
+    })
 }
 
 /// `date title amount` per row.
@@ -32,6 +40,7 @@ fn differs(closing: &str, credits: &str, debits: &str) -> BalanceCheck {
         closing: closing.parse().unwrap(),
         credits: Some(credits.parse().unwrap()),
         debits: Some(debits.parse().unwrap()),
+        rows: vec![],
     }
 }
 
@@ -163,6 +172,28 @@ fn test_yes_bank_joins_a_description_that_starts_on_the_line_above() {
 }
 
 #[test]
+fn test_the_period_is_found_below_its_label() {
+    let yes = samples::YES[0]
+        .replace("Statement Period : 15/11/2026 To 14/12/2026\n", "")
+        .replace(
+            "Current Purchases / Cash Advance & Other Charges :",
+            samples::YES_PERIOD_BELOW,
+        );
+    let s = read(&[&yes]).unwrap();
+    assert_eq!(days(&s), "2026-11-15..2026-12-14");
+    assert_eq!(s.check(), BalanceCheck::AddsUp);
+
+    let indusind = samples::INDUSIND[0].replace(
+        "Date Transaction Details|||Amount (in Rs)",
+        "Statement Period\nReward\nDate Transaction Details|||Amount (in Rs)\nPoints 15/11/2026 To 14/12/2026",
+    );
+    let s = read(&[&indusind]).unwrap();
+    assert_eq!(days(&s), "2026-11-15..2026-12-14");
+    assert_eq!(s.rows.len(), 3);
+    assert_eq!(s.check(), BalanceCheck::AddsUp);
+}
+
+#[test]
 fn test_yes_bank_opens_at_zero_when_nothing_was_owed() {
     for text in [
         samples::YES_FROM_ZERO.to_string(),
@@ -227,7 +258,7 @@ fn test_a_chosen_bank_reads_its_own_statements_only() {
         for other in StatementBank::ALL {
             let got = statement::read(pdf::bytes(samples::of(bank)), None, Some(other));
             if bank == other {
-                assert_eq!(got.unwrap().bank, bank);
+                assert!(got.unwrap().iter().all(|s| s.bank == bank));
             } else {
                 assert_eq!(
                     got,
@@ -246,7 +277,7 @@ fn test_locked_statements_open_with_their_password_only() {
         let open = |p| statement::read(file.clone(), p, None);
         assert_eq!(open(None), Err(StatementError::Locked));
         assert_eq!(open(Some("sesame")), Err(StatementError::WrongPassword));
-        assert_eq!(open(Some("open sesame")).unwrap().rows.len(), 5);
+        assert_eq!(open(Some("open sesame")).unwrap()[0].rows.len(), 5);
     }
 }
 
@@ -341,5 +372,9 @@ fn test_a_masked_line_keeps_its_shape_and_nothing_else() {
     assert_eq!(
         command::mask("Statement Date : 14/12/2026"),
         "Statement Date : 99/99/9999"
+    );
+    assert_eq!(
+        command::mask("Txn Date Narration Withdrawals AXIS B/F"),
+        "Txn Date Narration Withdrawals AXIS B/F"
     );
 }

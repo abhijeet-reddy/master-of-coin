@@ -6,7 +6,7 @@
 //! master-of-coin-backend read-statement <file.pdf> [--bank <name>] [--text | --masked]
 //! ```
 //!
-//! It prints what MOC reads from the file, as JSON. `--text` prints the lines the layout
+//! It prints what MOC reads from the file, as JSON, with `accounts` when it holds several. `--text` prints the lines the layout
 //! readers see, and `--masked` prints them with every digit as 9 and every word that isn't a
 //! usual statement word as x, to share a layout without sharing the statement. A password is
 //! taken from `STATEMENT_PASSWORD`.
@@ -57,7 +57,8 @@ fn serve() -> io::Result<()> {
     let isolated::Request { password, bank } = serde_json::from_slice(&head)?;
     let mut pdf = Vec::new();
     input.read_to_end(&mut pdf)?;
-    let answer: Result<Statement, StatementError> = super::read(pdf, password.as_deref(), bank);
+    let answer: Result<Vec<Statement>, StatementError> =
+        super::read(pdf, password.as_deref(), bank);
     let mut out = io::stdout().lock();
     serde_json::to_writer(&mut out, &answer)?;
     out.flush()
@@ -94,26 +95,34 @@ fn by_hand(args: &[OsString]) -> io::Result<()> {
         for (n, page) in text.pages.iter().enumerate() {
             writeln!(out, "--- page {}", n + 1)?;
             for line in page {
+                let line = &line.text;
                 writeln!(out, "{}", if masked { mask(line) } else { line.clone() })?;
             }
         }
         return Ok(());
     }
-    let statement = super::read(pdf, password.as_deref(), bank).map_err(io::Error::other)?;
-    let shown = serde_json::json!({ "statement": statement, "check": statement.check() });
+    let statements = super::read(pdf, password.as_deref(), bank).map_err(io::Error::other)?;
+    let mut shown: Vec<_> = statements
+        .iter()
+        .map(|s| serde_json::json!({ "statement": s, "check": s.check() }))
+        .collect();
+    let shown = match shown.len() {
+        1 => shown.remove(0),
+        _ => serde_json::json!({ "accounts": shown }),
+    };
     serde_json::to_writer_pretty(&mut out, &shown)?;
     writeln!(out)
 }
 
 /// The shape of a line: what kind of thing is where, and nothing of what it says.
 pub fn mask(line: &str) -> String {
-    const USUAL: &str = " account amount at and available balance bank bill billed c card cash \
-        category charges closing cr credit credits currency current customer d date day debit \
+    const USUAL: &str = " account amount at and available axis b f balance bank bill billed c card cash \
+        category charges cheque chq closing cr credit credits currency current customer d date day debit deposit deposits \
         debits description details domestic dr due end express fee fees finance foreign for from \
-        gst igst cgst sgst in information inr interest international last limit merchant minimum \
-        new no number of on opening other outstanding overlimit page payment payments period \
-        points previous purchase purchases received ref reference reward rewards rs serial \
-        spending statement summary tax terms the time to total transaction transactions your \
+        gst igst cgst sgst in information inr interest international last limit merchant minimum mode narration \
+        new no number of on opening other outstanding overlimit page particulars payment payments period \
+        points previous purchase purchases received ref reference reward rewards rs savings serial \
+        spending statement summary tax terms the time to total transaction transactions txn value withdrawal withdrawals your \
         january february march april may june july august september october november december \
         jan feb mar apr jun jul aug sep oct nov dec american hdfc icici indusind sbi yes ";
     let mut out = String::with_capacity(line.len());

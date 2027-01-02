@@ -2,7 +2,7 @@
 import { Check, TriangleAlert } from 'lucide-react';
 import type { ParsedTransaction, Statement } from '@/api/types';
 import { usePreferences } from '@/lib/preferences';
-import { checkBalance } from '../../lib/statement';
+import { checkBalance, isAccount } from '../../lib/statement';
 import dialogs from './Dialogs.module.css';
 import styles from './StatementFile.module.css';
 
@@ -14,7 +14,7 @@ export function BalanceCheck({
   statement: Statement;
 }) {
   const { fmt } = usePreferences();
-  const check = checkBalance(rows, statement.totals);
+  const check = checkBalance(rows, statement);
   if (!check)
     return (
       <p className={dialogs.hint}>
@@ -27,9 +27,15 @@ export function BalanceCheck({
     return (
       <p className={styles.addsUp} role="status">
         <Check aria-hidden />
-        <span>The rows add up to the statement’s closing balance, {money(check.closing)}.</span>
+        <span>
+          {isAccount(statement.bank)
+            ? 'Every row matches the balance printed after it, up to the closing balance, '
+            : 'The rows add up to the statement’s closing balance, '}
+          {money(check.closing)}.
+        </span>
       </p>
     );
+  const [first, ...more] = check.rowsOff;
   return (
     <section className={styles.balance} aria-label="Balance check">
       <p role="status">
@@ -38,8 +44,17 @@ export function BalanceCheck({
           <b>
             {check.by
               ? `The rows are ${money(Math.abs(check.by))} off the statement’s closing balance.`
-              : 'The rows reach the closing balance, but other totals differ from the statement.'}
+              : 'The rows reach the closing balance, but other figures differ from the statement.'}
           </b>{' '}
+          {first === undefined ? null : (
+            <>
+              Row {first + 1}, {rows[first].title}: the balance printed after it doesn’t follow from
+              the one before.{' '}
+              {more.length
+                ? `The same goes for ${more.length} more ${more.length === 1 ? 'row' : 'rows'}. `
+                : null}
+            </>
+          )}
           A row may be missing or misread, so compare them with your PDF. You can still import.
         </span>
       </p>

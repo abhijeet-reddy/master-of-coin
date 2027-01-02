@@ -1,0 +1,227 @@
+/** Picking the file to import, and one card that says how MOC reads it (#444). */
+import { FileSpreadsheet, FileText, FileUp, LoaderCircle, Lock, X } from 'lucide-react';
+import { useState, type DragEvent, type ReactNode } from 'react';
+import { StatementProblemCode, type Statement } from '@/api/types';
+import { DateStyle } from '@/lib/format';
+import { usePreferences } from '@/lib/preferences';
+import { Button, ButtonVariant, ControlSize, cx, Field, IconButton, Input, Select } from '@/ui';
+import { FileAt, type StatementFile } from '../../hooks/useStatementFile';
+import { BANK_NAMES, BANKS, FileKind, SUPPORTED_BANKS } from '../../lib/statement';
+import { AlertKind } from '../alertKind';
+import { FormAlert } from '../FormAlert';
+import dialogs from './Dialogs.module.css';
+import styles from './StatementFile.module.css';
+
+export function StatementFilePicker({ file }: { file: StatementFile }) {
+  if (!file.file) return <DropZone onFile={file.choose} />;
+  const Icon = file.kind === FileKind.Csv ? FileSpreadsheet : FileText;
+  return (
+    <section className={styles.card} aria-label="Chosen file">
+      <header className={styles.name}>
+        <Icon aria-hidden />
+        <span>{file.file.name}</span>
+        <IconButton label="Remove file" icon={<X />} size={ControlSize.Sm} onClick={file.clear} />
+      </header>
+      <div aria-live="polite">
+        {/* A new key per state, so each one comes in with the card's own motion. */}
+        <div className={styles.body} key={`${file.at} ${file.changing}`}>
+          <FileBody file={file} />
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function DropZone({ onFile }: { onFile: (file: File) => void }) {
+  const [over, setOver] = useState(false);
+  const take = (files: FileList | null) => {
+    if (files?.[0]) onFile(files[0]);
+  };
+  const onDrop = (e: DragEvent) => {
+    e.preventDefault();
+    setOver(false);
+    take(e.dataTransfer.files);
+  };
+  return (
+    <div className={styles.pick}>
+      <label
+        className={cx(dialogs.drop, over && dialogs.dropActive)}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setOver(true);
+        }}
+        onDragLeave={() => setOver(false)}
+        onDrop={onDrop}
+      >
+        <FileUp aria-hidden />
+        <span>Drop a PDF or CSV here, or choose one</span>
+        <span className={dialogs.hint}>Up to 5 MB</span>
+        <input
+          type="file"
+          accept=".pdf,application/pdf,.csv,text/csv"
+          aria-label="PDF or CSV file"
+          className="sr-only"
+          onChange={(e) => take(e.target.files)}
+        />
+      </label>
+      <dl className={styles.formats}>
+        <div>
+          <dt>PDF</dt>
+          <dd>Credit card statements from {SUPPORTED_BANKS}.</dd>
+        </div>
+        <div>
+          <dt>CSV</dt>
+          <dd>Files with the columns id, time, merchant, type, amount and card.</dd>
+        </div>
+      </dl>
+    </div>
+  );
+}
+
+function FileBody({ file }: { file: StatementFile }) {
+  const { at, statement, recognised, bank } = file;
+  if (at === FileAt.Reading)
+    return (
+      <p className={styles.reading}>
+        <LoaderCircle aria-hidden /> Reading the file
+      </p>
+    );
+  if (at === FileAt.Locked) return <Password file={file} />;
+  if (at === FileAt.Unread) return <Unread file={file} />;
+  if (file.kind === FileKind.Csv)
+    return <Found title="CSV file" detail="MOC checks its columns when you review the rows." />;
+  if (file.changing)
+    return (
+      <Field label="Read this file as" required>
+        <Select
+          value={bank}
+          onValueChange={file.readAs}
+          options={BANKS.map((value) => ({
+            value,
+            label: BANK_NAMES[value],
+            hint: value === recognised?.bank ? 'Recognised' : undefined,
+          }))}
+        />
+      </Field>
+    );
+  if (at === FileAt.WrongBank && bank && recognised) {
+    const own = BANK_NAMES[recognised.bank];
+    return (
+      <>
+        <FormAlert kind={AlertKind.Warn}>
+          No {BANK_NAMES[bank]} rows in this file. It looks like {own}.
+        </FormAlert>
+        <div className={styles.actions}>
+          <Button onClick={() => file.readAs(recognised.bank)}>Use {own}</Button>
+          <Button variant={ButtonVariant.Ghost} onClick={file.change}>
+            Change
+          </Button>
+        </div>
+      </>
+    );
+  }
+  if (!statement) return null;
+  const name = BANK_NAMES[statement.bank];
+  return (
+    <Found title={name} detail={<Summary statement={statement} />}>
+      <Button size={ControlSize.Sm} onClick={file.change} aria-label={`Change, now ${name}`}>
+        Change
+      </Button>
+    </Found>
+  );
+}
+
+function Found({
+  title,
+  detail,
+  children,
+}: {
+  title: string;
+  detail: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <div className={styles.found}>
+      <div>
+        <p className={styles.lead}>{title}</p>
+        <p className={dialogs.hint}>{detail}</p>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+/** "Credit card, 19 Nov to 14 Dec 2026. 9 rows" */
+function Summary({ statement: { from, to, rows } }: { statement: Statement }) {
+  const { fmt } = usePreferences();
+  const end = fmt.date(to, DateStyle.Medium);
+  const sameYear = from?.slice(0, 4) === to.slice(0, 4);
+  const start = from && fmt.date(from, sameYear ? DateStyle.DayMonth : DateStyle.Medium);
+  const count = rows.length === 1 ? '1 row' : `${rows.length || 'No'} rows`;
+  return (
+    <>
+      Credit card, {start ? `${start} to ${end}` : end}. {count}
+    </>
+  );
+}
+
+function Unread({ file }: { file: StatementFile }) {
+  const { problem } = file;
+  const unknown =
+    problem?.code === StatementProblemCode.NotRecognised ||
+    problem?.code === StatementProblemCode.NewLayout;
+  return (
+    <>
+      <p className={styles.lead}>
+        {unknown ? 'MOC doesn’t recognise this PDF' : 'MOC can’t read this file'}
+      </p>
+      <p className={dialogs.hint}>
+        {problem?.code === StatementProblemCode.NotRecognised ? null : `${problem?.message} `}
+        {unknown
+          ? `It reads credit card statements from ${SUPPORTED_BANKS}. Scanned or photographed pages don’t work.`
+          : null}
+      </p>
+      <div>
+        <Button onClick={file.clear}>Choose another file</Button>
+      </div>
+    </>
+  );
+}
+
+function Password({ file }: { file: StatementFile }) {
+  const [password, setPassword] = useState('');
+  return (
+    <form
+      className={styles.unlock}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (password) file.unlock(password);
+      }}
+    >
+      <p className={styles.lead}>
+        <Lock aria-hidden /> This PDF is locked
+      </p>
+      <Field
+        label="Password"
+        required
+        error={file.wrongPassword ? 'That password didn’t open the file. Try again.' : null}
+        hint="Used once to open this file. MOC never stores it."
+      >
+        {/* Back where the user was typing, after the card showed the file being read. */}
+        <Input
+          type="password"
+          autoComplete="off"
+          autoFocus={file.wrongPassword}
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+        />
+      </Field>
+      <div className={styles.actions}>
+        <Button type="submit" variant={ButtonVariant.Primary} disabled={!password}>
+          Unlock
+        </Button>
+        <Button onClick={file.clear}>Choose another file</Button>
+      </div>
+    </form>
+  );
+}

@@ -1,12 +1,13 @@
 //! Import API handlers
 //!
-//! This module provides HTTP endpoints for CSV statement import functionality:
-//! - Parse CSV files and return transactions for preview
-//! - Bulk create transactions from parsed data
+//! - Parse a CSV file into rows to review
+//! - Read a PDF statement, and check its rows against the account
+//! - Bulk create transactions from the reviewed rows
 
 use axum::{
     Extension, Json,
-    extract::{Multipart, State},
+    extract::{Multipart, State, multipart::MultipartError},
+    http::StatusCode,
 };
 use std::path::Path;
 use uuid::Uuid;
@@ -15,8 +16,13 @@ use crate::{
     AppState,
     auth::context::AuthContext,
     errors::ApiError,
-    models::{BulkCreateData, BulkCreateRequest, BulkCreateResponse, ParseData, ParseResponse},
-    services::{account_service, csv_parser_service::*, import_service, transaction_service},
+    models::{
+        BulkCreateData, BulkCreateRequest, BulkCreateResponse, CheckRowsRequest, ParseData,
+        ParseResponse, ParsedTransaction, StatementAnswer, parser_error::ParserError,
+    },
+    services::{
+        account_service, csv_parser_service::*, import_service, statement, transaction_service,
+    },
 };
 
 /// Parse CSV file and return transactions for preview
@@ -103,13 +109,100 @@ pub async fn parse_csv(
         ParserFactory::get_parser(&extension).map_err(|e| ApiError::Validation(e.to_string()))?;
 
     // Parse file
-    let mut transactions = parser
+    let transactions = parser
         .parse(&file_data, &state.config.import)
         .map_err(|e| ApiError::Validation(e.to_string()))?;
 
-    // Validate each transaction
+    to_review(&state, user_id, account_id, transactions).await
+}
+
+/// Read a PDF statement. Nothing is saved, and neither the file nor the password is kept.
+///
+/// POST /api/v1/transactions/import/statement
+///
+/// Multipart form data with:
+/// - `file`: the PDF
+/// - `password`: for a locked file
+/// - `bank`: read it as this bank's statement, instead of recognising it
+pub async fn read_statement(
+    State(state): State<AppState>,
+    mut form: Multipart,
+) -> Result<Json<StatementAnswer>, ApiError> {
+    let max = state.config.import.max_file_size;
+    let too_large = || {
+        let megabytes = max / (1024 * 1024);
+        ApiError::Validation(format!("The file is larger than {megabytes} MB"))
+    };
+    let unreadable = |e: MultipartError| match e.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => too_large(),
+        _ => ApiError::Validation("The upload could not be read".to_string()),
+    };
+    let mut file = None;
+    let mut password = None;
+    let mut bank = None;
+    while let Some(field) = form.next_field().await.map_err(unreadable)? {
+        match field.name() {
+            Some("file") => file = Some(field.bytes().await.map_err(unreadable)?),
+            Some("password") => password = Some(field.text().await.map_err(unreadable)?),
+            Some("bank") => {
+                let name = field.text().await.map_err(unreadable)?;
+                let known = serde_json::from_value(name.into());
+                bank = Some(known.map_err(|_| ApiError::Validation("Unknown bank".to_string()))?);
+            }
+            _ => {}
+        }
+    }
+    let file = file.ok_or_else(|| ApiError::Validation("Missing file".to_string()))?;
+    if file.len() > max {
+        return Err(too_large());
+    }
+    let password = password.filter(|p| !p.is_empty());
+    let read = statement::isolated::read(&state.statement_reader, &file, password, bank)
+        .await
+        .map_err(|e| {
+            tracing::error!("The PDF reader failed: {e}");
+            ApiError::Internal
+        })?;
+    Ok(Json(read.into()))
+}
+
+/// Check the rows of a statement against the account they are for.
+///
+/// POST /api/v1/transactions/import/check
+pub async fn check_rows(
+    State(state): State<AppState>,
+    Extension(auth_context): Extension<AuthContext>,
+    Json(request): Json<CheckRowsRequest>,
+) -> Result<Json<ParseResponse>, ApiError> {
+    let user_id = auth_context.user_id();
+    let account = account_service::get_account(&state.db, request.account_id, user_id).await?;
+    if account.currency != request.currency {
+        return Err(ApiError::Validation(format!(
+            "This statement is in {}, but {} is a {} account",
+            request.currency.as_str(),
+            account.name,
+            account.currency.as_str()
+        )));
+    }
+    let max = state.config.import.max_transactions;
+    let found = request.rows.len();
+    if found > max {
+        let error = ParserError::TooManyTransactions { found, max };
+        return Err(ApiError::Validation(error.to_string()));
+    }
+    let transactions = request.rows.into_iter().map(Into::into).collect();
+    to_review(&state, user_id, request.account_id, transactions).await
+}
+
+/// Mark what is wrong with each row and which ones look like existing transactions.
+async fn to_review(
+    state: &AppState,
+    user_id: Uuid,
+    account_id: Uuid,
+    mut transactions: Vec<ParsedTransaction>,
+) -> Result<Json<ParseResponse>, ApiError> {
     for transaction in &mut transactions {
-        let errors = parser.validate(transaction);
+        let errors = validate(transaction);
         if !errors.is_empty() {
             transaction.is_valid = false;
             transaction.validation_errors = Some(errors.iter().map(|e| e.to_string()).collect());

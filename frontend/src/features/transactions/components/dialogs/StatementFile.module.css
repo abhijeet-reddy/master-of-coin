@@ -1,0 +1,191 @@
+/* The import dialog's file step, and the balance check above the review (#444). */
+.pick {
+  display: grid;
+  gap: 14px;
+}
+.formats {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+.formats > div {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  gap: 10px;
+  align-items: baseline;
+}
+.formats dt {
+  font: 600 var(--t-micro) / 1.2 var(--mono);
+  letter-spacing: 0.1em;
+  color: var(--ink);
+}
+.formats dd {
+  margin: 0;
+  font: 400 var(--t-small) / 1.5 var(--sans);
+  color: var(--ink-2);
+  text-wrap: pretty;
+}
+
+/* The chosen file: its name, then how MOC will read it. */
+.card {
+  border: 1px solid var(--ctl-border);
+  background: var(--bg);
+  animation: global(moc-drop) var(--d2) var(--ease-out) backwards;
+}
+.name {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 6px 6px 14px;
+  border-bottom: 1px solid var(--line);
+  font: 500 var(--t-small) / 1.35 var(--mono);
+  color: var(--ink-2);
+}
+.name span {
+  overflow-wrap: anywhere;
+}
+.name svg {
+  width: 16px;
+  height: 16px;
+}
+.body {
+  display: grid;
+  gap: 12px;
+  min-height: 72px;
+  align-content: center;
+  padding: 14px;
+}
+.body > * {
+  animation: global(moc-rise) var(--d2) var(--ease-out) backwards;
+}
+.lead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font: 600 var(--t-lead) / 1.3 var(--sans);
+  letter-spacing: -0.01em;
+}
+.lead svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+.found {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+}
+.found > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.found > button {
+  flex: none;
+}
+.reading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font: 500 var(--t-small) / 1.4 var(--mono);
+  color: var(--ink-2);
+}
+.reading svg {
+  width: 15px;
+  height: 15px;
+  animation: spin 900ms linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.unlock {
+  display: grid;
+  gap: 12px;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Balance check */
+.addsUp {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  font: 500 var(--t-small) / 1.45 var(--mono);
+  color: var(--ink-2);
+}
+.addsUp svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 1px;
+  color: var(--pos);
+}
+.balance {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 420px);
+  gap: 12px 24px;
+  align-items: start;
+  padding: 12px;
+  border-left: 3px solid var(--warn);
+  background: var(--bg);
+}
+.balance p {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  font: 400 var(--t-small) / 1.5 var(--mono);
+}
+.balance p svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  color: var(--warn);
+}
+.balance table {
+  width: 100%;
+  border-collapse: collapse;
+  font: 500 var(--t-small) / 1.35 var(--mono);
+}
+.balance th,
+.balance td {
+  padding: 4px 0 4px 12px;
+  text-align: right;
+  vertical-align: top;
+}
+.balance th:first-child {
+  padding-left: 0;
+  text-align: left;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.balance thead th {
+  font: 600 var(--t-micro) / 1.2 var(--mono);
+  color: var(--ink-3);
+}
+.balance tbody tr:last-child > * {
+  border-top: 1px solid var(--line);
+}
+.balance small {
+  display: block;
+  color: var(--warn);
+  font-size: var(--t-micro);
+}
+.balance tr[data-off] th {
+  color: var(--ink);
+}
+
+@media (max-width: 760px) {
+  .balance {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

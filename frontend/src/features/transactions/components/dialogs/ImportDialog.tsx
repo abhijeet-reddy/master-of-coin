@@ -1,5 +1,5 @@
-import { CheckCircle2, FileUp } from 'lucide-react';
-import { Fragment, useMemo, useRef, useState, type DragEvent } from 'react';
+import { CheckCircle2 } from 'lucide-react';
+import { Fragment, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { toApiError } from '@/api/client';
 import { JobStatus } from '@/api/types';
@@ -30,6 +30,7 @@ import {
   type ImportApi,
   type ImportPreload,
 } from '../../hooks/useImport';
+import { FileAt, useStatementFile, type StatementFile } from '../../hooks/useStatementFile';
 import { useSplitSending } from '../../hooks/useSplitSending';
 import { useAccounts, useCategories } from '../../hooks/useTxQueries';
 import { fromApiDateTime, localDay, toApiDateTime } from '../../lib/datetime';
@@ -46,10 +47,12 @@ import { UNCATEGORISED_NAME } from '../../lib/parts';
 import { AlertKind } from '../alertKind';
 import { FormAlert } from '../FormAlert';
 import { Uncategorised } from '../Uncategorised';
+import { BalanceCheck } from './BalanceCheck';
 import { BulkSplit } from './BulkSplit';
 import { ImportLinksStatus, RowLinks } from '../links/ImportLinks';
 import { MatchIcon, MatchPicker } from './MatchPicker';
 import { SplitPicker, SplitToggle } from './SplitPicker';
+import { StatementFilePicker } from './StatementFile';
 import { TransferPicker, TransferToggle } from './TransferPicker';
 import styles from './Dialogs.module.css';
 
@@ -73,14 +76,15 @@ export function ImportDialog({
   accountId,
   preload,
   title = 'Import transactions',
-  description = 'Upload a CSV statement from your bank, check the rows, then import.',
+  description = 'Add a statement from your bank, check the rows, then import.',
 }: ImportDialogProps) {
   const imp = useImport(accountId ?? '', preload);
   const busy = imp.parse.isPending || imp.commit.isPending || imp.retry.isPending;
   const step = imp.step;
   const steps = preload ? BANK_STEPS : FILE_STEPS;
   const stepIndex = steps.findIndex((s) => s.step === step);
-  const [file, setFile] = useState<File | null>(null);
+  const file = useStatementFile(imp.parse.reset);
+  const source = useSource(file, imp.state.accountId);
   const links = linkedRows(imp.state.rows, imp.state.choices).size;
 
   const footer =
@@ -91,9 +95,9 @@ export function ImportDialog({
         </Button>
         <Button
           variant={ButtonVariant.Primary}
-          disabled={!file || !imp.state.accountId}
+          disabled={!source || !imp.state.accountId}
           loading={imp.parse.isPending}
-          onClick={() => file && imp.parse.mutate({ file, accountId: imp.state.accountId })}
+          onClick={() => source && imp.parse.mutate({ source, accountId: imp.state.accountId })}
         >
           Review rows
         </Button>
@@ -138,7 +142,7 @@ export function ImportDialog({
         ) : (
           <Button
             onClick={() => {
-              setFile(null);
+              file.clear();
               imp.reset(imp.state.accountId);
             }}
           >
@@ -178,7 +182,7 @@ export function ImportDialog({
           </li>
         ))}
       </ol>
-      {step === ImportStep.Upload ? <UploadStep imp={imp} file={file} onFile={setFile} /> : null}
+      {step === ImportStep.Upload ? <UploadStep imp={imp} file={file} /> : null}
       {step === ImportStep.Preview ? <PreviewStep imp={imp} /> : null}
       {step === ImportStep.Importing ? <ImportingStep imp={imp} /> : null}
       {step === ImportStep.Done ? preload ? <BankDone imp={imp} /> : <FileDone imp={imp} /> : null}
@@ -186,23 +190,24 @@ export function ImportDialog({
   );
 }
 
-function UploadStep({
-  imp,
-  file,
-  onFile,
-}: {
-  imp: ImportApi;
-  file: File | null;
-  onFile: (f: File | null) => void;
-}) {
+/** The account when its currency isn't the statement's, so its rows can't go in there. */
+function useOtherCurrency({ statement }: StatementFile, accountId: string) {
+  const { data } = useAccounts();
+  const account = data?.find((a) => a.id === accountId);
+  return statement && account && account.currency !== statement.currency ? account : undefined;
+}
+
+/** What to review, once there is something that can go into this account. */
+function useSource(file: StatementFile, accountId: string) {
+  const other = useOtherCurrency(file, accountId);
+  if (file.at !== FileAt.Ready || file.changing || other) return undefined;
+  if (file.statement) return file.statement.rows.length ? file.statement : undefined;
+  return file.file;
+}
+
+function UploadStep({ imp, file }: { imp: ImportApi; file: StatementFile }) {
   const accounts = useAccounts();
-  const [over, setOver] = useState(false);
-  const onDrop = (e: DragEvent) => {
-    e.preventDefault();
-    setOver(false);
-    const f = e.dataTransfer.files[0];
-    if (f) onFile(f);
-  };
+  const other = useOtherCurrency(file, imp.state.accountId);
   return (
     <div className={styles.form}>
       <Field label="Account" required hint="Rows are imported into this account.">
@@ -214,31 +219,17 @@ function UploadStep({
           searchPlaceholder="Search accounts"
         />
       </Field>
-      <label
-        className={cx(styles.drop, over && styles.dropActive)}
-        onDragOver={(e) => {
-          e.preventDefault();
-          setOver(true);
-        }}
-        onDragLeave={() => setOver(false)}
-        onDrop={onDrop}
-      >
-        <FileUp aria-hidden />
-        {file ? (
-          <span className={styles.fileName}>{file.name}</span>
-        ) : (
-          <span>Drop a CSV file here, or choose one</span>
-        )}
-        <span className={styles.hint}>CSV only, up to 5 MB</span>
-        <input
-          type="file"
-          accept=".csv,text/csv"
-          aria-label="CSV file"
-          className="sr-only"
-          onChange={(e) => onFile(e.target.files?.[0] ?? null)}
-        />
-      </label>
-      {imp.parse.isError ? <FormAlert>{toApiError(imp.parse.error).message}</FormAlert> : null}
+      <StatementFilePicker file={file} />
+      {other ? (
+        <FormAlert reveal>
+          This statement is in {file.statement?.currency}, but {other.name} is{' '}
+          {/^[AEI]/.test(other.currency) ? 'an' : 'a'} {other.currency} account. Pick an{' '}
+          {file.statement?.currency} account.
+        </FormAlert>
+      ) : null}
+      {imp.parse.isError ? (
+        <FormAlert reveal>{toApiError(imp.parse.error).message}</FormAlert>
+      ) : null}
     </div>
   );
 }
@@ -266,6 +257,9 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
 
   return (
     <div className={styles.form}>
+      {imp.state.statement ? (
+        <BalanceCheck rows={imp.rows} statement={imp.state.statement} />
+      ) : null}
       <dl className={`${styles.summary} moc-stagger`} aria-label="Selected rows">
         <div>
           <dt>Rows</dt>

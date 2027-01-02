@@ -6,8 +6,8 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useMemo, useReducer } from 'react';
 import { retryBankImport, startBankImport } from '@/api/bankProviders';
 import { toApiError } from '@/api/client';
-import { bulkCreateTransactions, parseCSV } from '@/api/statementImport';
-import type { BulkCreateResponse, ParsedTransaction } from '@/api/types';
+import { bulkCreateTransactions, checkStatementRows, parseCSV } from '@/api/statementImport';
+import type { BulkCreateResponse, ParsedTransaction, Statement } from '@/api/types';
 import { isFinished, trackBankImport, useBankImportJob } from '@/lib/bankImportJobs';
 import { toast } from '@/ui';
 import {
@@ -79,6 +79,8 @@ interface State {
   splits: RowSplits;
   /** The bank sync the rows came from. */
   syncJobId?: string;
+  /** The PDF the rows came from, with the totals it prints. */
+  statement?: Statement;
   /** The job importing them, once it is queued. */
   importJobId: string | null;
   result: BulkCreateResponse['data'] | null;
@@ -86,7 +88,7 @@ interface State {
 
 type Action =
   | { type: 'account'; accountId: string }
-  | ({ type: 'load' } & ImportPreload)
+  | ({ type: 'load'; statement?: Statement } & ImportPreload)
   | { type: 'edit'; id: string; patch: RowEdit }
   | { type: 'editSelected'; patch: RowEdit }
   | { type: 'toggle'; id: string; on: boolean }
@@ -192,6 +194,7 @@ function reducer(s: State, a: Action): State {
         rows: a.rows,
         selected: defaultSelection(a.rows),
         syncJobId: a.syncJobId,
+        statement: a.statement,
       };
     case 'edit':
       return {
@@ -260,14 +263,21 @@ export function useImport(defaultAccountId = '', preload?: ImportPreload) {
   const linkProblems = useMemo(() => sharedPicks(view, links.parts), [view, links.parts]);
 
   const parse = useMutation({
-    mutationFn: async ({ file, accountId }: { file: File; accountId: string }) => {
-      const res = await parseCSV(file, accountId);
+    mutationFn: async ({ source, accountId }: { source: File | Statement; accountId: string }) => {
+      const res = await (source instanceof File
+        ? parseCSV(source, accountId)
+        : checkStatementRows(source, accountId));
       if (!res.success || !res.data)
         throw new Error(res.errors?.join(', ') || 'The file could not be read.');
       return res.data;
     },
-    onSuccess: (data, { accountId }) =>
-      dispatch({ type: 'load', rows: data.transactions, accountId }),
+    onSuccess: (data, { source, accountId }) =>
+      dispatch({
+        type: 'load',
+        rows: data.transactions,
+        accountId,
+        statement: source instanceof File ? undefined : source,
+      }),
   });
 
   const queued = ({ job_id }: { job_id: string }) => {

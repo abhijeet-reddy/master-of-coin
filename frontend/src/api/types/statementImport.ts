@@ -1,4 +1,5 @@
 /** Statement import types */
+import type { CurrencyCode } from './currency';
 import type { ConvertToTransferRequest, TransferInfo } from './models';
 import type { SplitLinkInput } from './splitLinks';
 
@@ -39,6 +40,58 @@ export interface DuplicateMatch {
   matched_on: string[];
   matched_date: string;
 }
+
+/** The statements MOC reads as PDF. Must match StatementBank in backend/src/services/statement. */
+export enum StatementBank {
+  AmexIndia = 'amex_india',
+  Hdfc = 'hdfc',
+  Icici = 'icici',
+  Indusind = 'indusind',
+  SbiCard = 'sbi_card',
+  YesBank = 'yes_bank',
+}
+
+export interface StatementRow {
+  date: string;
+  title: string;
+  /** Money out is negative. */
+  amount: string;
+}
+
+/** What the statement says it adds up to. Null where it prints no such figure. */
+export interface StatementTotals {
+  /** Balances are what is owed: opening - credits + debits = closing. */
+  opening: string | null;
+  credits: string | null;
+  debits: string | null;
+  closing: string | null;
+}
+
+export interface Statement {
+  bank: StatementBank;
+  currency: CurrencyCode;
+  from: string | null;
+  to: string;
+  rows: StatementRow[];
+  totals: StatementTotals;
+}
+
+/** The problems the dialog does something about. Any other one is only shown. */
+export enum StatementProblemCode {
+  Locked = 'locked',
+  WrongPassword = 'wrong_password',
+  NotRecognised = 'not_recognised',
+  NewLayout = 'new_layout',
+  NotThisBank = 'not_this_bank',
+}
+
+export interface StatementProblem {
+  code: StatementProblemCode | (string & {});
+  message: string;
+  bank?: StatementBank;
+}
+
+export type StatementAnswer = { statement: Statement } | { problem: StatementProblem };
 
 export interface ImportSummary {
   total: number;

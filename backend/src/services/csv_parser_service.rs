@@ -1,7 +1,8 @@
 //! CSV statement parser service
 //!
 //! This module provides CSV parsing functionality for bank statement imports.
-//! It uses a trait-based design to allow for future extension to other formats (PDF, etc.).
+//! PDF statements are read by [`super::statement`]: they name their bank and period, print
+//! totals to check against, and can be locked, none of which a list of rows can carry.
 
 use bigdecimal::BigDecimal;
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -18,8 +19,7 @@ use crate::types::CurrencyCode;
 
 /// Generic trait for parsing financial statements
 ///
-/// This trait allows for multiple parser implementations (CSV, PDF, etc.)
-/// while maintaining a consistent interface.
+/// For files that are only rows.
 pub trait StatementParser: Send + Sync {
     /// Parse statement content and return transactions
     fn parse(
@@ -36,6 +36,32 @@ pub trait StatementParser: Send + Sync {
 
     /// Get parser name/description
     fn name(&self) -> &'static str;
+}
+
+/// What is wrong with a row, whatever file it came from
+pub fn validate(transaction: &ParsedTransaction) -> Vec<ValidationError> {
+    let mut errors = Vec::new();
+
+    // Title validation
+    if transaction.title.trim().is_empty() {
+        errors.push(ValidationError::EmptyTitle);
+    }
+    // Characters, not bytes: that is what the VARCHAR(255) column counts.
+    if transaction.title.chars().count() > 255 {
+        errors.push(ValidationError::TitleTooLong);
+    }
+
+    // Amount validation
+    if transaction.amount == BigDecimal::from(0) {
+        errors.push(ValidationError::ZeroAmount);
+    }
+
+    // Date validation
+    if transaction.date > Utc::now() {
+        errors.push(ValidationError::FutureDate);
+    }
+
+    errors
 }
 
 /// CSV statement parser implementation
@@ -76,28 +102,7 @@ impl StatementParser for CSVStatementParser {
     }
 
     fn validate(&self, transaction: &ParsedTransaction) -> Vec<ValidationError> {
-        let mut errors = Vec::new();
-
-        // Title validation
-        if transaction.title.trim().is_empty() {
-            errors.push(ValidationError::EmptyTitle);
-        }
-        // Characters, not bytes: that is what the VARCHAR(255) column counts.
-        if transaction.title.chars().count() > 255 {
-            errors.push(ValidationError::TitleTooLong);
-        }
-
-        // Amount validation
-        if transaction.amount == BigDecimal::from(0) {
-            errors.push(ValidationError::ZeroAmount);
-        }
-
-        // Date validation
-        if transaction.date > Utc::now() {
-            errors.push(ValidationError::FutureDate);
-        }
-
-        errors
+        validate(transaction)
     }
 
     fn supported_extensions(&self) -> Vec<&'static str> {
@@ -311,6 +316,6 @@ impl ParserFactory {
 
     /// Get list of all supported extensions
     pub fn supported_extensions() -> Vec<&'static str> {
-        vec![".csv"] // Add ".pdf" when implemented
+        vec![".csv"]
     }
 }

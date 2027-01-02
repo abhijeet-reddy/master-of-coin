@@ -6,8 +6,15 @@ use tracing_subscriber::EnvFilter;
 
 pub const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
 
+fn main() {
+    if let Some(code) = master_of_coin_backend::services::statement::command::run_if_asked() {
+        std::process::exit(code);
+    }
+    serve();
+}
+
 #[tokio::main]
-async fn main() {
+async fn serve() {
     // Load environment variables from .env file if present
     dotenvy::dotenv().ok();
 

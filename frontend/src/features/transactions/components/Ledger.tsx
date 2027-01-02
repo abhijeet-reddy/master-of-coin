@@ -102,7 +102,7 @@ export function Ledger({ f, groups, query, base, selection, onOpen }: Props) {
           <EmptyState
             title="No transactions yet"
             description={
-              canAdd ? `${emptyNote} Add one, or import a CSV from your bank.` : emptyNote
+              canAdd ? `${emptyNote} Add one, or import a statement from your bank.` : emptyNote
             }
             action={
               canAdd ? (
@@ -111,7 +111,7 @@ export function Ledger({ f, groups, query, base, selection, onOpen }: Props) {
                     icon={<Download aria-hidden />}
                     onClick={() => dialogs.openImport(scopeId)}
                   >
-                    Import CSV
+                    Import statement
                   </Button>
                   <Button
                     variant={ButtonVariant.Primary}

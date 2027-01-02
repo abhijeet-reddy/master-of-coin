@@ -141,6 +141,15 @@ export function decimalMark(amounts: readonly CsvAmount[]): DecimalMark {
     : DecimalMark.Point;
 }
 
+/**
+ * Words for money that comes back. A shop can have them in its name, so this only picks the rows
+ * to ask about.
+ */
+export const readsLikeMoneyIn = (title: string) =>
+  /refund|reversal|reversed|cash ?back|(payment|pymt).*(received|thank)|received.*payment/i.test(
+    title
+  );
+
 /** What a cell that only says debit or credit means. */
 export function readDirection(text: string): Direction | null {
   if (/^(dr|d|debit|debited|withdrawal|out)\.?$/i.test(text)) return Direction.Out;

@@ -61,6 +61,8 @@ Rules worth knowing:
 - **Date order.** Each date is read in every order that gives a real day. If one order reads the whole column, that is it. Otherwise the user is asked. With a year of two digits, an order that makes the dates older than ten years or later than this year is not offered while another one fits. Only an order that was proven or picked is remembered, so 05/05/2026 teaches MOC nothing.
 - **Decimal mark.** The one that reads most of the amounts. `12,50` is never read as 1250.
 - **Direction.** Dr or Cr in the amount, or in a column that holds nothing else, goes before the sign.
+- **No direction.** When no amount has a minus, a Dr or a Cr and no column says it, the matching step and the review say so. The review lists the rows that read like money in (payment received, refund, reversal, cashback) with a box to tick for each. Nothing changes without a tick. A ticked row goes to `import/check` again, because duplicates are found by the signed amount.
+- **Guessing** looks only at lines with a date and an amount, so a long footer under a short month doesn't count.
 - **Currency.** A symbol, a code, or a column named Currency. Without one it is the account's. Lines in another currency are left out and listed; a file that is all in another currency is refused.
 - **Nothing is dropped silently.** Every line below the column names is a row or is listed with the reason, in the matching step and above the review.
 - **Same columns** means the same names in the same order. A file without column names is matched each time.

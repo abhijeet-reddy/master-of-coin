@@ -44,10 +44,14 @@ export interface ColumnPicks {
   moneyIn: number | null;
 }
 
+/**
+ * What is filled in, in one column. Only of the lines with a date and an amount: in a short month
+ * there can be more lines around them, and those put other things in it.
+ */
 const cellsOf = (table: CsvTable, column: number | null) =>
-  column === null ? [] : table.lines.map((l) => l.cells[column] ?? '').filter((c) => !isBlank(c));
+  column === null ? [] : table.rows.map((l) => l.cells[column] ?? '').filter((c) => !isBlank(c));
 
-/** Most of what is in the column reads. The lines around the rows put other things in it. */
+/** Most of what is in the column reads. */
 function mostly(table: CsvTable, column: number, reads: (cell: string) => unknown): boolean {
   const cells = cellsOf(table, column);
   return cells.length > 0 && cells.filter(reads).length >= cells.length * 0.6;
@@ -108,7 +112,7 @@ export function guessColumns(table: CsvTable): ColumnPicks {
 
   const words = all.filter((c) => c !== date && !mostly(table, c, readAmount));
   const texts = words.filter((c) => !dates.includes(c) && cellsOf(table, c).length);
-  const filled = texts.filter((c) => cellsOf(table, c).length >= table.lines.length * 0.6);
+  const filled = texts.filter((c) => cellsOf(table, c).length >= table.rows.length * 0.6);
   const longest = [...texts].sort((a, b) => length(table, b) - length(table, a))[0] ?? null;
   return {
     date,
@@ -191,6 +195,8 @@ export interface CsvReading {
   leftOut: LeftOut[];
   /** The currency of the file, when all of it is in another one than the account. */
   foreign: string | null;
+  /** What every amount counts as, when nothing in the file says which way the money went. */
+  oneWay: Direction | null;
 }
 
 export const NO_DESCRIPTION = 'No description';
@@ -282,6 +288,13 @@ function toRow({ cells }: CsvLine, width: number, c: Context): CsvRow {
   return { date: day, title: title || NO_DESCRIPTION, amount };
 }
 
+/** Set when no amount has a minus, a Dr or a Cr, and no column says it either (#445). */
+function oneWay(table: CsvTable, p: ColumnPicks): Direction | null {
+  if (p.shape === AmountShape.Two || p.direction !== null) return null;
+  const amounts = cellsOf(table, p.amount).flatMap((c) => readAmount(c) ?? []);
+  return amounts.length && !amounts.some((a) => a.negative || a.direction) ? p.plain : null;
+}
+
 /**
  * Every line of the file, as a row or with why it is none. `currency` is the account's; without
  * an account every currency will do.
@@ -319,7 +332,8 @@ export function readCsv(
       });
     }
   }
-  return { rows, leftOut, foreign: (!rows.length && others[0]) || null, order };
+  const foreign = (!rows.length && others[0]) || null;
+  return { rows, leftOut, foreign, oneWay: oneWay(table, picks), order };
 }
 
 /** The rows to review, or null while something still has to be picked. */

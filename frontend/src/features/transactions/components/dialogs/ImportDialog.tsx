@@ -55,6 +55,7 @@ import { BulkSplit } from './BulkSplit';
 import { ImportLinksStatus, RowLinks } from '../links/ImportLinks';
 import { LeftOutLines, MatchColumns } from './MatchColumns';
 import { MatchIcon, MatchPicker } from './MatchPicker';
+import { WhichWay } from './NoDirection';
 import { SplitPicker, SplitToggle } from './SplitPicker';
 import { StatementFilePicker } from './StatementFile';
 import { TransferPicker, TransferToggle } from './TransferPicker';
@@ -145,6 +146,7 @@ export function ImportDialog({
           variant={ButtonVariant.Primary}
           disabled={
             imp.summary.total + links === 0 ||
+            imp.direction.isPending ||
             imp.summary.invalid > 0 ||
             imp.transfers.open > 0 ||
             imp.splits.problems.length > 0 ||
@@ -349,6 +351,7 @@ function PreviewStep({ imp }: { imp: ImportApi }) {
       {imp.state.statement ? (
         <BalanceCheck rows={imp.rows} statement={imp.state.statement} />
       ) : null}
+      <WhichWay imp={imp} />
       {leftOut > 0 ? (
         <section aria-label="Lines left out" className={styles.form}>
           <FormAlert kind={AlertKind.Info}>

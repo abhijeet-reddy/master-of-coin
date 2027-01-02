@@ -11,7 +11,9 @@ export function useCsvReview(csv: CsvFile | undefined, currency: CurrencyCode | 
     const reading = readCsv(csv.table, csv.picks, currency);
     const rows = allPicked(csv.picks) ? finishedRows(reading) : null;
     const source: CsvRows | null =
-      rows && currency ? { currency, rows, leftOut: reading.leftOut } : null;
+      rows && currency
+        ? { currency, rows, leftOut: reading.leftOut, oneWay: reading.oneWay }
+        : null;
     return {
       ...csv,
       reading,

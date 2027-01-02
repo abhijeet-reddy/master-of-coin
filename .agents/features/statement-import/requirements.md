@@ -27,6 +27,7 @@ CSV columns (#445):
 - [x] Files in the fixed layout (`id,time,merchant,type,amount,card`) import as before, without questions.
 - [x] A file with the same columns opens in the review, and the choice can be changed.
 - [x] A line that gives no row is listed with the reason.
+- [x] A file that never says which rows are money in says so, and the user picks them.
 
 ## Supported PDF statements
 

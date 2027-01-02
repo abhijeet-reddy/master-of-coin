@@ -15,6 +15,8 @@ export interface CsvTable {
   /** Lines with something on them above the column names. */
   skipped: number;
   lines: CsvLine[];
+  /** The lines with a date and an amount, which show what a column holds. Never empty. */
+  rows: CsvLine[];
 }
 
 /** The layout the server reads by itself. */
@@ -136,6 +138,7 @@ function toTable(all: CsvLine[]): CsvTable | null {
     names,
     skipped: names ? at : firstRow,
     lines,
+    rows: lines.filter(isRow),
   };
 }
 

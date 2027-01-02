@@ -17,6 +17,7 @@ import { readDate } from '../../lib/csvValues';
 import { AlertKind } from '../alertKind';
 import { FormAlert } from '../FormAlert';
 import { Segmented } from '../Segmented';
+import { NoDirection } from './NoDirection';
 import dialogs from './Dialogs.module.css';
 import styles from './MatchColumns.module.css';
 
@@ -147,6 +148,7 @@ function Picks({ csv, onPick }: MatchColumnsProps) {
         <>
           {column('Amount column', 'amount')}
           <PlainAmount csv={csv} onPick={onPick} />
+          <NoDirection reading={csv.reading} />
         </>
       )}
       {p.shape === AmountShape.Two && p.moneyOut !== null && p.moneyOut === p.moneyIn ? (

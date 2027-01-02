@@ -18,6 +18,7 @@ import {
   decimalMark,
   readAmount,
   readDate,
+  readsLikeMoneyIn,
   toDecimal,
 } from '@/features/transactions/lib/csvValues';
 
@@ -279,6 +280,84 @@ describe('matching columns', () => {
   it('finds the money in column of a month with nothing paid in', () => {
     const t = table('Date,Details,Paid out,Paid in,Balance\n2026-12-02,Inn,5.00,,1');
     expect(guessColumns(t)).toMatchObject({ shape: AmountShape.Two, moneyOut: 2, moneyIn: 3 });
+  });
+
+  it('guesses the columns of a month with one row and a closing line', () => {
+    const t = table(
+      'Date,Transaction Details,Amount,Debit/Credit\n05/12/2026,Corner Books,"₹1,299.00",Debit\n** End of Statement **,,,'
+    );
+    const picks = guessColumns(t);
+    expect(picks).toMatchObject({ date: 0, description: 1, amount: 2, direction: 3 });
+    const read = readCsv(t, { ...picks, order: DateOrder.Dmy }, INR);
+    expect(read.rows).toEqual([{ date: '2026-12-05', title: 'Corner Books', amount: '-1299.00' }]);
+    expect(read.leftOut).toHaveLength(1);
+  });
+
+  it('guesses the columns when there are more lines around the rows than rows', () => {
+    const stars = '********,********,********,********,********,********,********';
+    const t = table(
+      [
+        'Account statement,,,,,,',
+        stars,
+        'Date,Narration,Chq./Ref.No.,Value Dt,Withdrawal Amt.,Deposit Amt.,Closing Balance',
+        stars,
+        '05/12/26,Corner Books,0000000041,05/12/26,"1,299.00",,"68,210.00"',
+        '25/12/26,Salary,0000000042,25/12/26,,"90,000.00","1,58,210.00"',
+        stars,
+        'STATEMENT SUMMARY :-,,,,,,',
+        'Opening Balance,,Debits,Credits,Closing Bal,,',
+        '"69,509.00",,"1,299.00","90,000.00","1,58,210.00",,',
+        'Generated On: 31-Dec-2026,,Dr Count 1,Cr Count 1,,,',
+        'This is a computer generated statement,,,,,,',
+      ].join('\n')
+    );
+    const picks = guessColumns(t);
+    expect(picks).toMatchObject({
+      date: 0,
+      description: 1,
+      shape: AmountShape.Two,
+      moneyOut: 4,
+      moneyIn: 5,
+    });
+    const read = readCsv(t, picks, INR);
+    expect(finishedRows(read)).toEqual([
+      { date: '2026-12-05', title: 'Corner Books', amount: '-1299.00' },
+      { date: '2026-12-25', title: 'Salary', amount: '90000.00' },
+    ]);
+    expect(read.rows.length + read.leftOut.length).toBe(t.lines.length);
+  });
+
+  it('knows when nothing in the file says which way the money went', () => {
+    const way = (amounts: string[], change: Partial<ColumnPicks> = {}, more = '') => {
+      const t = table(
+        `Date,Details,Amount\n${amounts.map((a, i) => `2026-12-0${i + 2},Inn,${a}`).join('\n')}${more}`
+      );
+      return readCsv(t, { ...guessColumns(t), ...change }, INR).oneWay;
+    };
+    expect(way(['5.00', '90.00'])).toBe(Direction.Out);
+    expect(way(['5.00', '90.00'], { plain: Direction.In })).toBe(Direction.In);
+    // A minus in the total below the rows says nothing about them.
+    expect(way(['5.00', '90.00'], {}, '\n,Total,-95.00')).toBe(Direction.Out);
+    expect(way(['5.00', '-90.00'])).toBeNull();
+    expect(way(['5.00', '90.00 Cr'])).toBeNull();
+    for (const text of [CARD, SAVINGS, 'Date,Details,Amount,Type\n2026-12-02,Inn,5.00,Debit']) {
+      const t = table(text);
+      expect(readCsv(t, guessColumns(t), INR).oneWay).toBeNull();
+    }
+  });
+
+  it.each([
+    ['PAYMENT RECEIVED. THANK YOU', true],
+    ['Online payment - thank you', true],
+    ['Refund from Corner Books', true],
+    ['Reversal of fee', true],
+    ['CASHBACK', true],
+    ['Card payment to Corner Books', false],
+    ['Night Owl Cinema', false],
+    // Picked out too, which is why a row is only ever asked about.
+    ['Cashback Cafe', true],
+  ])('%s reads like money in: %s', (title, like) => {
+    expect(readsLikeMoneyIn(title)).toBe(like);
   });
 
   it('never loses a line without saying why', () => {

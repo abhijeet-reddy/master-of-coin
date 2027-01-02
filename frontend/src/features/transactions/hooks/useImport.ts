@@ -7,12 +7,20 @@ import { useCallback, useMemo, useReducer } from 'react';
 import { retryBankImport, startBankImport } from '@/api/bankProviders';
 import { toApiError } from '@/api/client';
 import { bulkCreateTransactions, checkStatementRows, parseCSV } from '@/api/statementImport';
-import type { BulkCreateResponse, ParsedTransaction, Statement } from '@/api/types';
+import type {
+  BulkCreateResponse,
+  CurrencyCode,
+  Direction,
+  ParsedTransaction,
+  Statement,
+} from '@/api/types';
 import type { LeftOut } from '../lib/csvColumns';
 import { isFinished, trackBankImport, useBankImportJob } from '@/lib/bankImportJobs';
 import { toast } from '@/ui';
+import { localDay } from '../lib/datetime';
 import {
   applyEdits,
+  asDirection,
   buildBankImport,
   buildBulkRequest,
   defaultSelection,
@@ -78,6 +86,8 @@ export interface ImportPreload {
 /** The rows of a CSV whose columns are matched, and the lines that gave none. */
 export interface CsvRows extends Pick<Statement, 'currency' | 'rows'> {
   leftOut: LeftOut[];
+  /** What every row counts as, when the file doesn't say which are money in. */
+  oneWay: Direction | null;
 }
 /** A CSV in the fixed layout, which the server reads, or rows that are read already. */
 export type ImportSource = File | Statement | CsvRows;
@@ -99,6 +109,8 @@ interface State {
   statement?: Statement;
   /** Lines of the CSV that are not among the rows. */
   leftOut?: LeftOut[];
+  /** Set when the CSV doesn't say which rows are money in. */
+  oneWay?: { plain: Direction; currency: CurrencyCode };
   /** The job importing them, once it is queued. */
   importJobId: string | null;
   result: BulkCreateResponse['data'] | null;
@@ -106,7 +118,8 @@ interface State {
 
 type Action =
   | { type: 'account'; accountId: string }
-  | ({ type: 'load'; statement?: Statement; leftOut?: LeftOut[] } & ImportPreload)
+  | ({ type: 'load' } & Pick<State, 'statement' | 'leftOut' | 'oneWay'> & ImportPreload)
+  | { type: 'direction'; to: Direction; checked: ReadonlyMap<string, ParsedTransaction> }
   | { type: 'edit'; id: string; patch: RowEdit }
   | { type: 'editSelected'; patch: RowEdit }
   | { type: 'toggle'; id: string; on: boolean }
@@ -201,6 +214,28 @@ function markTransfer(s: State, id: string, on: boolean, categoryId?: string): S
 const patchCounterpart = (s: State, id: string, patch: Partial<CounterpartDraft>): RowTransfers =>
   s.transfers[id] ? { ...s.transfers, [id]: { ...s.transfers[id], ...patch } } : s.transfers;
 
+/** Rows that turn out to be money in, or out again, and whether they look like duplicates now. */
+function setDirection(
+  s: State,
+  to: Direction,
+  checked: ReadonlyMap<string, ParsedTransaction>
+): State {
+  const selected = new Set(s.selected);
+  let next = s;
+  const rows = s.rows.map((r) => {
+    const now = checked.get(r.temp_id);
+    if (!now) return r;
+    const patch = { amount: asDirection(amountOf(s, r.temp_id), to) };
+    next = reducer(next, { type: 'edit', id: r.temp_id, patch });
+    const { is_potential_duplicate, duplicate_match } = now;
+    // A tick the user set stays, unless the reason for it changed.
+    if (is_potential_duplicate && !r.is_potential_duplicate) selected.delete(r.temp_id);
+    if (!is_potential_duplicate && r.is_potential_duplicate && r.is_valid) selected.add(r.temp_id);
+    return { ...r, is_potential_duplicate, duplicate_match };
+  });
+  return { ...next, rows, selected };
+}
+
 function reducer(s: State, a: Action): State {
   switch (a.type) {
     case 'account':
@@ -214,7 +249,10 @@ function reducer(s: State, a: Action): State {
         syncJobId: a.syncJobId,
         statement: a.statement,
         leftOut: a.leftOut,
+        oneWay: a.oneWay,
       };
+    case 'direction':
+      return setDirection(s, a.to, a.checked);
     case 'edit':
       return {
         ...s,
@@ -296,8 +334,35 @@ export function useImport(defaultAccountId = '', preload?: ImportPreload) {
         rows: data.transactions,
         accountId,
         statement: 'totals' in source ? source : undefined,
-        leftOut: 'leftOut' in source ? source.leftOut : undefined,
+        ...('leftOut' in source && {
+          leftOut: source.leftOut,
+          oneWay: source.oneWay ? { plain: source.oneWay, currency: source.currency } : undefined,
+        }),
       }),
+  });
+
+  /** Count rows as money in or out. They are checked again: duplicates go by the signed amount. */
+  const direction = useMutation({
+    mutationFn: async ({ ids, to }: { ids: readonly string[]; to: Direction }) => {
+      if (!state.oneWay) return;
+      const rows = view.filter((r) => ids.includes(r.temp_id));
+      const res = await checkStatementRows(
+        {
+          currency: state.oneWay.currency,
+          rows: rows.map((r) => ({
+            date: localDay(r.date),
+            title: r.title,
+            amount: asDirection(r.amount, to),
+          })),
+        },
+        state.accountId
+      );
+      const answer = res.data?.transactions;
+      if (!res.success || answer?.length !== rows.length)
+        throw new Error(res.errors?.join(', ') || 'The rows could not be checked.');
+      const checked = new Map(rows.map((r, i) => [r.temp_id, answer[i]]));
+      dispatch({ type: 'direction', to, checked });
+    },
   });
 
   const queued = ({ job_id }: { job_id: string }) => {
@@ -363,6 +428,7 @@ export function useImport(defaultAccountId = '', preload?: ImportPreload) {
   const reset = useCallback(
     (accountId?: string) => {
       parse.reset();
+      direction.reset();
       commit.reset();
       dispatch({ type: 'reset', accountId });
     },
@@ -381,6 +447,7 @@ export function useImport(defaultAccountId = '', preload?: ImportPreload) {
     splits,
     links: { ...links, problems: linkProblems },
     parse,
+    direction,
     commit,
     retry,
     setAccount: (accountId: string) => dispatch({ type: 'account', accountId }),
@@ -399,6 +466,7 @@ export function useImport(defaultAccountId = '', preload?: ImportPreload) {
     splitSelected: (who: SplitWith) => dispatch({ type: 'splitSelected', with: who }),
     back: () => {
       parse.reset();
+      direction.reset();
       dispatch({ type: 'back' });
     },
     reset,

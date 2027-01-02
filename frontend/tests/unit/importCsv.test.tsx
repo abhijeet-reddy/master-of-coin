@@ -23,12 +23,19 @@ const CARD = `Date,Merchant,Amount
 2026-12-02,Corner Books,"₹1,299.00"
 2026-12-05,Night Owl Cinema,"₹1,180.00"
 2026-12-08,Skyline Airlines,"-₹1,200.00"`;
+// No minus, no Dr or Cr, and no column for it.
+const ONE_WAY = `Date,Description,Amount
+2026-12-02,Corner Books,"1,299.00"
+2026-12-05,PAYMENT RECEIVED. THANK YOU,"5,000.00"
+2026-12-08,Cashback Cafe,180.00`;
 const FIXED = 'id,time,merchant,type,amount,card\n1,2026-12-02 10:00:00,Inn,Purchase,€-5.00,1';
 
 let layouts: CsvLayout[];
 let saved: CsvLayout[];
 let checked: { account_id: string; currency: string; rows: StatementRow[] }[];
 let posted: string[];
+/** Amounts that are in the account already. */
+let existing: string[];
 let client: QueryClient;
 
 beforeEach(() => {
@@ -42,7 +49,7 @@ beforeEach(() => {
   );
   Element.prototype.scrollIntoView = () => {};
   Element.prototype.hasPointerCapture = () => false;
-  [layouts, saved, checked, posted] = [[], [], [], []];
+  [layouts, saved, checked, posted, existing] = [[], [], [], [], []];
   vi.spyOn(apiClient, 'get').mockImplementation(((url: string) => {
     const data = { '/accounts': accounts, '/transactions/import/layouts': layouts }[url] ?? [];
     return Promise.resolve({ data, headers: {} });
@@ -64,7 +71,7 @@ beforeEach(() => {
       temp_id: `r${i}`,
       date: `${r.date}T12:00:00Z`,
       is_valid: true,
-      is_potential_duplicate: false,
+      is_potential_duplicate: existing.includes(r.amount),
     }));
     return { data: { success: true, data: { transactions } } };
   }) as never);
@@ -228,6 +235,94 @@ describe('a CSV with new columns', () => {
     choose('name,city\nA,B');
     expect(await screen.findByText(/No line in it has both a date and an amount/)).toBeTruthy();
     expect(button('Review rows').disabled).toBe(true);
+  });
+});
+
+describe('a CSV that doesn’t say which rows are money in', () => {
+  const NOTICE = /This file doesn’t say which rows are money in/;
+  const amounts = () =>
+    [1, 2, 3].map((n) => (screen.getByLabelText(`Amount, row ${n}`) as HTMLInputElement).value);
+  const tick = (name: RegExp) => fireEvent.click(screen.getByRole('checkbox', { name }));
+
+  it('says so in the matching step, and changes only the rows the user ticks', async () => {
+    open();
+    choose(ONE_WAY);
+    await press('Match columns');
+    expect(screen.getByText(NOTICE).textContent).toMatch(
+      /They all count as money out\. 2 rows read like money in\. You pick in the review\.$/
+    );
+    await press('Review rows');
+    await screen.findByText(NOTICE);
+    expect(amounts()).toEqual(['-1299.00', '-5000.00', '-180.00']);
+
+    tick(/PAYMENT RECEIVED/);
+    await waitFor(() => expect(amounts()).toEqual(['-1299.00', '5000.00', '-180.00']));
+    expect(checked[1].rows).toEqual([
+      { date: '2026-12-05', title: 'PAYMENT RECEIVED. THANK YOU', amount: '5000.00' },
+    ]);
+    tick(/PAYMENT RECEIVED/);
+    await waitFor(() => expect(amounts()).toEqual(['-1299.00', '-5000.00', '-180.00']));
+
+    tick(/All of them/);
+    await waitFor(() => expect(amounts()).toEqual(['-1299.00', '5000.00', '180.00']));
+    tick(/All of them/);
+    await waitFor(() => expect(amounts()).toEqual(['-1299.00', '-5000.00', '-180.00']));
+  });
+
+  it('says so too when the columns are remembered', async () => {
+    const columns = {
+      date: 0,
+      date_order: null,
+      description: 1,
+      amounts: { kind: 'one', column: 2, plain: 'out', direction_column: null },
+    };
+    layouts = [{ header: ['date', 'description', 'amount'], columns } as CsvLayout];
+    open();
+    choose(ONE_WAY);
+    await screen.findByText('Columns as last time');
+    await press('Review rows');
+    await screen.findByText(NOTICE);
+    expect(amounts()).toEqual(['-1299.00', '-5000.00', '-180.00']);
+    expect(screen.getByRole('checkbox', { name: /PAYMENT RECEIVED/ })).toBeTruthy();
+  });
+
+  it('looks for duplicates again, by the new amount', async () => {
+    existing = ['5000.00'];
+    open();
+    choose(ONE_WAY);
+    await press('Match columns');
+    await press('Review rows');
+    const row = async () => (await screen.findByLabelText('Import row 2')).dataset.state;
+    expect(await row()).toBe('checked');
+    tick(/PAYMENT RECEIVED/);
+    await screen.findByText(/1 row looks like a transaction you already have/);
+    expect(await row()).toBe('unchecked');
+    tick(/PAYMENT RECEIVED/);
+    await waitFor(async () => expect(await row()).toBe('checked'));
+  });
+
+  it('leaves the rows alone when they can’t be checked', async () => {
+    open();
+    choose(ONE_WAY);
+    await press('Match columns');
+    await press('Review rows');
+    await screen.findByText(NOTICE);
+    vi.mocked(apiClient.post).mockRejectedValueOnce(new Error('No connection'));
+    tick(/PAYMENT RECEIVED/);
+    await screen.findByText('No connection');
+    expect(amounts()[1]).toBe('-5000.00');
+  });
+
+  it('says nothing when one amount has a minus', async () => {
+    open();
+    choose(ONE_WAY.replace('"5,000.00"', '"-5,000.00"'));
+    await press('Match columns');
+    expect(screen.queryByText(NOTICE)).toBeNull();
+    await press('Review rows');
+    await screen.findByLabelText('Amount, row 1');
+    expect(amounts()).toEqual(['-1299.00', '5000.00', '-180.00']);
+    expect(screen.queryByText(NOTICE)).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Money in or out' })).toBeNull();
   });
 });
 

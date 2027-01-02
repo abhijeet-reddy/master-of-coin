@@ -7,7 +7,8 @@
 //!   a value date inside a description, are not rows.
 //! - Whether money came in or went out is what the balance did. The columns only say it where
 //!   the balance doesn't.
-//! - An account ends at its total. What follows is another account, or no account at all.
+//! - A total ends the table. Some banks print one on every page, so the same account can go
+//!   on in a next table, without a balance before it. Anything else is another account.
 
 use bigdecimal::BigDecimal;
 use chrono::NaiveDate;
@@ -30,8 +31,18 @@ pub struct Table {
     /// What divides day, month and year.
     pub date_mark: char,
     pub deposits_first: bool,
-    /// A long description can start above the line with the date.
-    pub wraps_above: bool,
+    pub wraps: Wraps,
+}
+
+/// Where the lines of a long description stand.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Wraps {
+    /// Below the line with the date.
+    Below,
+    /// Above and below it.
+    Around,
+    /// Above and below it, as far up as down.
+    Centred,
 }
 
 /// A heading can take up this many lines.
@@ -61,6 +72,12 @@ enum Kind {
     Words,
 }
 
+/// The line with a row's date, and where its description starts.
+struct RowLine<'a> {
+    line: &'a Line,
+    top: f64,
+}
+
 /// An account while its table is read.
 #[derive(Default)]
 struct Account {
@@ -69,7 +86,8 @@ struct Account {
     rows: Vec<StatementRow>,
     balance: Option<BigDecimal>,
     closing: Option<BigDecimal>,
-    /// Deposits and withdrawals, as printed below the rows.
+    /// Deposits and withdrawals, as printed below the rows. With a total on every page, all
+    /// of them together.
     total: Option<(BigDecimal, BigDecimal)>,
 }
 
@@ -132,7 +150,7 @@ impl Table {
             let mut recent: Vec<String> = Vec::new();
             // Lines that may belong to the row above or below them.
             let mut waiting: Vec<&Line> = Vec::new();
-            let mut row_above: Option<&Line> = None;
+            let mut row_above: Option<RowLine> = None;
 
             for line in page {
                 let about = ABOUT.is_match(&line.text);
@@ -179,9 +197,10 @@ impl Table {
                     continue;
                 }
 
-                let same = accounts
-                    .last()
-                    .is_some_and(|a| opening.is_none() && a.total.is_none() && a.number == number);
+                let same = accounts.last().is_some_and(|a| {
+                    let goes_on = a.total.is_none() || number.is_some();
+                    opening.is_none() && goes_on && a.number == number
+                });
                 if !same {
                     row_above = None;
                     accounts.push(Account {
@@ -195,8 +214,9 @@ impl Table {
                 match kind {
                     Kind::Row(date) => {
                         let above = self.share(account, row_above, line, &mut waiting);
-                        self.add(account, date, &above, &parts)?;
-                        row_above = Some(line);
+                        self.add(account, date, &words_of(&above), &parts)?;
+                        let top = above.first().map_or(line.baseline, |l| l.baseline);
+                        row_above = Some(RowLine { line, top });
                     }
                     Kind::Closing(balance) => {
                         end_of_row(Some(account), row_above.take(), &mut waiting);
@@ -205,11 +225,13 @@ impl Table {
                     Kind::Total => {
                         end_of_row(Some(account), row_above.take(), &mut waiting);
                         let (first, second) = (parts.at(0), parts.at(1));
-                        account.total = Some(if self.deposits_first {
+                        let (came_in, went_out) = if self.deposits_first {
                             (first, second)
                         } else {
                             (second, first)
-                        });
+                        };
+                        let (pages_in, pages_out) = account.total.take().unwrap_or_default();
+                        account.total = Some((pages_in + came_in, pages_out + went_out));
                         (in_table, number_is_sure) = (false, false);
                     }
                     Kind::Opening(_) | Kind::Words => {}
@@ -228,17 +250,21 @@ impl Table {
         (!accounts.is_empty()).then_some((accounts, from, to))
     }
 
-    fn parts(&self, line: &Line) -> Parts {
-        let mut words: Vec<&str> = line.text.split_whitespace().collect();
-        let format = format!("%d{0}%m{0}%Y", self.date_mark);
+    /// The date a line starts with, and what follows. There isn't always a space between them.
+    fn dated<'a>(&self, line: &'a str) -> Option<(NaiveDate, &'a str)> {
         const DATE: usize = "24-12-2026".len();
-        let date = words
-            .first()
-            .filter(|w| w.len() == DATE)
-            .and_then(|w| NaiveDate::parse_from_str(w, &format).ok());
-        if date.is_some() {
-            words.remove(0);
-        }
+        let (date, rest) = line.split_at_checked(DATE)?;
+        let format = format!("%d{0}%m{0}%Y", self.date_mark);
+        Some((NaiveDate::parse_from_str(date, &format).ok()?, rest))
+    }
+
+    fn parts(&self, line: &Line) -> Parts {
+        let (date, rest) = match self.dated(&line.text) {
+            Some((date, rest)) => (Some(date), rest),
+            None => (None, line.text.as_str()),
+        };
+        let all: Vec<&str> = rest.split_whitespace().collect();
+        let mut words = all.clone();
 
         let mut figures = Vec::new();
         while figures.len() < 3 {
@@ -265,7 +291,6 @@ impl Table {
             && !empty(first)
             && !empty(second)
         {
-            let all: Vec<&str> = line.text.split_whitespace().skip(1).collect();
             words = all[..=words.len()].to_vec();
             figures.remove(0);
         }
@@ -277,13 +302,13 @@ impl Table {
     }
 
     /// The part of a description above `line`. What belongs to the row before goes there.
-    fn share(
+    fn share<'a>(
         &self,
         account: &mut Account,
-        row_above: Option<&Line>,
-        line: &Line,
-        waiting: &mut Vec<&Line>,
-    ) -> String {
+        row_above: Option<RowLine>,
+        line: &'a Line,
+        waiting: &mut Vec<&'a Line>,
+    ) -> Vec<&'a Line> {
         let Some(before) = row_above else {
             let near = waiting
                 .iter()
@@ -296,29 +321,43 @@ impl Table {
                 .count();
             let own = waiting.split_off(waiting.len() - near);
             waiting.clear();
-            return if self.wraps_above {
-                words_of(&own)
+            return if self.wraps == Wraps::Below {
+                Vec::new()
             } else {
-                String::new()
+                own
             };
         };
         // The widest gap is the one between the two rows.
-        let gaps: Vec<f64> = std::iter::once(before)
+        let gaps: Vec<f64> = std::iter::once(before.line)
             .chain(waiting.iter().copied())
             .zip(waiting.iter().copied().chain([line]))
             .map(|(a, b)| b.baseline - a.baseline)
             .collect();
         let widest = gaps.iter().copied().fold(0.0, f64::max);
         let narrowest = gaps.iter().copied().fold(f64::INFINITY, f64::min);
-        let below = gaps
-            .iter()
-            .position(|g| *g == widest)
-            .filter(|_| self.wraps_above && widest > narrowest * ROW_GAP)
-            .unwrap_or(waiting.len());
-        let own = waiting.split_off(below);
+        let below = match self.wraps {
+            Wraps::Below => None,
+            Wraps::Around => gaps
+                .iter()
+                .position(|g| *g == widest)
+                .filter(|_| widest > narrowest * ROW_GAP),
+            // Several can be about as wide. Then the row before ends as far below its date as
+            // it starts above it.
+            Wraps::Centred => {
+                let middle = before.line.baseline;
+                let uneven = |lines: usize| {
+                    let end = lines.checked_sub(1).map_or(middle, |i| waiting[i].baseline);
+                    ((end - middle) - (middle - before.top)).abs()
+                };
+                (0..gaps.len())
+                    .filter(|i| gaps[*i] * ROW_GAP >= widest)
+                    .min_by(|a, b| uneven(*a).total_cmp(&uneven(*b)))
+            }
+        };
+        let own = waiting.split_off(below.unwrap_or(waiting.len()));
         extend_title(account, waiting);
         waiting.clear();
-        words_of(&own)
+        own
     }
 
     fn add(
@@ -473,11 +512,11 @@ fn extend_title(account: &mut Account, lines: &[&Line]) {
 
 /// Nothing but the end of the row's own description can still follow it. What stands further
 /// off is the foot of the page.
-fn end_of_row(account: Option<&mut Account>, row: Option<&Line>, waiting: &mut Vec<&Line>) {
+fn end_of_row(account: Option<&mut Account>, row: Option<RowLine>, waiting: &mut Vec<&Line>) {
     if let (Some(account), Some(row)) = (account, row) {
         let own = waiting
             .iter()
-            .scan(row, |above, l| {
+            .scan(row.line, |above, l| {
                 let near = close(above, l);
                 *above = l;
                 near.then_some(())

@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use super::Layout;
 use crate::services::statement::{
     Statement, StatementBank, StatementRow, StatementTotals,
-    parse::{AMOUNT, period, re, signed, slashed, title},
+    parse::{AMOUNT, re, signed, slashed, title},
     text::Text,
 };
 use crate::types::CurrencyCode;
@@ -37,6 +37,10 @@ impl Layout for Indusind {
         });
         static DATE: LazyLock<Regex> =
             LazyLock::new(|| re(r"Statement Date\n(?:.*\n)??.*?(\d\d/\d\d/\d{4})"));
+        // Column headings can stand between the label and the days.
+        static FROM: LazyLock<Regex> = LazyLock::new(|| {
+            re(r"(?i)Statement Period\b(?:.*\n){0,3}?.*?\b(\d\d/\d\d/\d{4}) to \d\d/\d\d/\d{4}")
+        });
         static OPENING: LazyLock<Regex> =
             LazyLock::new(|| re(&format!(r"Previous Balance\n({AMOUNT}) (DR|CR)")));
         static CLOSING: LazyLock<Regex> =
@@ -61,7 +65,10 @@ impl Layout for Indusind {
             bank: self.bank(),
             account: None,
             currency: CurrencyCode::Inr,
-            from: period(&all).map(|(from, _)| from),
+            from: FROM
+                .captures(&all)
+                .and_then(|c| slashed(&c[1]))
+                .filter(|from| *from <= to),
             to,
             rows,
             totals: StatementTotals {

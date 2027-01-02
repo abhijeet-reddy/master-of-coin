@@ -1,10 +1,11 @@
 //! ICICI Bank accounts: `24-12-2026 UPI/SHOP NAME 500.00 1,234.00`, with the deposits before the
 //! withdrawals. Only the column that is used is printed. The opening balance is a row, `B/F`.
 //!
-//! One file can hold several accounts, each with its own table and total.
+//! One file can hold several accounts, each with its own table and total. Some files have a
+//! table and a total on every page instead, where only the first has a `B/F`.
 
 use super::Layout;
-use super::account_table::Table;
+use super::account_table::{Table, Wraps};
 use crate::services::statement::{Statement, StatementBank, text::Text};
 
 pub struct IciciAccount;
@@ -14,7 +15,7 @@ const TABLE: Table = Table {
     heading: &["particulars", "deposits", "withdrawals", "balance"],
     date_mark: '-',
     deposits_first: true,
-    wraps_above: true,
+    wraps: Wraps::Centred,
 };
 
 impl Layout for IciciAccount {

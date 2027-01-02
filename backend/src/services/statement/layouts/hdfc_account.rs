@@ -2,7 +2,7 @@
 //! before the deposits and both printed. The rest of a narration is on the lines below.
 
 use super::Layout;
-use super::account_table::Table;
+use super::account_table::{Table, Wraps};
 use crate::services::statement::{Statement, StatementBank, text::Text};
 
 pub struct HdfcAccount;
@@ -12,7 +12,7 @@ const TABLE: Table = Table {
     heading: &["narration", "withdrawal", "deposit", "closingbalance"],
     date_mark: '/',
     deposits_first: false,
-    wraps_above: false,
+    wraps: Wraps::Below,
 };
 
 impl Layout for HdfcAccount {
@@ -21,7 +21,16 @@ impl Layout for HdfcAccount {
     }
 
     fn marks(&self) -> &'static [&'static str] {
-        &["hdfcbank", "narration", "withdrawal", "deposit"]
+        // The bank's name is a picture. `HDFC0` starts the branch's IFSC, and can also be in
+        // a payment at another bank, so it only counts beside the headings.
+        &[
+            "hdfc0",
+            "accountdetails",
+            "narration",
+            "withdrawal",
+            "deposit",
+            "closingbalance",
+        ]
     }
 
     fn read(&self, text: &Text) -> Option<Vec<Statement>> {

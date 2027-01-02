@@ -127,6 +127,102 @@ fn test_accounts_with_equal_balances_are_not_joined() {
     assert_eq!(all[1].check(), BalanceCheck::AddsUp);
 }
 
+#[test]
+fn test_icici_adds_the_totals_of_an_accounts_pages_together() {
+    let first = [
+        "2026-12-03 BLUE KETTLE CAFE -150.00",
+        "2026-12-10 SALARY 30000.00",
+        "2026-12-15 CORNER PHARMACY -850.00",
+        "2026-12-20 CORNER BOOKS REFUND 40.00",
+    ];
+    let s = read(&samples::ICICI_PAGE_TOTALS).unwrap();
+    assert_eq!(s.account.as_deref(), Some("1234"));
+    assert_eq!(rows(&s), first);
+    assert_eq!(s.totals.opening, Some("2000.00".parse().unwrap()));
+    assert_eq!(s.totals.credits, Some("30040.00".parse().unwrap()));
+    assert_eq!(s.totals.debits, Some("1000.00".parse().unwrap()));
+    assert_eq!(s.totals.closing, Some("31040.00".parse().unwrap()));
+    assert_eq!(s.check(), BalanceCheck::AddsUp);
+
+    // Another account after it is still one of its own.
+    let [one, two] = samples::ICICI_PAGE_TOTALS;
+    let other = samples::ICICI_ACCOUNTS[1];
+    let other = &other[other.find("Statement of Transactions").unwrap()..];
+    let all = read_all(&[one, two, other]).unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0], s);
+    assert_eq!(all[1].account.as_deref(), Some("5678"));
+    assert_eq!(rows(&all[1]), ["2026-12-30 INTEREST 4.00"]);
+    assert_eq!(all[1].check(), BalanceCheck::AddsUp);
+}
+
+/// Some rows have no space between the date and the description.
+#[test]
+fn test_icici_reads_a_date_that_touches_its_description() {
+    let plain = read(&samples::ICICI_PAGE_TOTALS).unwrap();
+    for dates in [
+        &["10-12-2026 "][..],
+        &["03-12-2026 ", "10-12-2026 ", "15-12-2026 ", "20-12-2026 "],
+    ] {
+        let glued = samples::ICICI_PAGE_TOTALS.map(|p| {
+            dates
+                .iter()
+                .fold(p.to_string(), |p, d| p.replace(d, d.trim_end()))
+        });
+        assert_ne!(glued, samples::ICICI_PAGE_TOTALS);
+        let s = read(&glued.each_ref().map(String::as_str)).unwrap();
+        assert_eq!(s, plain);
+        assert_eq!(s.check(), BalanceCheck::AddsUp);
+    }
+
+    // A value date in a description is not a row.
+    let valued = samples::ICICI_PAGE_TOTALS.map(|p| {
+        p.replace(
+            "31,850.00\nTotal",
+            "31,850.00\n09-12-2026VALUE DATE OF 30,000.00\nTotal",
+        )
+    });
+    let s = read(&valued.each_ref().map(String::as_str)).unwrap();
+    assert_eq!(s.rows.len(), 4);
+    assert_eq!(s.rows[1].title, "SALARY 09-12-2026VALUE DATE OF 30,000.00");
+    assert_eq!(s.check(), BalanceCheck::AddsUp);
+}
+
+#[test]
+fn test_icici_divides_descriptions_around_the_middle_of_a_row() {
+    let s = read(&[samples::ICICI_CLOSE_ROWS]).unwrap();
+    assert_eq!(
+        rows(&s),
+        [
+            "2026-12-03 UPI/GREEN BASKET/BASKET@EXAMPLE /ORDER/Example Bank /REF000000A1/ -150.00",
+            "2026-12-10 UPI/PAPER LANE/LANE@EXAMPLE /REF000000B2/ 30000.00",
+            "2026-12-12 ATM WITHDRAWAL -850.00",
+            "2026-12-15 UPI/CORNER PHARMACY /MEDICINE /REF000000C3/ -100.00",
+        ]
+    );
+    assert_eq!(s.check(), BalanceCheck::AddsUp);
+}
+
+/// The samples of HDFC accounts don't name the bank. Its branch codes can be in any bank's
+/// payments, here with every other word its reader looks for.
+#[test]
+fn test_hdfc_is_known_without_its_name_and_not_by_a_payment() {
+    assert!(
+        samples::HDFC_ACCOUNT
+            .iter()
+            .all(|p| !p.to_lowercase().contains("hdfc bank"))
+    );
+    let bank =
+        |pages: [String; 2]| read_all(&pages.each_ref().map(String::as_str)).unwrap()[0].bank;
+    const PAID: &str = "HDFC0000000 ACCOUNT DETAILS NARRATION WITHDRAWAL DEPOSIT CLOSING BALANCE";
+    let axis = samples::AXIS_ACCOUNT.map(|p| p.replace("SECOND LINE OF THE SAME ROW", PAID));
+    assert!(axis[0].contains(PAID));
+    assert_eq!(bank(axis), StatementBank::AxisAccount);
+    let icici = samples::ICICI_ACCOUNTS.map(|p| p.replace("/LUNCH/0000000001", PAID));
+    assert!(icici[0].contains(PAID));
+    assert_eq!(bank(icici), StatementBank::IciciAccount);
+}
+
 /// The printed amount is the same in both columns' place, so only the balance can tell.
 #[test]
 fn test_the_balance_decides_which_way_money_went() {

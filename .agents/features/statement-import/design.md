@@ -33,7 +33,7 @@ Reading and checking are apart, so the file is read before an account is picked,
 `backend/src/services/statement/`:
 
 - `text.rs` turns the PDF into lines in reading order with `hayro-interpret`, which is written in Rust without unsafe code. Glyphs on about the same baseline are one line.
-- `layouts/` has one reader per bank. Each names the words its statements always have. A file is recognised when exactly one reader finds a statement in it. A new bank is a new file there.
+- `layouts/` has one reader per bank. Each names the words its statements always have. A bank's name can be a picture, so it only counts where the text is known to have it. A file is recognised when exactly one reader finds a statement in it. A new bank is a new file there.
 - `StatementParser` in `csv_parser_service.rs` stays as it is for files that are only rows. A PDF statement also has a bank, a period, a currency and totals, and can be locked.
 
 `Statement::check` compares opening - credits + debits with the closing balance, and the credits and debits with those printed. Less than one rupee is allowed when the closing balance is a whole number, because some banks round it. `checkBalance` in `lib/statement.ts` is the same rule for the rows being edited.
@@ -42,10 +42,10 @@ Reading and checking are apart, so the file is read before an account is picked,
 
 `layouts/account_table.rs` reads the table of a bank account. The reader of each bank gives it the headings, the form of a date and the order of the amount columns.
 
-- **A row** starts with a date and ends with an amount and a balance. A value date inside a description is not a row.
+- **A row** starts with a date, with or without a space after it, and ends with an amount and a balance. A value date inside a description is not a row.
 - **Direction** is what the running balance did. The column counts only where the balance doesn't settle it, and the check points that row out.
-- **Descriptions** can stand around the line with the date. Where lines lie between two rows, the widest gap divides them. Without one they belong to the row above.
-- **Accounts** end at their total. An opening balance that repeats on a next page, or carries on from the last one, is the same account.
+- **Descriptions** can stand around the line with the date. Where lines lie between two rows, the widest gap divides them. Without one they belong to the row above, except at ICICI: there a date stands in the middle of its description, so the row above ends as far below its date as it starts above it.
+- **Accounts** have a number and an opening balance. An opening balance that repeats on a next page, or carries on from the last one, is the same account. So is a table with the same number and no opening balance, and then the totals of the pages are added together.
 - **No rows** is accepted only when the closing balance equals the opening one or the totals are zero. Otherwise the layout is new to MOC, and it says so.
 - **The check** also compares the change in the balance with the amount on every row, so two mistakes that cancel out are still found. Nothing is rounded.
 

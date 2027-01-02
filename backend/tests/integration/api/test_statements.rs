@@ -184,11 +184,12 @@ fn test_the_period_is_found_below_its_label() {
     assert_eq!(s.check(), BalanceCheck::AddsUp);
 
     let indusind = samples::INDUSIND[0].replace(
-        "Previous Balance",
-        "Statement Period\nA N OTHER 15/11/2026 To 14/12/2026\nPrevious Balance",
+        "Date Transaction Details|||Amount (in Rs)",
+        "Statement Period\nReward\nDate Transaction Details|||Amount (in Rs)\nPoints 15/11/2026 To 14/12/2026",
     );
     let s = read(&[&indusind]).unwrap();
     assert_eq!(days(&s), "2026-11-15..2026-12-14");
+    assert_eq!(s.rows.len(), 3);
     assert_eq!(s.check(), BalanceCheck::AddsUp);
 }
 

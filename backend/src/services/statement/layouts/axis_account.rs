@@ -2,7 +2,7 @@
 //! before the deposits. Only the column that is used is printed.
 
 use super::Layout;
-use super::account_table::Table;
+use super::account_table::{Table, Wraps};
 use crate::services::statement::{Statement, StatementBank, text::Text};
 
 pub struct AxisAccount;
@@ -12,7 +12,7 @@ const TABLE: Table = Table {
     heading: &["transactiondetails", "withdrawal", "deposit", "balance"],
     date_mark: '-',
     deposits_first: false,
-    wraps_above: true,
+    wraps: Wraps::Around,
 };
 
 impl Layout for AxisAccount {

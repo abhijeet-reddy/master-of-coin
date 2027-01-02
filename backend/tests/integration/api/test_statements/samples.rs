@@ -182,11 +182,13 @@ Closing\tBalance|||9,762.50
 Total|0.00|0.00
 ";
 
-/// Both amounts on every row, and the rest of a narration on the lines below.
+/// Both amounts on every row, and the rest of a narration on the lines below. The bank's name
+/// is a picture, so it isn't in the text.
 pub const HDFC_ACCOUNT: [&str; 2] = [
     "
-HDFC BANK LTD
+Savings Account Details
 Account Number : 00000000005678
+RTGS/NEFT IFSC : HDFC0000000
 Statement From : 01/12/2026 To : 31/12/2026
 Opening Balance : 5,000.00
 Txn Date Narration|Withdrawals|Deposits|Closing Balance
@@ -201,7 +203,6 @@ SALARY DECEMBER (Value Dt 04/12/2026)
 Page 1 of 2
 ",
     "
-HDFC BANK LTD
 Account Number : 00000000005678
 Opening Balance : 5,000.00
 Txn Date Narration|Withdrawals|Deposits|Closing Balance
@@ -248,6 +249,54 @@ DEPOSIT NO. OPEN DATE|AMOUNT|RATE|BALANCE
 01-06-2026 000000000001|10,000.00|6.50|10,000.00
 ",
 ];
+
+/// One account with a total on every page. Only the first page says what it opened with.
+pub const ICICI_PAGE_TOTALS: [&str; 2] = [
+    "
+ICICI Bank
+Statement of Transactions in Savings Account 000000001234 in INR for the period December 01, 2026 - December 31, 2026
+DATE MODE PARTICULARS|DEPOSITS|WITHDRAWALS|BALANCE
+01-12-2026 B/F|||2,000.00
+
+03-12-2026 BLUE KETTLE CAFE||150.00|1,850.00
+
+10-12-2026 SALARY|30,000.00||31,850.00
+Total:|30,000.00|150.00|31,850.00
+
+Page 1 of 2
+",
+    "
+ICICI Bank
+Statement of Transactions in Savings Account 000000001234 in INR for the period December 01, 2026 - December 31, 2026
+DATE MODE PARTICULARS|DEPOSITS|WITHDRAWALS|BALANCE
+
+15-12-2026 CORNER PHARMACY||850.00|31,000.00
+
+20-12-2026 CORNER BOOKS REFUND|40.00||31,040.00
+Total:|40.00|850.00|31,040.00
+",
+];
+
+/// Rows without extra space between them. A date stands in the middle of its description, which
+/// is between two lines when there are two.
+pub const ICICI_CLOSE_ROWS: &str = "
+ICICI Bank
+Statement of Transactions in Savings Account 000000001234 in INR for the period December 01, 2026 - December 31, 2026
+DATE MODE PARTICULARS|DEPOSITS|WITHDRAWALS|BALANCE
+01-12-2026 B/F|||2,000.00
+
+UPI/GREEN BASKET/BASKET@EXAMPLE
+03-12-2026 /ORDER/Example Bank||150.00|1,850.00
+/REF000000A1/
+UPI/PAPER LANE/LANE@EXAMPLE
+~10-12-2026|30,000.00||31,850.00
+~/REF000000B2/
+12-12-2026 ATM WITHDRAWAL||850.00|31,000.00
+UPI/CORNER PHARMACY
+15-12-2026 /MEDICINE||100.00|30,900.00
+/REF000000C3/
+Total:|30,000.00|1,100.00|30,900.00
+";
 
 pub fn of(bank: StatementBank) -> Document {
     pdf::pages(match bank {

@@ -44,8 +44,11 @@ export interface DuplicateMatch {
 /** The statements MOC reads as PDF. Must match StatementBank in backend/src/services/statement. */
 export enum StatementBank {
   AmexIndia = 'amex_india',
+  AxisAccount = 'axis_account',
   Hdfc = 'hdfc',
+  HdfcAccount = 'hdfc_account',
   Icici = 'icici',
+  IciciAccount = 'icici_account',
   Indusind = 'indusind',
   SbiCard = 'sbi_card',
   YesBank = 'yes_bank',
@@ -56,11 +59,16 @@ export interface StatementRow {
   title: string;
   /** Money out is negative. */
   amount: string;
+  /** The balance printed after it. Only bank account statements have one. */
+  balance?: string | null;
 }
 
 /** What the statement says it adds up to. Null where it prints no such figure. */
 export interface StatementTotals {
-  /** Balances are what is owed: opening - credits + debits = closing. */
+  /**
+   * On a card the balances are what is owed: opening - credits + debits = closing. In a bank
+   * account it is the other way round.
+   */
   opening: string | null;
   credits: string | null;
   debits: string | null;
@@ -69,6 +77,8 @@ export interface StatementTotals {
 
 export interface Statement {
   bank: StatementBank;
+  /** The last digits of the account number, where MOC found one. */
+  account?: string | null;
   currency: CurrencyCode;
   from: string | null;
   to: string;
@@ -91,7 +101,11 @@ export interface StatementProblem {
   bank?: StatementBank;
 }
 
-export type StatementAnswer = { statement: Statement } | { problem: StatementProblem };
+/** `accounts` when the file holds several, each as a statement of its own. */
+export type StatementAnswer =
+  | { statement: Statement }
+  | { accounts: Statement[] }
+  | { problem: StatementProblem };
 
 export interface ImportSummary {
   total: number;

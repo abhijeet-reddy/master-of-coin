@@ -31,7 +31,7 @@ impl Layout for Hdfc {
         &["hdfcbank", "statementdate", "date&time"]
     }
 
-    fn read(&self, text: &Text) -> Option<Statement> {
+    fn read(&self, text: &Text) -> Option<Vec<Statement>> {
         static ROW: LazyLock<Regex> = LazyLock::new(|| {
             re(&format!(
                 r"^(\d\d/\d\d/\d{{4}}) ?\| ?\d\d:\d\d (.*?)(\+ ?)?{RUPEE}([\d,]+\.\d\d)"
@@ -67,6 +67,7 @@ impl Layout for Hdfc {
                     date: slashed(&c[1])?,
                     title: title(above.unwrap_or(own)),
                     amount: signed(&c[4], c.get(3).is_some())?,
+                    balance: None,
                 })
             })
             .collect();
@@ -85,13 +86,14 @@ impl Layout for Hdfc {
             })
             .unwrap_or_default();
 
-        Some(Statement {
+        Some(vec![Statement {
             bank: self.bank(),
+            account: None,
             currency: CurrencyCode::Inr,
             from: period(&all).map(|(from, _)| from),
             to,
             rows,
             totals,
-        })
+        }])
     }
 }

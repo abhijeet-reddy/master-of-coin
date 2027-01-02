@@ -61,7 +61,7 @@ impl Layout for Icici {
         &["icicibank", "statementdate", "totalamountdue"]
     }
 
-    fn read(&self, text: &Text) -> Option<Statement> {
+    fn read(&self, text: &Text) -> Option<Vec<Statement>> {
         // The serial number tells these rows from any other dated line. The reward points
         // before the amount are left out of the title.
         static ROW: LazyLock<Regex> =
@@ -88,17 +88,19 @@ impl Layout for Icici {
                     date: slashed(&c[1])?,
                     title: title(&c[2]),
                     amount: signed(&c[3], c.get(4).is_some())?,
+                    balance: None,
                 })
             })
             .collect();
 
-        Some(Statement {
+        Some(vec![Statement {
             bank: self.bank(),
+            account: None,
             currency: CurrencyCode::Inr,
             from: printed.map(|(from, _)| from),
             to,
             rows,
             totals: totals(&all),
-        })
+        }])
     }
 }

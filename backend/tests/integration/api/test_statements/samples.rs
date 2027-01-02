@@ -134,11 +134,129 @@ REVERSAL OF A MARKUP FEE ON A PURCHASE ABROAD - Ref No:
 XX000005
 "];
 
+/// The dates are below their label, on a line with other figures.
+pub const YES_PERIOD_BELOW: &str = "Statement Period: Credit Limit:\n15/11/2026 To 14/12/2026 Rs. 9,000.00 Current Purchases / Cash Advance & Other Charges :";
+
+/// Two pages. Descriptions stand around the line with the date, and headings hold tabs.
+pub const AXIS_ACCOUNT: [&str; 2] = [
+    "
+AXIS BANK
+Call 1800 000 0000 about your account 000000009999
+Statement of Axis Account No : 000000001234 for the period (From : 01-12-2026 To : 31-12-2026)
+
+Date\tTransaction\tDetails\tChq\tNo.|Withdrawal|Deposits|Balance
+Opening\tBalance|||10,000.00
+
+01-12-2026 UPI/P2M/BLUE KETTLE CAFE|250.00||9,750.00
+
+NEFT/GREEN BASKET GROCERS
+03-12-2026 REFUND OF AN ORDER||1,200.00|10,950.00
+PLACED IN NOVEMBER
+
+05-12-2026 CORNER BOOKS INR 1,200.00 000123|1,200.00||9,750.00
+SECOND LINE OF THE SAME ROW
+
+
+Registered office: 1 Example Road
+Page 1 of 2
+",
+    "
+AXIS BANK
+Date\tTransaction\tDetails\tChq\tNo.|Withdrawal|Deposits|Balance
+
+31-12-2026 INTEREST||12.50|9,762.50
+
+Closing\tBalance|||9,762.50
+Total|1,450.00|1,212.50
+Rates from 01-12-2026 on savings 10,000.00 2.50
+01-12-2026 to 31-12-2026 1,000.00 2.50
+",
+];
+
+pub const AXIS_ACCOUNT_EMPTY: &str = "
+AXIS BANK
+Statement of Axis Account No : 000000001234 for the period (From : 01-12-2026 To : 31-12-2026)
+Date\tTransaction\tDetails\tChq\tNo.|Withdrawal|Deposits|Balance
+Opening\tBalance|||9,762.50
+Closing\tBalance|||9,762.50
+Total|0.00|0.00
+";
+
+/// Both amounts on every row, and the rest of a narration on the lines below.
+pub const HDFC_ACCOUNT: [&str; 2] = [
+    "
+HDFC BANK LTD
+Account Number : 00000000005678
+Statement From : 01/12/2026 To : 31/12/2026
+Opening Balance : 5,000.00
+Txn Date Narration|Withdrawals|Deposits|Closing Balance
+02/12/2026 UPI-BLUE KETTLE CAFE-CAFE@EXAMPLE|300.00|0.00|4,700.00
+0000000001-UPI Value Dt
+02/12/2026 REF 0000000001
+05/12/2026 NEFT CR-PAPER LANE STATIONERS|0.00|40,000.00|44,700.00
+SALARY DECEMBER (Value Dt 04/12/2026)
+06/12/2026 ATM WITHDRAWAL|2,000.00|0.00|42,700.00
+
+
+Page 1 of 2
+",
+    "
+HDFC BANK LTD
+Account Number : 00000000005678
+Opening Balance : 5,000.00
+Txn Date Narration|Withdrawals|Deposits|Closing Balance
+20/12/2026 CORNER PHARMACY|700.00|0.00|42,000.00
+Closing Balance : 42,000.00
+",
+];
+
+/// Two accounts, and a list of deposits that are not transactions.
+pub const ICICI_ACCOUNTS: [&str; 2] = [
+    "
+ICICI Bank
+Statement of Transactions in Savings Account XXXXXXXX1234 in INR for the period December 01, 2026 - December 31, 2026
+DATE MODE PARTICULARS|DEPOSITS|WITHDRAWALS|BALANCE
+01-12-2026 B/F|||2,000.00
+
+UPI/BLUE KETTLE CAFE/CAFE@EXAMPLE
+03-12-2026||150.00|1,850.00
+/LUNCH/0000000001
+
+NEFT-PAPER LANE STATIONERS
+10-12-2026 SALARY|30,000.00||31,850.00
+
+
+Page 1 of 2
+",
+    "
+ICICI Bank
+DATE MODE PARTICULARS|DEPOSITS|WITHDRAWALS|BALANCE
+01-12-2026 B/F|||31,850.00
+
+15-12-2026 CMS CORNER PHARMACY||850.00|31,000.00
+Total:|30,000.00|1,000.00|31,000.00
+
+Statement of Transactions in Savings Account XXXXXXXX5678 in INR for the period December 01, 2026 - December 31, 2026
+DATE MODE PARTICULARS|DEPOSITS|WITHDRAWALS|BALANCE
+01-12-2026 B/F|||500.00
+
+30-12-2026 INTEREST|4.00||504.00
+Total:|4.00|0.00|504.00
+
+FIXED DEPOSITS
+DEPOSIT NO. OPEN DATE|AMOUNT|RATE|BALANCE
+01-06-2026 000000000001|10,000.00|6.50|10,000.00
+",
+];
+
 pub fn of(bank: StatementBank) -> Document {
     pdf::pages(match bank {
         StatementBank::AmexIndia => &AMEX,
+        StatementBank::AxisAccount => &AXIS_ACCOUNT,
         StatementBank::Hdfc => &HDFC,
+        StatementBank::HdfcAccount => &HDFC_ACCOUNT,
         StatementBank::Icici => &ICICI,
+        StatementBank::IciciAccount => &ICICI_ACCOUNTS,
         StatementBank::Indusind => &INDUSIND,
         StatementBank::SbiCard => &SBI,
         StatementBank::YesBank => &YES,

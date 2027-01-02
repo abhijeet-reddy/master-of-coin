@@ -19,6 +19,8 @@ const NOON: NaiveTime = match NaiveTime::from_hms_opt(12, 0, 0) {
 #[serde(rename_all = "snake_case")]
 pub enum StatementAnswer {
     Statement(Statement),
+    /// The file holds several accounts, and the person picks one.
+    Accounts(Vec<Statement>),
     Problem(StatementProblem),
 }
 
@@ -30,10 +32,11 @@ pub struct StatementProblem {
     pub message: String,
 }
 
-impl From<Result<Statement, StatementError>> for StatementAnswer {
-    fn from(read: Result<Statement, StatementError>) -> Self {
+impl From<Result<Vec<Statement>, StatementError>> for StatementAnswer {
+    fn from(read: Result<Vec<Statement>, StatementError>) -> Self {
         match read {
-            Ok(statement) => Self::Statement(statement),
+            Ok(mut read) if read.len() == 1 => Self::Statement(read.remove(0)),
+            Ok(accounts) => Self::Accounts(accounts),
             Err(error) => Self::Problem(StatementProblem {
                 message: error.to_string(),
                 error,

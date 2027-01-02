@@ -37,15 +37,20 @@ export interface CsvFile {
   matching: boolean;
 }
 
+type Recognised = Required<Pick<FileState, 'bank'>> & Pick<FileState, 'statement' | 'accounts'>;
+
 interface FileState {
   at: FileAt;
   file?: File;
   kind?: FileKind;
+  /** The one to import. Left out while the user still has to pick an account. */
   statement?: Statement;
+  /** Set when the file holds several accounts. */
+  accounts?: Statement[];
   /** Left out for a CSV in the fixed layout. */
   csv?: CsvFile;
   /** What MOC made of it without being told the bank. */
-  recognised?: Statement;
+  recognised?: Recognised;
   /** The bank it was last read as. */
   bank?: StatementBank;
   problem?: StatementProblem;
@@ -64,10 +69,12 @@ function settle(
   answer: Awaited<ReturnType<typeof readStatement>>,
   chosen?: StatementBank
 ): FileState {
-  if ('statement' in answer) {
-    const { statement } = answer;
-    const recognised = chosen ? s.recognised : statement;
-    return { ...s, at: FileAt.Ready, statement, recognised, bank: statement.bank };
+  if (!('problem' in answer)) {
+    const found =
+      'accounts' in answer
+        ? { statement: undefined, accounts: answer.accounts, bank: answer.accounts[0].bank }
+        : { statement: answer.statement, accounts: undefined, bank: answer.statement.bank };
+    return { ...s, ...found, at: FileAt.Ready, recognised: chosen ? s.recognised : found };
   }
   const { problem } = answer;
   switch (problem.code) {
@@ -76,7 +83,13 @@ function settle(
     case StatementProblemCode.WrongPassword:
       return { ...s, at: FileAt.Locked, wrongPassword: true };
     case StatementProblemCode.NotThisBank:
-      return { ...s, at: FileAt.WrongBank, statement: undefined, bank: chosen };
+      return {
+        ...s,
+        at: FileAt.WrongBank,
+        statement: undefined,
+        accounts: undefined,
+        bank: chosen,
+      };
     default:
       return { ...s, at: FileAt.Unread, problem };
   }
@@ -170,8 +183,13 @@ export function useStatementFile(onChange: () => void) {
     readAs: (bank: StatementBank) => {
       const { recognised } = state;
       if (recognised?.bank === bank)
-        set({ ...state, at: FileAt.Ready, statement: recognised, bank, changing: false });
+        set({ ...state, ...recognised, at: FileAt.Ready, changing: false });
       else if (state.file) void readPdf(state, state.file, bank);
+    },
+    /** Import this one of the accounts in the file. */
+    pickAccount: (index: number) => {
+      onChange();
+      set((s) => ({ ...s, statement: s.accounts?.[index] }));
     },
     /** Go to the step that matches the columns, or leave it. */
     match: (matching: boolean) => patchCsv({ matching }),

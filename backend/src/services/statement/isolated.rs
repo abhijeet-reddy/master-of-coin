@@ -40,7 +40,7 @@ pub async fn read(
     pdf: &[u8],
     password: Option<String>,
     bank: Option<StatementBank>,
-) -> io::Result<Result<Statement, StatementError>> {
+) -> io::Result<Result<Vec<Statement>, StatementError>> {
     read_within(READ_TIME, reader, pdf, password, bank).await
 }
 
@@ -51,7 +51,7 @@ pub async fn read_within(
     pdf: &[u8],
     password: Option<String>,
     bank: Option<StatementBank>,
-) -> io::Result<Result<Statement, StatementError>> {
+) -> io::Result<Result<Vec<Statement>, StatementError>> {
     let Ok(Ok(_turn)) = timeout(WAIT_TIME, TURN.acquire()).await else {
         return Ok(Err(StatementError::Busy));
     };

@@ -1,4 +1,4 @@
-/** The file step of the import dialog with a PDF (#444). Only the HTTP client is fake. */
+/** The file step of the import dialog with a PDF (#444, #446). Only the HTTP client is fake. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -22,6 +22,18 @@ const statement = {
     { date: '2026-11-20', title: 'Paper Lane Stationers', amount: '-1499.00' },
   ],
   totals: { opening: '5000.00', credits: '5000.00', debits: '1499.00', closing: '1499.00' },
+};
+const axis = {
+  bank: 'axis_account',
+  account: '1234',
+  currency: 'INR',
+  from: '2026-12-01',
+  to: '2026-12-31',
+  rows: [
+    { date: '2026-12-01', title: 'Blue Kettle Cafe', amount: '-250.00', balance: '9750.00' },
+    { date: '2026-12-03', title: 'Refund', amount: '1200.00', balance: '10950.00' },
+  ],
+  totals: { opening: '10000.00', credits: '1200.00', debits: '250.00', closing: '10950.00' },
 };
 const problem = (code: string, message = 'In words.') => ({ problem: { code, message } });
 
@@ -93,6 +105,7 @@ describe('importing a PDF statement', () => {
   it('lists the supported banks before a file is chosen', () => {
     open();
     expect(screen.getByText(/American Express India, .* and Yes Bank/)).toBeTruthy();
+    expect(screen.getByText(/Bank account statements from Axis Bank, HDFC Bank and/)).toBeTruthy();
     expect(review().disabled).toBe(true);
   });
 
@@ -122,12 +135,64 @@ describe('importing a PDF statement', () => {
     fireEvent.keyDown(screen.getByRole('combobox', { name: /Read this file as/ }), {
       key: 'Enter',
     });
-    fireEvent.keyDown(await screen.findByRole('option', { name: /HDFC Bank/ }), { key: 'Enter' });
+    fireEvent.keyDown(await screen.findByRole('option', { name: 'HDFC Bank' }), { key: 'Enter' });
     await screen.findByText(/No HDFC Bank rows in this file. It looks like SBI Card/);
     expect(review().disabled).toBe(true);
     fireEvent.click(button('Use SBI Card'));
     expect(await screen.findByText('SBI Card')).toBeTruthy();
     expect(review().disabled).toBe(false);
+  });
+
+  it('checks a bank account row by row', async () => {
+    read = () => ({ statement: axis });
+    open();
+    choose();
+    await screen.findByText('Axis Bank account');
+    expect(screen.getByText('Ending in 1234, 1 Dec to 31 Dec 2026. 2 rows')).toBeTruthy();
+    fireEvent.click(review());
+    await screen.findByText(/Every row matches the balance printed after it.*₹10,950\.00/);
+    fireEvent.change(screen.getByLabelText('Amount, row 1'), { target: { value: '250.00' } });
+    const check = await screen.findByRole('region', { name: 'Balance check' });
+    expect(check.textContent).toMatch(/Row 1, Blue Kettle Cafe: the balance printed after it/);
+    expect(check.textContent).toMatch(/Money in/);
+  });
+
+  it('says when a month had no transactions', async () => {
+    read = () => ({ statement: { ...axis, rows: [] } });
+    open();
+    choose();
+    await screen.findByText(/No transactions in this statement/);
+    expect(review().disabled).toBe(true);
+  });
+
+  it('asks which account of a file to import, and sends only that one', async () => {
+    const other = { ...axis, account: null, rows: axis.rows.slice(1) };
+    read = ({ bank }) => (bank ? problem('not_this_bank') : { accounts: [axis, other] });
+    open();
+    choose();
+    await screen.findByText('2 accounts in this file. Pick one to import.');
+    expect(review().disabled).toBe(true);
+    const pick = async (from: RegExp, option: RegExp) => {
+      fireEvent.keyDown(screen.getByRole('combobox', { name: from }), { key: 'Enter' });
+      fireEvent.keyDown(await screen.findByRole('option', { name: option }), { key: 'Enter' });
+    };
+    await pick(/Account in the file/, /Ending in 1234/);
+    expect(await screen.findByText(/^Ending in 1234, 1 Dec/)).toBeTruthy();
+    expect(review().disabled).toBe(false);
+
+    // Another bank and back again leaves the question open.
+    fireEvent.click(button('Change, now Axis Bank account'));
+    await pick(/Read this file as/, /SBI Card/);
+    fireEvent.click(await screen.findByRole('button', { name: 'Use Axis Bank account' }));
+    await screen.findByText('2 accounts in this file. Pick one to import.');
+    expect(review().disabled).toBe(true);
+
+    await pick(/Account in the file/, /Account 2/);
+    await waitFor(() => expect(review().disabled).toBe(false));
+    fireEvent.click(review());
+    await screen.findByLabelText('Title, row 1');
+    expect((screen.getByLabelText('Title, row 1') as HTMLInputElement).value).toBe('Refund');
+    expect(screen.queryByLabelText('Title, row 2')).toBeNull();
   });
 
   it('asks for a password until one opens the file', async () => {

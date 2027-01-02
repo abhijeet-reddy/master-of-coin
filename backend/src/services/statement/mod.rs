@@ -1,4 +1,4 @@
-//! Reads bank statements in PDF form (#444).
+//! Reads bank statements in PDF form: credit cards (#444) and bank accounts (#446).
 //!
 //! - [`text`] turns the PDF into lines of text, in reading order.
 //! - [`layouts`] has one reader per bank layout. A new bank is a new file there.
@@ -25,19 +25,34 @@ pub mod text;
 #[serde(rename_all = "snake_case")]
 pub enum StatementBank {
     AmexIndia,
+    AxisAccount,
     Hdfc,
+    HdfcAccount,
     Icici,
+    IciciAccount,
     Indusind,
     SbiCard,
     YesBank,
 }
 
+/// What a statement is about, which decides what its balances mean.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatementKind {
+    /// Balances are what is owed.
+    Card,
+    /// Balances are what is there.
+    Account,
+}
+
 impl StatementBank {
     /// Every supported bank, in the order they are listed to people.
-    pub const ALL: [StatementBank; 6] = [
+    pub const ALL: [StatementBank; 9] = [
         StatementBank::AmexIndia,
+        StatementBank::AxisAccount,
         StatementBank::Hdfc,
+        StatementBank::HdfcAccount,
         StatementBank::Icici,
+        StatementBank::IciciAccount,
         StatementBank::Indusind,
         StatementBank::SbiCard,
         StatementBank::YesBank,
@@ -46,11 +61,28 @@ impl StatementBank {
     pub fn name(self) -> &'static str {
         match self {
             StatementBank::AmexIndia => "American Express India",
+            StatementBank::AxisAccount => "Axis Bank account",
             StatementBank::Hdfc => "HDFC Bank",
+            StatementBank::HdfcAccount => "HDFC Bank account",
             StatementBank::Icici => "ICICI Bank",
+            StatementBank::IciciAccount => "ICICI Bank account",
             StatementBank::Indusind => "IndusInd Bank",
             StatementBank::SbiCard => "SBI Card",
             StatementBank::YesBank => "Yes Bank",
+        }
+    }
+
+    pub fn kind(self) -> StatementKind {
+        match self {
+            StatementBank::AxisAccount
+            | StatementBank::HdfcAccount
+            | StatementBank::IciciAccount => StatementKind::Account,
+            StatementBank::AmexIndia
+            | StatementBank::Hdfc
+            | StatementBank::Icici
+            | StatementBank::Indusind
+            | StatementBank::SbiCard
+            | StatementBank::YesBank => StatementKind::Card,
         }
     }
 }
@@ -61,12 +93,14 @@ pub struct StatementRow {
     pub date: NaiveDate,
     pub title: String,
     pub amount: BigDecimal,
+    /// The balance printed after it. Card statements have none.
+    pub balance: Option<BigDecimal>,
 }
 
 /// What the statement says it adds up to. A figure it doesn't print is `None`.
 ///
-/// Balances are what is owed, so `opening - credits + debits = closing`. Credits and debits
-/// are both positive.
+/// Credits and debits are both positive. On a card the balances are what is owed, so
+/// `opening - credits + debits = closing`. In an account it is the other way round.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatementTotals {
     pub opening: Option<BigDecimal>,
@@ -79,6 +113,8 @@ pub struct StatementTotals {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Statement {
     pub bank: StatementBank,
+    /// The last digits of the account number, to tell the accounts in one file apart.
+    pub account: Option<String>,
     pub currency: CurrencyCode,
     /// First day of the statement period, where it is printed.
     pub from: Option<NaiveDate>,
@@ -98,6 +134,8 @@ pub enum BalanceCheck {
         closing: BigDecimal,
         credits: Option<BigDecimal>,
         debits: Option<BigDecimal>,
+        /// The rows, counted from 1, whose balance doesn't follow from the one before.
+        rows: Vec<usize>,
     },
     /// The statement prints too little to compare with.
     NotPrinted,
@@ -122,15 +160,38 @@ impl Statement {
             .sum()
     }
 
+    /// A row that is missing or misread shows here, also when the totals happen to agree.
+    fn rows_off(&self) -> Vec<usize> {
+        let mut before = self.totals.opening.as_ref();
+        let mut off = Vec::new();
+        for (i, row) in self.rows.iter().enumerate() {
+            if let (Some(before), Some(after)) = (before, &row.balance)
+                && before + &row.amount != *after
+            {
+                off.push(i + 1);
+            }
+            before = row.balance.as_ref();
+        }
+        off
+    }
+
     pub fn check(&self) -> BalanceCheck {
         let (Some(opening), Some(closing)) = (&self.totals.opening, &self.totals.closing) else {
             return BalanceCheck::NotPrinted;
         };
         let zero = BigDecimal::from(0);
         let (came_in, went_out) = (self.credits_read(), self.debits_read());
-        let off = opening - &came_in + &went_out - closing;
-        // Some banks round the amount due to the rupee, so less than one is not a missing row.
-        let rounded = closing.is_integer() && off.abs() < 1;
+        let (off, rounded) = match self.bank.kind() {
+            StatementKind::Card => {
+                let off = opening - &came_in + &went_out - closing;
+                // Some banks round the amount due to the rupee, so less than one is not a
+                // missing row.
+                let rounded = closing.is_integer() && off.abs() < 1;
+                (off, rounded)
+            }
+            StatementKind::Account => (opening + &came_in - &went_out - closing, false),
+        };
+        let rows = self.rows_off();
         let credits = self.totals.credits.as_ref().map(|c| came_in - c);
         let debits = self.totals.debits.as_ref().map(|d| went_out - d);
         // A purchase and its refund can both be missing without moving the closing balance.
@@ -138,13 +199,14 @@ impl Statement {
             .into_iter()
             .flatten()
             .any(|d| *d != zero);
-        if (off == zero || rounded) && !moved {
+        if (off == zero || rounded) && !moved && rows.is_empty() {
             BalanceCheck::AddsUp
         } else {
             BalanceCheck::Differs {
                 closing: off,
                 credits,
                 debits,
+                rows,
             }
         }
     }
@@ -178,13 +240,14 @@ pub enum StatementError {
     Busy,
 }
 
-/// Read a PDF statement. `bank` skips the recognition when a person chose the bank.
+/// Read a PDF statement, or several when the file holds several accounts. `bank` skips the
+/// recognition when a person chose the bank.
 ///
 /// Runs in this process: the server goes through [`isolated::read`].
 pub fn read(
     pdf: Vec<u8>,
     password: Option<&str>,
     bank: Option<StatementBank>,
-) -> Result<Statement, StatementError> {
+) -> Result<Vec<Statement>, StatementError> {
     layouts::read(&text::extract(pdf, password)?, bank)
 }

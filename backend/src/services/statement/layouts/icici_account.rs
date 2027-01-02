@@ -1,0 +1,32 @@
+//! ICICI Bank accounts: `24-12-2026 UPI/SHOP NAME 500.00 1,234.00`, with the deposits before the
+//! withdrawals. Only the column that is used is printed. The opening balance is a row, `B/F`.
+//!
+//! One file can hold several accounts, each with its own table and total.
+
+use super::Layout;
+use super::account_table::Table;
+use crate::services::statement::{Statement, StatementBank, text::Text};
+
+pub struct IciciAccount;
+
+const TABLE: Table = Table {
+    bank: StatementBank::IciciAccount,
+    heading: &["particulars", "deposits", "withdrawals", "balance"],
+    date_mark: '-',
+    deposits_first: true,
+    wraps_above: true,
+};
+
+impl Layout for IciciAccount {
+    fn bank(&self) -> StatementBank {
+        TABLE.bank
+    }
+
+    fn marks(&self) -> &'static [&'static str] {
+        &["icicibank", "particulars", "deposits", "withdrawals"]
+    }
+
+    fn read(&self, text: &Text) -> Option<Vec<Statement>> {
+        TABLE.read(text)
+    }
+}

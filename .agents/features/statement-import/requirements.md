@@ -1,12 +1,12 @@
 # Statement Import: Requirements
 
-**GitHub Issues**: [#444 - Import statements from PDF](https://github.com/abhijeet-reddy/master-of-coin/issues/444), [#445 - CSV import: match columns so any bank's file works](https://github.com/abhijeet-reddy/master-of-coin/issues/445)
+**GitHub Issues**: [#444 - Import statements from PDF](https://github.com/abhijeet-reddy/master-of-coin/issues/444), [#445 - CSV import: match columns so any bank's file works](https://github.com/abhijeet-reddy/master-of-coin/issues/445), [#446 - Import bank account statements from PDF](https://github.com/abhijeet-reddy/master-of-coin/issues/446)
 **Date**: 2027-01-01
-**Status**: Approved by the owner on 2027-01-01, one design for both. Both built
+**Status**: Approved by the owner on 2027-01-01, one design for all three
 
 ## Summary
 
-The import dialog takes a PDF card statement as well as a CSV. MOC recognises the bank from the text in the file, opens a locked file with its password, and compares the rows with the totals the statement prints. For a CSV the user matches the columns once, and MOC remembers them.
+The import dialog takes a PDF statement of a credit card or a bank account as well as a CSV. MOC recognises the bank from the text in the file, opens a locked file with its password, and compares the rows with the totals the statement prints. For a CSV the user matches the columns once, and MOC remembers them.
 
 ## Acceptance Criteria
 
@@ -29,11 +29,19 @@ CSV columns (#445):
 - [x] A line that gives no row is listed with the reason.
 - [x] A file that never says which rows are money in says so, and the user picks them.
 
+Bank accounts (#446):
+
+- [x] Each layout has tests with made-up statements.
+- [x] Wrapped descriptions, an empty month, several pages and several accounts in one PDF are covered.
+- [x] The running balance is checked on every row.
+- [x] Card statements from the same banks are still recognised as cards.
+
 ## Supported PDF statements
 
-Credit cards from American Express India, HDFC Bank, ICICI Bank, IndusInd Bank, SBI Card and Yes Bank. HDFC and ICICI bank accounts are separate work.
+Credit cards from American Express India, HDFC Bank, ICICI Bank, IndusInd Bank, SBI Card and Yes Bank. Bank accounts from Axis Bank, HDFC Bank and ICICI Bank.
 
 ## Out of Scope
 
 - Scanned or photographed statements.
+- Axis Bank credit cards.
 - Sending a statement to any outside service.

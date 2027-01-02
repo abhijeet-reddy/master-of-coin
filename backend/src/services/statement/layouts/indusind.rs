@@ -29,7 +29,7 @@ impl Layout for Indusind {
         &["indusind", "statementdate", "totaloutstanding"]
     }
 
-    fn read(&self, text: &Text) -> Option<Statement> {
+    fn read(&self, text: &Text) -> Option<Vec<Statement>> {
         static ROW: LazyLock<Regex> = LazyLock::new(|| {
             re(&format!(
                 r"^(\d\d/\d\d/\d{{4}}) (.+?) (?:-?\d+ )?({AMOUNT}) (CR|DR)\b"
@@ -52,12 +52,14 @@ impl Layout for Indusind {
                     date: slashed(&c[1])?,
                     title: title(&c[2]),
                     amount: signed(&c[3], &c[4] == "CR")?,
+                    balance: None,
                 })
             })
             .collect();
 
-        Some(Statement {
+        Some(vec![Statement {
             bank: self.bank(),
+            account: None,
             currency: CurrencyCode::Inr,
             from: period(&all).map(|(from, _)| from),
             to,
@@ -67,6 +69,6 @@ impl Layout for Indusind {
                 closing: owed(&CLOSING, &all),
                 ..Default::default()
             },
-        })
+        }])
     }
 }

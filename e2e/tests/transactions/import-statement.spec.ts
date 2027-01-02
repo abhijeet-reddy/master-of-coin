@@ -3,8 +3,8 @@ import { createAccount, removeAccount, uniqueName } from "../../helpers/accounts
 import { collectConsoleErrors, expectNoConsoleErrors } from "../../helpers/assertions";
 
 /**
- * Importing a card statement from a PDF (#444), up to the review. Nothing is imported.
- * The files are made up: the SBI Card and Yes Bank samples of the backend's tests
+ * Importing a statement from a PDF (#444, #446), up to the review. Nothing is imported.
+ * The files are made up: the SBI Card, Yes Bank and ICICI account samples of the backend's tests
  * (backend/tests/integration/api/test_statements/samples.rs).
  */
 const file = (name: string) => `./fixtures/statements/${name}.pdf`;
@@ -54,7 +54,7 @@ for (const [size, width, height] of [
       await expect(dialog.getByText("Credit card, 11 Nov to 10 Dec 2026. 5 rows")).toBeVisible();
       await dialog.getByRole("button", { name: "Change, now SBI Card" }).click();
       await dialog.getByRole("combobox", { name: /Read this file as/ }).click();
-      await page.getByRole("option", { name: "HDFC Bank" }).click();
+      await page.getByRole("option", { name: "HDFC Bank", exact: true }).click();
       await expect(dialog.getByText(/No HDFC Bank rows in this file/)).toBeVisible();
       await expect(review).toBeDisabled();
       await dialog.getByRole("button", { name: "Use SBI Card" }).click();
@@ -69,6 +69,54 @@ for (const [size, width, height] of [
       await expect(balance.getByText("₹99.00 missing")).toBeVisible();
       await expect(dialog.getByRole("button", { name: "Import 5 rows" })).toBeEnabled();
       // Nothing in the table sticks out of the dialog.
+      expect(await balance.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    } finally {
+      await removeAccount(page, account.id);
+    }
+    expectNoConsoleErrors(errors);
+  });
+}
+
+for (const [size, width, height] of [
+  ["phone", 390, 844],
+  ["desktop", 1280, 860],
+] as const) {
+  test(`one of several accounts in a PDF is picked and checked on a ${size}`, async ({
+    authenticatedPage: page,
+  }) => {
+    const errors = collectConsoleErrors(page);
+    await page.setViewportSize({ width, height });
+    const account = await createAccount(page, uniqueName("Rupee savings"), { currency: "INR" });
+    try {
+      await page.goto("/transactions");
+      await page.waitForLoadState("networkidle");
+      await page.getByRole("button", { name: "Import", exact: true }).first().click();
+      const dialog = page.getByRole("dialog", { name: "Import transactions" });
+      const review = dialog.getByRole("button", { name: "Review rows" });
+      await expect(dialog.getByText(/Bank account statements from Axis Bank/)).toBeVisible();
+      await dialog.getByRole("combobox", { name: "Account" }).click();
+      await page.getByRole("option", { name: account.name }).click();
+
+      await dialog.getByLabel("PDF or CSV file").setInputFiles(file("accounts"));
+      await expect(dialog.getByText("ICICI Bank account", { exact: true })).toBeVisible();
+      await expect(dialog.getByText("2 accounts in this file. Pick one to import.")).toBeVisible();
+      await expect(review).toBeDisabled();
+      const which = dialog.getByRole("combobox", { name: "Account in the file" });
+      await which.click();
+      await page.getByRole("option", { name: "Ending in 5678" }).click();
+      await expect(
+        dialog.getByText("Ending in 5678, 1 Dec to 31 Dec 2026. 1 row"),
+      ).toBeVisible();
+      await which.click();
+      await page.getByRole("option", { name: "Ending in 1234" }).click();
+      await review.click();
+      await expect(dialog.getByText(/Every row matches the balance printed after/)).toBeVisible();
+      await expect(dialog.getByLabel("Amount, row 2")).toHaveValue("30000.00");
+      await expect(dialog.getByLabel("Title, row 4")).toHaveCount(0);
+
+      await dialog.getByLabel("Amount, row 1").fill("150.00");
+      const balance = dialog.getByRole("region", { name: "Balance check" });
+      await expect(balance.getByText(/Row 1, UPI\/BLUE KETTLE CAFE/)).toBeVisible();
       expect(await balance.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
     } finally {
       await removeAccount(page, account.id);
